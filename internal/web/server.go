@@ -58,6 +58,7 @@ func New(st *store.Store) (*Server, error) {
 	pages := []string{
 		"cases.html", "board.html", "case_new.html", "case_detail.html",
 		"answer.html", "aggregate.html", "audit.html", "password.html",
+		"admin_users.html", "admin_user_new.html", "admin_user_created.html",
 	}
 	tmpl := map[string]*template.Template{}
 	for _, page := range pages {
@@ -113,6 +114,13 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /cases/{id}/export/answers.csv", srv.exportCaseAnswersCSV)
 	mux.HandleFunc("GET /cases/{id}/export/package.json", srv.exportCasePackageJSON)
 	mux.HandleFunc("GET /audit", srv.auditLog)
+	// Admin: user management (handlers in admin_users.go, admin role only).
+	mux.HandleFunc("GET /admin/users", srv.adminListUsers)
+	mux.HandleFunc("GET /admin/users/new", srv.adminNewUserForm)
+	mux.HandleFunc("POST /admin/users", srv.adminCreateUser)
+	mux.HandleFunc("POST /admin/users/{id}/disable", srv.adminDisableUser)
+	mux.HandleFunc("POST /admin/users/{id}/enable", srv.adminEnableUser)
+	mux.HandleFunc("POST /admin/users/{id}/reset-password", srv.adminResetUserPassword)
 	// Authentication routes (handlers in auth.go).
 	mux.HandleFunc("GET /login", srv.loginForm)
 	mux.HandleFunc("POST /login", srv.login)

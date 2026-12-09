@@ -72,6 +72,7 @@
     <a href="/board">ボード</a>
     <a href="/cases/new">案件を作成</a>
     <a href="/audit">監査ログ</a>
+    {{if eq .CurrentUser.Role "admin"}}<a href="/admin/users">ユーザー管理</a>{{end}}
   </nav>
   {{if .DevAuth}}
   <form class="userbox" method="post" action="/dev/switch-user">

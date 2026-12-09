@@ -1,0 +1,29 @@
+{{define "content"}}
+<h1>ユーザーを作成</h1>
+{{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
+<div class="card">
+  <form method="post" action="/admin/users">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <label>所属組織</label>
+    <select name="org_id">
+      {{range .Data.Orgs}}<option value="{{.ID}}" {{if eq .ID $.Data.OrgID}}selected{{end}}>{{.Name}}</option>{{end}}
+    </select>
+    <label>氏名</label>
+    <input type="text" name="name" value="{{.Data.Name}}" required>
+    <label>ログインID（メールアドレス）</label>
+    <input type="text" name="email" value="{{.Data.Email}}" required>
+    <label>役割</label>
+    <select name="role">
+      <option value="admin" {{if eq .Data.Role "admin"}}selected{{end}}>管理者</option>
+      <option value="sender" {{if eq .Data.Role "sender"}}selected{{end}}>発照会担当</option>
+      <option value="responder" {{if eq .Data.Role "responder"}}selected{{end}}>回答者</option>
+      <option value="viewer" {{if eq .Data.Role "viewer"}}selected{{end}}>閲覧者</option>
+    </select>
+    <p class="muted">初期パスワードはシステムが自動生成し、作成後の画面で一度だけ表示されます。本人に安全な方法で伝え、初回ログイン時に変更してもらってください。</p>
+    <p>
+      <button class="btn" type="submit">作成する</button>
+      <a class="btn sub" href="/admin/users">キャンセル</a>
+    </p>
+  </form>
+</div>
+{{end}}

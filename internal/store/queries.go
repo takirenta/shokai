@@ -80,12 +80,13 @@ func scanCase(row interface{ Scan(...any) error }) (model.Case, error) {
 	return c, err
 }
 
-// ListCases returns cases, newest first. direction "" means both.
-func (s *Store) ListCases(direction string) ([]model.Case, error) {
-	q := caseSelect
-	args := []any{}
+// ListCases returns the cases visible to orgID (U-03, see
+// visibility.go), newest first. direction "" means both.
+func (s *Store) ListCases(direction string, orgID int64) ([]model.Case, error) {
+	q := caseSelect + ` WHERE ` + visibleCaseCondition
+	args := []any{orgID, orgID}
 	if direction != "" {
-		q += ` WHERE c.direction = ?`
+		q += ` AND c.direction = ?`
 		args = append(args, direction)
 	}
 	q += ` ORDER BY c.id DESC`
@@ -105,6 +106,9 @@ func (s *Store) ListCases(direction string) ([]model.Case, error) {
 	return out, rows.Err()
 }
 
+// GetCase returns a case without any visibility check. It is for
+// internal use only; user-facing paths must use GetCaseVisible
+// (visibility.go) so U-03 is enforced.
 func (s *Store) GetCase(id int64) (model.Case, error) {
 	return scanCase(s.db.QueryRow(caseSelect+` WHERE c.id = ?`, id))
 }

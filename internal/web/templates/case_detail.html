@@ -32,8 +32,10 @@
         <td><span class="badge {{.Status}}">{{recipientLabel .Status}}</span></td>
         <td>{{if .RespondedAt}}{{.RespondedAt}}{{else}}－{{end}}</td>
         <td>
+          {{if eq .OrgID $.CurrentUser.OrgID}}
           <a class="btn small" href="/cases/{{$c.ID}}/recipients/{{.ID}}/answer">回答を入力</a>
-          {{if eq $c.Direction "outgoing"}}
+          {{end}}
+          {{if and (eq $c.Direction "outgoing") (eq $c.SenderOrgID $.CurrentUser.OrgID)}}
           <form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/status" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
             <select name="status">

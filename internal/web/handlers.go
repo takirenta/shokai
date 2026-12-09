@@ -28,7 +28,7 @@ func (srv *Server) listCases(w http.ResponseWriter, r *http.Request) {
 	if dir != model.DirectionOutgoing && dir != model.DirectionIncoming {
 		dir = ""
 	}
-	cases, err := srv.store.ListCases(dir)
+	cases, err := srv.store.ListCases(dir, currentUser(r).OrgID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "案件一覧の取得に失敗しました")
 		return
@@ -56,7 +56,7 @@ func (srv *Server) board(w http.ResponseWriter, r *http.Request) {
 	if dir != model.DirectionIncoming {
 		dir = model.DirectionOutgoing
 	}
-	cases, err := srv.store.ListCases(dir)
+	cases, err := srv.store.ListCases(dir, currentUser(r).OrgID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "案件一覧の取得に失敗しました")
 		return
@@ -219,7 +219,8 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "不正な案件IDです")
 		return
 	}
-	c, err := srv.store.GetCase(id)
+	user := currentUser(r)
+	c, err := srv.store.GetCaseVisible(id, user.OrgID)
 	if err != nil {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
@@ -235,7 +236,6 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := caseDetailData{Case: c, Questions: questions, Recipients: recipients}
-	user := currentUser(r)
 	for i := range recipients {
 		if recipients[i].OrgID == user.OrgID {
 			data.MyRecipient = &recipients[i]
@@ -289,7 +289,7 @@ func (srv *Server) addComment(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "不正な案件IDです")
 		return
 	}
-	if _, err := srv.store.GetCase(id); err != nil {
+	if _, err := srv.store.GetCaseVisible(id, currentUser(r).OrgID); err != nil {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
 	}
@@ -318,7 +318,7 @@ func (srv *Server) updateCaseStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := r.FormValue("status")
-	c, err := srv.store.GetCase(id)
+	c, err := srv.store.GetCaseVisible(id, currentUser(r).OrgID)
 	if err != nil {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
@@ -365,13 +365,23 @@ func (srv *Server) loadAnswerContext(w http.ResponseWriter, r *http.Request) (an
 		fail(w, http.StatusBadRequest, "不正な宛先IDです")
 		return data, false
 	}
-	c, err := srv.store.GetCase(caseID)
+	user := currentUser(r)
+	c, err := srv.store.GetCaseVisible(caseID, user.OrgID)
 	if err != nil {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return data, false
 	}
 	rec, err := srv.store.GetRecipient(rid)
 	if err != nil || rec.CaseID != caseID {
+		fail(w, http.StatusNotFound, "宛先が見つかりません")
+		return data, false
+	}
+	// Answering is done as the recipient organization itself
+	// (U-03): the answer screens — read and write alike — are only
+	// reachable for the recipient row of the user's own
+	// organization. Any other organization's row is a 404, as if it
+	// did not exist.
+	if rec.OrgID != user.OrgID {
 		fail(w, http.StatusNotFound, "宛先が見つかりません")
 		return data, false
 	}
@@ -460,11 +470,20 @@ func (srv *Server) updateRecipientStatus(w http.ResponseWriter, r *http.Request)
 		fail(w, http.StatusNotFound, "宛先が見つかりません")
 		return
 	}
+	// Reviewing answers is the sending organization's job: the case
+	// must be visible to the user (U-03) and sent by their own
+	// organization. Anything else is a 404, as if the case did not
+	// exist.
+	user := currentUser(r)
+	c, err := srv.store.GetCaseVisible(caseID, user.OrgID)
+	if err != nil || c.SenderOrgID != user.OrgID {
+		fail(w, http.StatusNotFound, "案件が見つかりません")
+		return
+	}
 	if err := srv.store.UpdateRecipientStatus(rid, status); err != nil {
 		fail(w, http.StatusInternalServerError, "ステータスの更新に失敗しました")
 		return
 	}
-	user := currentUser(r)
 	_ = srv.store.Audit(user.ID, "recipient.status", "case", caseID,
 		fmt.Sprintf("%s のステータスを「%s」に変更", rec.OrgName, model.RecipientStatusLabel(status)))
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
@@ -488,7 +507,7 @@ func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "不正な案件IDです")
 		return
 	}
-	c, err := srv.store.GetCase(id)
+	c, err := srv.store.GetCaseVisible(id, currentUser(r).OrgID)
 	if err != nil {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return

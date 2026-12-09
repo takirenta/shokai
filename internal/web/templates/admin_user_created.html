@@ -1,0 +1,16 @@
+{{define "content"}}
+<h1>{{.Data.Heading}}</h1>
+<div class="card">
+  <table>
+    <tr><th style="width:140px">氏名</th><td>{{.Data.UserName}}</td></tr>
+    <tr><th>ログインID</th><td>{{.Data.Email}}</td></tr>
+    <tr><th>所属組織</th><td>{{.Data.OrgName}}</td></tr>
+    <tr><th>役割</th><td>{{roleLabel .Data.Role}}</td></tr>
+  </table>
+  <h2>初期パスワード</h2>
+  <p style="font-family: monospace; font-size: 20px; background: #fdf0c0; padding: 12px 16px; border-radius: 4px;">{{.Data.Password}}</p>
+  <p class="error">このパスワードはこの画面で一度だけ表示されます。再表示はできません。本人に安全な方法で伝えてください。</p>
+  <p class="muted">対象ユーザーは次回ログイン時にパスワードの変更が求められます。既存のログインセッションはすべて無効化されています。</p>
+  <p><a class="btn" href="/admin/users">ユーザー一覧へ戻る</a></p>
+</div>
+{{end}}
