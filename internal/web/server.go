@@ -105,6 +105,8 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /cases/{id}", srv.caseDetail)
 	mux.HandleFunc("POST /cases/{id}/status", srv.updateCaseStatus)
 	mux.HandleFunc("POST /cases/{id}/comments", srv.addComment)
+	mux.HandleFunc("POST /cases/{id}/watchers", srv.addWatcher)
+	mux.HandleFunc("POST /cases/{id}/watchers/{uid}/remove", srv.removeWatcher)
 	mux.HandleFunc("GET /cases/{id}/recipients/{rid}/answer", srv.answerForm)
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/answer", srv.submitAnswer)
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/status", srv.updateRecipientStatus)

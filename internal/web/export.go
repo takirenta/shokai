@@ -120,7 +120,13 @@ type answerJSON struct {
 	CaseRecipientID int64  `json:"case_recipient_id"`
 	QuestionID      int64  `json:"question_id"`
 	Value           string `json:"value"`
-	UpdatedAt       string `json:"updated_at"`
+	// DraftValue is the answering organization's unsubmitted draft
+	// (Q-06, U-03). It is only set when the exporting user belongs
+	// to that same organization; for everyone else the field is
+	// omitted entirely, so an export made by the sending
+	// organization contains submitted values only.
+	DraftValue *string `json:"draft_value,omitempty"`
+	UpdatedAt  string  `json:"updated_at"`
 }
 
 type commentJSON struct {
@@ -180,6 +186,19 @@ func toQuestionJSON(q model.Question) questionJSON {
 func toAnswerJSON(a model.Answer) answerJSON {
 	return answerJSON{ID: a.ID, CaseRecipientID: a.CaseRecipientID, QuestionID: a.QuestionID,
 		Value: a.Value, UpdatedAt: formatTimeJSON(a.UpdatedAt)}
+}
+
+// toAnswerJSONForViewer converts an answer for an export made by a
+// user of viewerOrgID, attaching the draft value only when the
+// answer belongs to the viewer's own organization (Q-06, U-03).
+// recipientOrg maps recipient ID -> organization ID.
+func toAnswerJSONForViewer(a model.Answer, recipientOrg map[int64]int64, viewerOrgID int64) answerJSON {
+	out := toAnswerJSON(a)
+	if a.HasDraft && recipientOrg[a.CaseRecipientID] == viewerOrgID {
+		dv := a.DraftValue
+		out.DraftValue = &dv
+	}
+	return out
 }
 
 func toCommentJSON(c model.Comment) commentJSON {
@@ -285,7 +304,7 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 	// 管理者 follows the same organization scope (architecture
 	// §3.2). Audit entries are limited to events recorded against
 	// the visible cases.
-	cases, err := srv.store.ListCases("", user.OrgID)
+	cases, err := srv.store.ListCases("", user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "案件の取得に失敗しました")
 		return
@@ -305,12 +324,14 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	visibleRecipients := make(map[int64]bool, len(recipients))
+	recipientOrg := make(map[int64]int64, len(recipients))
 	out.Recipients = make([]recipientJSON, 0, len(recipients))
 	for _, rcp := range recipients {
 		if !visibleCases[rcp.CaseID] {
 			continue
 		}
 		visibleRecipients[rcp.ID] = true
+		recipientOrg[rcp.ID] = rcp.OrgID
 		involvedOrgs[rcp.OrgID] = true
 		out.Recipients = append(out.Recipients, toRecipientJSON(rcp))
 	}
@@ -359,7 +380,7 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 	out.Answers = make([]answerJSON, 0, len(answers))
 	for _, a := range answers {
 		if visibleRecipients[a.CaseRecipientID] {
-			out.Answers = append(out.Answers, toAnswerJSON(a))
+			out.Answers = append(out.Answers, toAnswerJSONForViewer(a, recipientOrg, user.OrgID))
 		}
 	}
 
@@ -411,7 +432,7 @@ func (srv *Server) exportCasePackageJSON(w http.ResponseWriter, r *http.Request)
 		fail(w, http.StatusBadRequest, "不正な案件IDです")
 		return
 	}
-	c, err := srv.store.GetCaseVisible(id, currentUser(r).OrgID)
+	c, err := srv.store.GetCaseVisible(id, currentUser(r).OrgID, currentUser(r).ID)
 	if err != nil {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
@@ -429,6 +450,11 @@ func (srv *Server) exportCasePackageJSON(w http.ResponseWriter, r *http.Request)
 	answers, err := srv.store.CaseAnswers(id)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "回答の取得に失敗しました")
+		return
+	}
+	drafts, err := srv.store.CaseDraftAnswers(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "下書きの取得に失敗しました")
 		return
 	}
 	comments, err := srv.store.ListComments(id)
@@ -453,14 +479,25 @@ func (srv *Server) exportCasePackageJSON(w http.ResponseWriter, r *http.Request)
 		Comments:   make([]commentJSON, 0, len(comments)),
 		History:    make([]auditJSON, 0, len(logs)),
 	}
+	recipientOrg := make(map[int64]int64, len(recipients))
 	for _, q := range questions {
 		pkg.Questions = append(pkg.Questions, toQuestionJSON(q))
 	}
 	for _, rcp := range recipients {
+		recipientOrg[rcp.ID] = rcp.OrgID
 		pkg.Recipients = append(pkg.Recipients, toRecipientJSON(rcp))
 	}
+	viewerOrgID := currentUser(r).OrgID
 	for _, a := range answers {
-		pkg.Answers = append(pkg.Answers, toAnswerJSON(a))
+		// Drafts ride along only in the answering organization's own
+		// export (Q-06, U-03); everyone else gets submitted values.
+		if recipientOrg[a.CaseRecipientID] == viewerOrgID {
+			if dv, ok := drafts[a.CaseRecipientID][a.QuestionID]; ok {
+				a.DraftValue = dv
+				a.HasDraft = true
+			}
+		}
+		pkg.Answers = append(pkg.Answers, toAnswerJSONForViewer(a, recipientOrg, viewerOrgID))
 	}
 	for _, cm := range comments {
 		pkg.Comments = append(pkg.Comments, toCommentJSON(cm))
@@ -482,7 +519,8 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 	if dir != model.DirectionOutgoing && dir != model.DirectionIncoming {
 		dir = ""
 	}
-	cases, err := srv.store.ListCases(dir, currentUser(r).OrgID)
+	user := currentUser(r)
+	cases, err := srv.store.ListCases(dir, user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "案件一覧の取得に失敗しました")
 		return
@@ -507,7 +545,6 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 			formatTimeCSV(c.UpdatedAt),
 		})
 	}
-	user := currentUser(r)
 	_ = srv.store.Audit(user.ID, "export.cases_csv", "export", 0,
 		fmt.Sprintf("案件一覧CSVをエクスポート（%d件）", len(cases)))
 	writeCSVDownload(w, r, "shokai-cases.csv", rows)
@@ -527,7 +564,7 @@ func (srv *Server) exportCaseAnswersCSV(w http.ResponseWriter, r *http.Request) 
 		fail(w, http.StatusBadRequest, "不正な案件IDです")
 		return
 	}
-	c, err := srv.store.GetCaseVisible(id, currentUser(r).OrgID)
+	c, err := srv.store.GetCaseVisible(id, currentUser(r).OrgID, currentUser(r).ID)
 	if err != nil {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return

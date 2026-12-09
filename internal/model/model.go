@@ -34,6 +34,7 @@ const (
 const (
 	RecipientNotSent   = "not_sent"  // 未送付
 	RecipientSent      = "sent"      // 送付済（未回答）
+	RecipientDrafting  = "drafting"  // 作成中（下書きあり・未提出）
 	RecipientAnswered  = "answered"  // 回答済
 	RecipientReviewing = "reviewing" // 確認中
 	RecipientReturned  = "returned"  // 差し戻し
@@ -157,11 +158,21 @@ type Question struct {
 }
 
 // Answer is one recipient's answer to one question.
+//
+// Value is the formally submitted value — the only one the sending
+// organization, other recipients and watchers may see. DraftValue
+// is the answering organization's unsubmitted working value
+// (requirements Q-06, U-03): it must only ever be exposed to users
+// of the answering organization itself. HasDraft reports whether a
+// draft exists (a draft may legitimately be the empty string, so
+// presence is tracked separately from the value).
 type Answer struct {
 	ID              int64
 	CaseRecipientID int64
 	QuestionID      int64
 	Value           string
+	DraftValue      string
+	HasDraft        bool
 	UpdatedAt       time.Time
 }
 
@@ -175,6 +186,34 @@ type Comment struct {
 	CreatedAt time.Time
 
 	AuthorName string
+}
+
+// Watcher is one 関係者 of a case (C-09): a user who follows the
+// case and is a target of in-app notifications (N-01). Watchers are
+// people, not organizations; a watcher may belong to an organization
+// that is neither the sender nor a recipient. Watching grants read
+// access only — it never makes the user a recipient.
+type Watcher struct {
+	CaseID    int64
+	UserID    int64
+	AddedBy   int64 // 0 = unknown / system
+	CreatedAt time.Time
+
+	// Joined fields.
+	UserName    string
+	OrgName     string
+	AddedByName string
+}
+
+// WatcherCandidate is a user who may be added as a watcher of a
+// case: any non-disabled user who is not a watcher yet. There is
+// no organization restriction — watchers exist to follow cases
+// across organizational boundaries (C-09).
+type WatcherCandidate struct {
+	UserID  int64
+	Name    string
+	Role    string
+	OrgName string
 }
 
 // AuditEntry is one row of the audit log （監査証跡）.
@@ -235,6 +274,8 @@ func RecipientStatusLabel(status string) string {
 		return "未送付"
 	case RecipientSent:
 		return "送付済（未回答）"
+	case RecipientDrafting:
+		return "作成中"
 	case RecipientAnswered:
 		return "回答済"
 	case RecipientReviewing:

@@ -80,11 +80,12 @@ func scanCase(row interface{ Scan(...any) error }) (model.Case, error) {
 	return c, err
 }
 
-// ListCases returns the cases visible to orgID (U-03, see
-// visibility.go), newest first. direction "" means both.
-func (s *Store) ListCases(direction string, orgID int64) ([]model.Case, error) {
+// ListCases returns the cases visible to the user (U-03 plus
+// watcher access, C-09 — see visibility.go), newest first.
+// direction "" means both.
+func (s *Store) ListCases(direction string, orgID, userID int64) ([]model.Case, error) {
 	q := caseSelect + ` WHERE ` + visibleCaseCondition
-	args := []any{orgID, orgID}
+	args := []any{orgID, orgID, userID}
 	if direction != "" {
 		q += ` AND c.direction = ?`
 		args = append(args, direction)
@@ -261,26 +262,39 @@ func (s *Store) ListQuestions(caseID int64) ([]model.Question, error) {
 	return out, rows.Err()
 }
 
-// AnswersByRecipient returns question ID -> value for one recipient.
-func (s *Store) AnswersByRecipient(recipientID int64) (map[int64]string, error) {
-	rows, err := s.db.Query(`SELECT question_id, value FROM answers WHERE case_recipient_id = ?`, recipientID)
+// AnswerRowsByRecipient returns the full answer rows of one
+// recipient, including draft values. Draft values are the answering
+// organization's private working data (Q-06, U-03): callers must
+// only expose them to users of that same organization. The answer
+// screens are the intended caller (they are restricted to the
+// recipient's own organization by the handler).
+func (s *Store) AnswerRowsByRecipient(recipientID int64) ([]model.Answer, error) {
+	rows, err := s.db.Query(`SELECT id, case_recipient_id, question_id, value, draft_value, updated_at
+		FROM answers WHERE case_recipient_id = ? ORDER BY question_id`, recipientID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[int64]string{}
+	var out []model.Answer
 	for rows.Next() {
-		var qid int64
-		var v string
-		if err := rows.Scan(&qid, &v); err != nil {
+		var a model.Answer
+		var draft sql.NullString
+		var updated string
+		if err := rows.Scan(&a.ID, &a.CaseRecipientID, &a.QuestionID, &a.Value, &draft, &updated); err != nil {
 			return nil, err
 		}
-		out[qid] = v
+		a.DraftValue = draft.String
+		a.HasDraft = draft.Valid
+		a.UpdatedAt = ParseTime(updated)
+		out = append(out, a)
 	}
 	return out, rows.Err()
 }
 
-// SaveAnswers upserts a recipient's answers in one transaction.
+// SaveAnswers upserts a recipient's submitted values directly, in
+// one transaction. It bypasses the draft flow and is used by the
+// seed data; the web answer flow goes through SaveDraftAnswers /
+// SubmitAnswers instead.
 func (s *Store) SaveAnswers(recipientID int64, values map[int64]string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -299,7 +313,80 @@ func (s *Store) SaveAnswers(recipientID int64, values map[int64]string) error {
 	return tx.Commit()
 }
 
-// CaseAnswers returns every answer of a case, for the aggregation view.
+// SaveDraftAnswers upserts a recipient's draft values in one
+// transaction. Submitted values are left untouched: until the
+// recipient submits, the rest of the world keeps seeing the
+// previously submitted values (or nothing).
+func (s *Store) SaveDraftAnswers(recipientID int64, values map[int64]string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for qid, v := range values {
+		if _, err := tx.Exec(`INSERT INTO answers (case_recipient_id, question_id, value, draft_value, updated_at)
+			VALUES (?, ?, '', ?, ?)
+			ON CONFLICT (case_recipient_id, question_id)
+			DO UPDATE SET draft_value = excluded.draft_value, updated_at = excluded.updated_at`,
+			recipientID, qid, v, Now()); err != nil {
+			return fmt.Errorf("save draft answer: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+// SubmitAnswers makes the given form values the recipient's
+// submitted answers: the values are staged as drafts and then every
+// pending draft is promoted to the submitted value and cleared, in
+// one transaction. From this moment the sending organization sees
+// the new values.
+func (s *Store) SubmitAnswers(recipientID int64, values map[int64]string) error {
+	if err := s.SaveDraftAnswers(recipientID, values); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE answers
+		SET value = draft_value, draft_value = NULL, updated_at = ?
+		WHERE case_recipient_id = ? AND draft_value IS NOT NULL`,
+		Now(), recipientID)
+	return err
+}
+
+// CaseDraftAnswers returns the pending drafts of a case as
+// recipient ID -> question ID -> draft value. Drafts are private to
+// the answering organization (Q-06, U-03); this exists for the JSON
+// exports, which attach a draft only to the export of the owning
+// organization itself.
+func (s *Store) CaseDraftAnswers(caseID int64) (map[int64]map[int64]string, error) {
+	rows, err := s.db.Query(`
+		SELECT a.case_recipient_id, a.question_id, a.draft_value
+		FROM answers a
+		JOIN case_recipients r ON r.id = a.case_recipient_id
+		WHERE r.case_id = ? AND a.draft_value IS NOT NULL
+		ORDER BY a.case_recipient_id, a.question_id`, caseID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]map[int64]string{}
+	for rows.Next() {
+		var rid, qid int64
+		var v string
+		if err := rows.Scan(&rid, &qid, &v); err != nil {
+			return nil, err
+		}
+		if out[rid] == nil {
+			out[rid] = map[int64]string{}
+		}
+		out[rid][qid] = v
+	}
+	return out, rows.Err()
+}
+
+// CaseAnswers returns every submitted answer of a case, for the
+// aggregation view. Draft values are never selected here, so the
+// aggregation (and everything built on it, like the answers CSV)
+// only ever reflects formally submitted answers — a recipient with
+// only drafts counts as unanswered.
 func (s *Store) CaseAnswers(caseID int64) ([]model.Answer, error) {
 	rows, err := s.db.Query(`
 		SELECT a.id, a.case_recipient_id, a.question_id, a.value, a.updated_at

@@ -117,6 +117,35 @@
       <p><a class="btn sub" href="/cases/{{$c.ID}}/export/answers.csv">回答CSVを出力</a></p>
       <p><a class="btn sub" href="/cases/{{$c.ID}}/export/package.json">案件パッケージJSON</a></p>
     </div>
+
+    <div class="card">
+      <h2 style="margin-top:0">関係者</h2>
+      {{range .Data.Watchers}}
+      <div>
+        <span>{{.UserName}}（{{.OrgName}}）</span>
+        {{if $.Data.CanManageWatchers}}
+        <form method="post" action="/cases/{{$c.ID}}/watchers/{{.UserID}}/remove" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <button class="btn small sub" type="submit">外す</button>
+        </form>
+        {{end}}
+      </div>
+      {{else}}
+      <p class="muted">関係者は登録されていません。</p>
+      {{end}}
+      {{if and .Data.CanManageWatchers .Data.WatcherCandidates}}
+      <form method="post" action="/cases/{{$c.ID}}/watchers">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <label>関係者を追加</label>
+        <select name="user_id">
+          {{range .Data.WatcherCandidates}}
+          <option value="{{.UserID}}">{{.Name}}（{{.OrgName}}）</option>
+          {{end}}
+        </select>
+        <p><button class="btn small" type="submit">追加する</button></p>
+      </form>
+      {{end}}
+    </div>
   </aside>
 </div>
 {{end}}

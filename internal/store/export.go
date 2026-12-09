@@ -1,6 +1,10 @@
 package store
 
-import "shokai/internal/model"
+import (
+	"database/sql"
+
+	"shokai/internal/model"
+)
 
 // This file holds the "list everything" queries used by the data
 // export endpoints (internal/web/export.go). They mirror the
@@ -49,9 +53,12 @@ func (s *Store) ListAllQuestions() ([]model.Question, error) {
 }
 
 // ListAllAnswers returns every answer in the database, ordered by
-// recipient then question.
+// recipient then question. Draft values are included in the result;
+// whether a draft may be exposed is the caller's decision — the
+// full JSON export attaches a draft only when the exporting user
+// belongs to the answering organization (Q-06, U-03).
 func (s *Store) ListAllAnswers() ([]model.Answer, error) {
-	rows, err := s.db.Query(`SELECT id, case_recipient_id, question_id, value, updated_at
+	rows, err := s.db.Query(`SELECT id, case_recipient_id, question_id, value, draft_value, updated_at
 		FROM answers ORDER BY case_recipient_id, question_id`)
 	if err != nil {
 		return nil, err
@@ -60,10 +67,13 @@ func (s *Store) ListAllAnswers() ([]model.Answer, error) {
 	var out []model.Answer
 	for rows.Next() {
 		var a model.Answer
+		var draft sql.NullString
 		var updated string
-		if err := rows.Scan(&a.ID, &a.CaseRecipientID, &a.QuestionID, &a.Value, &updated); err != nil {
+		if err := rows.Scan(&a.ID, &a.CaseRecipientID, &a.QuestionID, &a.Value, &draft, &updated); err != nil {
 			return nil, err
 		}
+		a.DraftValue = draft.String
+		a.HasDraft = draft.Valid
 		a.UpdatedAt = ParseTime(updated)
 		out = append(out, a)
 	}

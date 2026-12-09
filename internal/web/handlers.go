@@ -28,7 +28,8 @@ func (srv *Server) listCases(w http.ResponseWriter, r *http.Request) {
 	if dir != model.DirectionOutgoing && dir != model.DirectionIncoming {
 		dir = ""
 	}
-	cases, err := srv.store.ListCases(dir, currentUser(r).OrgID)
+	user := currentUser(r)
+	cases, err := srv.store.ListCases(dir, user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "案件一覧の取得に失敗しました")
 		return
@@ -56,7 +57,8 @@ func (srv *Server) board(w http.ResponseWriter, r *http.Request) {
 	if dir != model.DirectionIncoming {
 		dir = model.DirectionOutgoing
 	}
-	cases, err := srv.store.ListCases(dir, currentUser(r).OrgID)
+	user := currentUser(r)
+	cases, err := srv.store.ListCases(dir, user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "案件一覧の取得に失敗しました")
 		return
@@ -211,6 +213,12 @@ type caseDetailData struct {
 	Recipients  []model.Recipient
 	MyRecipient *model.Recipient // recipient row for the current user's org, if any
 	Activity    []activityItem
+
+	// Watchers （関係者， C-09). WatcherCandidates is populated only
+	// when the current user may manage watchers (see watchers.go).
+	Watchers          []model.Watcher
+	WatcherCandidates []model.WatcherCandidate
+	CanManageWatchers bool
 }
 
 func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
@@ -220,7 +228,7 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := currentUser(r)
-	c, err := srv.store.GetCaseVisible(id, user.OrgID)
+	c, err := srv.store.GetCaseVisible(id, user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
@@ -241,6 +249,24 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 			data.MyRecipient = &recipients[i]
 			break
 		}
+	}
+
+	// Watchers （関係者）: listed for everyone who can see the case;
+	// the add/remove candidates are loaded only for managers.
+	watchers, err := srv.store.ListWatchers(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "関係者の取得に失敗しました")
+		return
+	}
+	data.Watchers = watchers
+	data.CanManageWatchers = canManageWatchers(user, c)
+	if data.CanManageWatchers {
+		candidates, err := srv.store.ListWatcherCandidates(id)
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "候補者の取得に失敗しました")
+			return
+		}
+		data.WatcherCandidates = candidates
 	}
 
 	// Build the activity stream: comments + this case's audit-log
@@ -289,7 +315,9 @@ func (srv *Server) addComment(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "不正な案件IDです")
 		return
 	}
-	if _, err := srv.store.GetCaseVisible(id, currentUser(r).OrgID); err != nil {
+	// Commenting is a write: watcher access alone is not enough —
+	// the user's organization must be involved (GetCaseInvolved).
+	if _, err := srv.store.GetCaseInvolved(id, currentUser(r).OrgID); err != nil {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
 	}
@@ -318,7 +346,9 @@ func (srv *Server) updateCaseStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := r.FormValue("status")
-	c, err := srv.store.GetCaseVisible(id, currentUser(r).OrgID)
+	// Status changes are writes: watcher access alone is not
+	// enough — the user's organization must be involved.
+	c, err := srv.store.GetCaseInvolved(id, currentUser(r).OrgID)
 	if err != nil {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
@@ -350,7 +380,29 @@ type answerData struct {
 	Case      model.Case
 	Recipient model.Recipient
 	Questions []model.Question
-	Answers   map[int64]string
+	// Answers holds the form's initial values: the draft value
+	// where a draft exists, otherwise the submitted value.
+	Answers map[int64]string
+	// Submitted holds the formally submitted values (what the
+	// sending organization currently sees).
+	Submitted map[int64]string
+	// Drafts marks the questions that have an unsubmitted draft.
+	Drafts map[int64]bool
+	// Editable is true while the recipient may still work on its
+	// answers （送付済/作成中/差し戻し）. Once the sender's review
+	// has started, submitted answers are immutable in principle
+	// (Q-07) and the form is read-only.
+	Editable bool
+}
+
+// answerEditable reports whether a recipient in the given status
+// may save drafts and submit.
+func answerEditable(status string) bool {
+	switch status {
+	case model.RecipientSent, model.RecipientDrafting, model.RecipientReturned:
+		return true
+	}
+	return false
 }
 
 func (srv *Server) loadAnswerContext(w http.ResponseWriter, r *http.Request) (answerData, bool) {
@@ -366,7 +418,7 @@ func (srv *Server) loadAnswerContext(w http.ResponseWriter, r *http.Request) (an
 		return data, false
 	}
 	user := currentUser(r)
-	c, err := srv.store.GetCaseVisible(caseID, user.OrgID)
+	c, err := srv.store.GetCaseVisible(caseID, user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return data, false
@@ -390,12 +442,32 @@ func (srv *Server) loadAnswerContext(w http.ResponseWriter, r *http.Request) (an
 		fail(w, http.StatusInternalServerError, "調査項目の取得に失敗しました")
 		return data, false
 	}
-	answers, err := srv.store.AnswersByRecipient(rid)
+	rows, err := srv.store.AnswerRowsByRecipient(rid)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "回答の取得に失敗しました")
 		return data, false
 	}
-	return answerData{Case: c, Recipient: rec, Questions: questions, Answers: answers}, true
+	// This context is only ever built for the recipient's own
+	// organization (checked above), so exposing draft values here
+	// stays within Q-06 / U-03.
+	data = answerData{
+		Case:      c,
+		Recipient: rec,
+		Questions: questions,
+		Answers:   map[int64]string{},
+		Submitted: map[int64]string{},
+		Drafts:    map[int64]bool{},
+		Editable:  answerEditable(rec.Status),
+	}
+	for _, a := range rows {
+		data.Submitted[a.QuestionID] = a.Value
+		data.Answers[a.QuestionID] = a.Value
+		if a.HasDraft {
+			data.Drafts[a.QuestionID] = true
+			data.Answers[a.QuestionID] = a.DraftValue
+		}
+	}
+	return data, true
 }
 
 func (srv *Server) answerForm(w http.ResponseWriter, r *http.Request) {
@@ -406,12 +478,26 @@ func (srv *Server) answerForm(w http.ResponseWriter, r *http.Request) {
 	srv.render(w, r, "answer.html", "回答入力", data)
 }
 
+// submitAnswer handles both POST actions of the answer form,
+// selected by the form's "action" field:
+//
+//	action=draft  下書き保存: values are stored as drafts, visible
+//	              only to the answering organization (Q-06). The
+//	              recipient status becomes 作成中 and any previously
+//	              submitted values stay in force for everyone else.
+//	action=submit 提出 (the default, for compatibility): the values
+//	              become the submitted answers and the recipient
+//	              status becomes 回答済.
 func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 	if !requireRole(w, r, model.RoleAdmin, model.RoleSender, model.RoleResponder) {
 		return
 	}
 	data, ok := srv.loadAnswerContext(w, r)
 	if !ok {
+		return
+	}
+	if !data.Editable {
+		fail(w, http.StatusForbidden, "この宛先の回答は現在のステータスでは編集できません")
 		return
 	}
 	if err := r.ParseForm(); err != nil {
@@ -422,7 +508,31 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 	for _, q := range data.Questions {
 		values[q.ID] = strings.TrimSpace(r.FormValue(fmt.Sprintf("q_%d", q.ID)))
 	}
-	if err := srv.store.SaveAnswers(data.Recipient.ID, values); err != nil {
+	user := currentUser(r)
+
+	if r.FormValue("action") == "draft" {
+		if err := srv.store.SaveDraftAnswers(data.Recipient.ID, values); err != nil {
+			fail(w, http.StatusInternalServerError, "下書きの保存に失敗しました")
+			return
+		}
+		if data.Recipient.Status != model.RecipientDrafting {
+			if err := srv.store.UpdateRecipientStatus(data.Recipient.ID, model.RecipientDrafting); err != nil {
+				fail(w, http.StatusInternalServerError, "ステータスの更新に失敗しました")
+				return
+			}
+		}
+		// For incoming cases, a first draft moves the case itself
+		// from 未着手 to 作成中.
+		if data.Case.Direction == model.DirectionIncoming && data.Case.Status == model.CaseNotStarted {
+			_ = srv.store.UpdateCaseStatus(data.Case.ID, model.CaseInProgress)
+		}
+		_ = srv.store.Audit(user.ID, "recipient.answer_draft", "case", data.Case.ID,
+			fmt.Sprintf("%s が回答を下書き保存", data.Recipient.OrgName))
+		http.Redirect(w, r, fmt.Sprintf("/cases/%d", data.Case.ID), http.StatusSeeOther)
+		return
+	}
+
+	if err := srv.store.SubmitAnswers(data.Recipient.ID, values); err != nil {
 		fail(w, http.StatusInternalServerError, "回答の保存に失敗しました")
 		return
 	}
@@ -434,7 +544,6 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 	if data.Case.Direction == model.DirectionIncoming {
 		_ = srv.store.UpdateCaseStatus(data.Case.ID, model.CaseAnswered)
 	}
-	user := currentUser(r)
 	_ = srv.store.Audit(user.ID, "recipient.answer", "case", data.Case.ID,
 		fmt.Sprintf("%s が回答を提出", data.Recipient.OrgName))
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", data.Case.ID), http.StatusSeeOther)
@@ -475,7 +584,7 @@ func (srv *Server) updateRecipientStatus(w http.ResponseWriter, r *http.Request)
 	// organization. Anything else is a 404, as if the case did not
 	// exist.
 	user := currentUser(r)
-	c, err := srv.store.GetCaseVisible(caseID, user.OrgID)
+	c, err := srv.store.GetCaseVisible(caseID, user.OrgID, user.ID)
 	if err != nil || c.SenderOrgID != user.OrgID {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
@@ -507,7 +616,8 @@ func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "不正な案件IDです")
 		return
 	}
-	c, err := srv.store.GetCaseVisible(id, currentUser(r).OrgID)
+	user := currentUser(r)
+	c, err := srv.store.GetCaseVisible(id, user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
