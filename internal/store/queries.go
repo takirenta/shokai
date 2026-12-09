@@ -1,0 +1,432 @@
+package store
+
+import (
+	"database/sql"
+	"fmt"
+
+	"shokai/internal/model"
+)
+
+// --- Organizations & users ---------------------------------------------
+
+func (s *Store) ListOrganizations() ([]model.Organization, error) {
+	rows, err := s.db.Query(`SELECT id, name, code, created_at FROM organizations ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Organization
+	for rows.Next() {
+		var o model.Organization
+		var created string
+		if err := rows.Scan(&o.ID, &o.Name, &o.Code, &created); err != nil {
+			return nil, err
+		}
+		o.CreatedAt = ParseTime(created)
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListUsers() ([]model.User, error) {
+	rows, err := s.db.Query(`SELECT id, org_id, name, email, role, created_at FROM users ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.User
+	for rows.Next() {
+		var u model.User
+		var created string
+		if err := rows.Scan(&u.ID, &u.OrgID, &u.Name, &u.Email, &u.Role, &created); err != nil {
+			return nil, err
+		}
+		u.CreatedAt = ParseTime(created)
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetUser(id int64) (model.User, error) {
+	var u model.User
+	var created string
+	err := s.db.QueryRow(`SELECT id, org_id, name, email, role, created_at FROM users WHERE id = ?`, id).
+		Scan(&u.ID, &u.OrgID, &u.Name, &u.Email, &u.Role, &created)
+	u.CreatedAt = ParseTime(created)
+	return u, err
+}
+
+// --- Cases ---------------------------------------------------------------
+
+const caseSelect = `
+SELECT c.id, c.direction, c.title, c.description, c.sender_org_id,
+       COALESCE(c.owner_user_id, 0), COALESCE(c.deadline, ''), c.status,
+       c.created_at, c.updated_at,
+       COALESCE(o.name, ''), COALESCE(u.name, ''),
+       (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id),
+       (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status IN ('answered', 'done'))
+FROM cases c
+LEFT JOIN organizations o ON o.id = c.sender_org_id
+LEFT JOIN users u ON u.id = c.owner_user_id`
+
+func scanCase(row interface{ Scan(...any) error }) (model.Case, error) {
+	var c model.Case
+	var created, updated string
+	err := row.Scan(&c.ID, &c.Direction, &c.Title, &c.Description, &c.SenderOrgID,
+		&c.OwnerUserID, &c.Deadline, &c.Status, &created, &updated,
+		&c.SenderOrgName, &c.OwnerName, &c.RecipientTotal, &c.RecipientDone)
+	c.CreatedAt = ParseTime(created)
+	c.UpdatedAt = ParseTime(updated)
+	return c, err
+}
+
+// ListCases returns cases, newest first. direction "" means both.
+func (s *Store) ListCases(direction string) ([]model.Case, error) {
+	q := caseSelect
+	args := []any{}
+	if direction != "" {
+		q += ` WHERE c.direction = ?`
+		args = append(args, direction)
+	}
+	q += ` ORDER BY c.id DESC`
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Case
+	for rows.Next() {
+		c, err := scanCase(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetCase(id int64) (model.Case, error) {
+	return scanCase(s.db.QueryRow(caseSelect+` WHERE c.id = ?`, id))
+}
+
+// NewCase carries everything needed to create a case in one call.
+type NewCase struct {
+	Direction    string
+	Title        string
+	Description  string
+	SenderOrgID  int64
+	OwnerUserID  int64
+	Deadline     string
+	Status       string
+	Questions    []model.Question
+	RecipientOrg []int64 // organization IDs to address the case to
+}
+
+// CreateCase inserts a case with its questions and recipient rows in
+// one transaction and returns the new case ID.
+func (s *Store) CreateCase(nc NewCase) (int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var owner any
+	if nc.OwnerUserID > 0 {
+		owner = nc.OwnerUserID
+	}
+	var deadline any
+	if nc.Deadline != "" {
+		deadline = nc.Deadline
+	}
+	res, err := tx.Exec(`INSERT INTO cases (direction, title, description, sender_org_id, owner_user_id, deadline, status)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		nc.Direction, nc.Title, nc.Description, nc.SenderOrgID, owner, deadline, nc.Status)
+	if err != nil {
+		return 0, fmt.Errorf("insert case: %w", err)
+	}
+	caseID, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	for i, q := range nc.Questions {
+		required := 0
+		if q.Required {
+			required = 1
+		}
+		if _, err := tx.Exec(`INSERT INTO questions (case_id, position, label, type, options, required)
+			VALUES (?, ?, ?, ?, ?, ?)`, caseID, i+1, q.Label, q.Type, q.Options, required); err != nil {
+			return 0, fmt.Errorf("insert question: %w", err)
+		}
+	}
+	initial := model.RecipientSent
+	if nc.Status == model.CaseDraft {
+		initial = model.RecipientNotSent
+	}
+	for _, orgID := range nc.RecipientOrg {
+		if _, err := tx.Exec(`INSERT INTO case_recipients (case_id, org_id, status) VALUES (?, ?, ?)`,
+			caseID, orgID, initial); err != nil {
+			return 0, fmt.Errorf("insert recipient: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return caseID, nil
+}
+
+// UpdateCaseStatus changes a case's status and touches updated_at.
+func (s *Store) UpdateCaseStatus(caseID int64, status string) error {
+	_, err := s.db.Exec(`UPDATE cases SET status = ?, updated_at = ? WHERE id = ?`, status, Now(), caseID)
+	return err
+}
+
+// --- Recipients ------------------------------------------------------------
+
+const recipientSelect = `
+SELECT r.id, r.case_id, r.org_id, COALESCE(r.assigned_user_id, 0), r.status,
+       COALESCE(r.responded_at, ''), r.created_at, r.updated_at,
+       COALESCE(o.name, ''), COALESCE(u.name, '')
+FROM case_recipients r
+LEFT JOIN organizations o ON o.id = r.org_id
+LEFT JOIN users u ON u.id = r.assigned_user_id`
+
+func scanRecipient(row interface{ Scan(...any) error }) (model.Recipient, error) {
+	var r model.Recipient
+	var created, updated string
+	err := row.Scan(&r.ID, &r.CaseID, &r.OrgID, &r.AssignedUserID, &r.Status,
+		&r.RespondedAt, &created, &updated, &r.OrgName, &r.AssignedUserName)
+	r.CreatedAt = ParseTime(created)
+	r.UpdatedAt = ParseTime(updated)
+	return r, err
+}
+
+func (s *Store) ListRecipients(caseID int64) ([]model.Recipient, error) {
+	rows, err := s.db.Query(recipientSelect+` WHERE r.case_id = ? ORDER BY r.id`, caseID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Recipient
+	for rows.Next() {
+		r, err := scanRecipient(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetRecipient(id int64) (model.Recipient, error) {
+	return scanRecipient(s.db.QueryRow(recipientSelect+` WHERE r.id = ?`, id))
+}
+
+// UpdateRecipientStatus changes a recipient's status. When the new
+// status is "answered", responded_at is stamped.
+func (s *Store) UpdateRecipientStatus(recipientID int64, status string) error {
+	if status == model.RecipientAnswered {
+		_, err := s.db.Exec(`UPDATE case_recipients SET status = ?, responded_at = ?, updated_at = ? WHERE id = ?`,
+			status, Now(), Now(), recipientID)
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE case_recipients SET status = ?, updated_at = ? WHERE id = ?`,
+		status, Now(), recipientID)
+	return err
+}
+
+// --- Questions & answers ---------------------------------------------------
+
+func (s *Store) ListQuestions(caseID int64) ([]model.Question, error) {
+	rows, err := s.db.Query(`SELECT id, case_id, position, label, type, options, required
+		FROM questions WHERE case_id = ? ORDER BY position`, caseID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Question
+	for rows.Next() {
+		var q model.Question
+		var required int
+		if err := rows.Scan(&q.ID, &q.CaseID, &q.Position, &q.Label, &q.Type, &q.Options, &required); err != nil {
+			return nil, err
+		}
+		q.Required = required != 0
+		out = append(out, q)
+	}
+	return out, rows.Err()
+}
+
+// AnswersByRecipient returns question ID -> value for one recipient.
+func (s *Store) AnswersByRecipient(recipientID int64) (map[int64]string, error) {
+	rows, err := s.db.Query(`SELECT question_id, value FROM answers WHERE case_recipient_id = ?`, recipientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]string{}
+	for rows.Next() {
+		var qid int64
+		var v string
+		if err := rows.Scan(&qid, &v); err != nil {
+			return nil, err
+		}
+		out[qid] = v
+	}
+	return out, rows.Err()
+}
+
+// SaveAnswers upserts a recipient's answers in one transaction.
+func (s *Store) SaveAnswers(recipientID int64, values map[int64]string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for qid, v := range values {
+		if _, err := tx.Exec(`INSERT INTO answers (case_recipient_id, question_id, value, updated_at)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT (case_recipient_id, question_id)
+			DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+			recipientID, qid, v, Now()); err != nil {
+			return fmt.Errorf("save answer: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+// CaseAnswers returns every answer of a case, for the aggregation view.
+func (s *Store) CaseAnswers(caseID int64) ([]model.Answer, error) {
+	rows, err := s.db.Query(`
+		SELECT a.id, a.case_recipient_id, a.question_id, a.value, a.updated_at
+		FROM answers a
+		JOIN case_recipients r ON r.id = a.case_recipient_id
+		WHERE r.case_id = ?
+		ORDER BY a.case_recipient_id, a.question_id`, caseID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Answer
+	for rows.Next() {
+		var a model.Answer
+		var updated string
+		if err := rows.Scan(&a.ID, &a.CaseRecipientID, &a.QuestionID, &a.Value, &updated); err != nil {
+			return nil, err
+		}
+		a.UpdatedAt = ParseTime(updated)
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// --- Audit log ---------------------------------------------------------------
+
+// Audit records one audit-log entry. actorID 0 = system.
+func (s *Store) Audit(actorID int64, action, entityType string, entityID int64, detail string) error {
+	var actor any
+	if actorID > 0 {
+		actor = actorID
+	}
+	_, err := s.db.Exec(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, detail)
+		VALUES (?, ?, ?, ?, ?)`, actor, action, entityType, entityID, detail)
+	return err
+}
+
+func (s *Store) ListAudit(limit int) ([]model.AuditEntry, error) {
+	rows, err := s.db.Query(`
+		SELECT a.id, COALESCE(a.actor_user_id, 0), a.action, a.entity_type, COALESCE(a.entity_id, 0),
+		       a.detail, a.created_at, COALESCE(u.name, '')
+		FROM audit_log a
+		LEFT JOIN users u ON u.id = a.actor_user_id
+		ORDER BY a.id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.AuditEntry
+	for rows.Next() {
+		var e model.AuditEntry
+		var created string
+		if err := rows.Scan(&e.ID, &e.ActorUserID, &e.Action, &e.EntityType, &e.EntityID,
+			&e.Detail, &created, &e.ActorName); err != nil {
+			return nil, err
+		}
+		e.CreatedAt = ParseTime(created)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ListAuditForCase returns the audit entries recorded against one
+// case, oldest first — the case's activity history.
+func (s *Store) ListAuditForCase(caseID int64) ([]model.AuditEntry, error) {
+	rows, err := s.db.Query(`
+		SELECT a.id, COALESCE(a.actor_user_id, 0), a.action, a.entity_type, COALESCE(a.entity_id, 0),
+		       a.detail, a.created_at, COALESCE(u.name, '')
+		FROM audit_log a
+		LEFT JOIN users u ON u.id = a.actor_user_id
+		WHERE a.entity_type = 'case' AND a.entity_id = ?
+		ORDER BY a.id ASC`, caseID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.AuditEntry
+	for rows.Next() {
+		var e model.AuditEntry
+		var created string
+		if err := rows.Scan(&e.ID, &e.ActorUserID, &e.Action, &e.EntityType, &e.EntityID,
+			&e.Detail, &created, &e.ActorName); err != nil {
+			return nil, err
+		}
+		e.CreatedAt = ParseTime(created)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// --- Comments ------------------------------------------------------------------
+
+// AddComment inserts a comment on a case and returns its ID.
+func (s *Store) AddComment(caseID, authorID int64, body string) (int64, error) {
+	var author any
+	if authorID > 0 {
+		author = authorID
+	}
+	res, err := s.db.Exec(`INSERT INTO comments (case_id, author_user_id, body) VALUES (?, ?, ?)`,
+		caseID, author, body)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// ListComments returns a case's comments, oldest first.
+func (s *Store) ListComments(caseID int64) ([]model.Comment, error) {
+	rows, err := s.db.Query(`
+		SELECT c.id, c.case_id, COALESCE(c.author_user_id, 0), c.body, c.created_at,
+		       COALESCE(u.name, '')
+		FROM comments c
+		LEFT JOIN users u ON u.id = c.author_user_id
+		WHERE c.case_id = ?
+		ORDER BY c.id ASC`, caseID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Comment
+	for rows.Next() {
+		var cm model.Comment
+		var created string
+		if err := rows.Scan(&cm.ID, &cm.CaseID, &cm.AuthorID, &cm.Body, &created, &cm.AuthorName); err != nil {
+			return nil, err
+		}
+		cm.CreatedAt = ParseTime(created)
+		out = append(out, cm)
+	}
+	return out, rows.Err()
+}
+
+// ErrNotFound is returned by getters when the row does not exist.
+var ErrNotFound = sql.ErrNoRows

@@ -1,0 +1,115 @@
+{{define "content"}}
+{{$c := .Data.Case}}
+<h1>{{$c.Title}}</h1>
+
+<div class="issue">
+  <div class="issue-main">
+    {{if $c.Description}}
+    <h2>説明</h2>
+    <div class="card">{{$c.Description}}</div>
+    {{end}}
+
+    <h2>調査項目</h2>
+    <div class="card">
+      {{range .Data.Questions}}
+      <p><strong>{{.Position}}. {{.Label}}</strong>
+        <span class="badge">{{questionLabel .Type}}</span>
+        {{if .Required}}<span class="badge returned">必須</span>{{end}}
+        {{if eq .Type "select"}}<br><span class="muted">選択肢：{{range $i, $o := splitLines .Options}}{{if $i}} / {{end}}{{$o}}{{end}}</span>{{end}}
+      </p>
+      {{else}}
+      <p class="muted">調査項目はありません。</p>
+      {{end}}
+    </div>
+
+    <h2>宛先ごとの回答状況</h2>
+    <table>
+      <tr><th>宛先機関</th><th>担当者</th><th>ステータス</th><th>回答日時</th><th>操作</th></tr>
+      {{range .Data.Recipients}}
+      <tr>
+        <td>{{.OrgName}}</td>
+        <td>{{.AssignedUserName}}</td>
+        <td><span class="badge {{.Status}}">{{recipientLabel .Status}}</span></td>
+        <td>{{if .RespondedAt}}{{.RespondedAt}}{{else}}－{{end}}</td>
+        <td>
+          <a class="btn small" href="/cases/{{$c.ID}}/recipients/{{.ID}}/answer">回答を入力</a>
+          {{if eq $c.Direction "outgoing"}}
+          <form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/status" class="inline-form">
+            <select name="status">
+              <option value="reviewing">確認中にする</option>
+              <option value="returned">差し戻す</option>
+              <option value="done">完了にする</option>
+              <option value="sent">送付済に戻す</option>
+            </select>
+            <button class="btn small sub" type="submit">変更</button>
+          </form>
+          {{end}}
+        </td>
+      </tr>
+      {{else}}
+      <tr><td colspan="5">宛先が登録されていません。</td></tr>
+      {{end}}
+    </table>
+
+    <h2>アクティビティ</h2>
+    <div class="card">
+      {{range .Data.Activity}}
+      <div class="activity-item {{.Kind}}">
+        <p class="activity-head">
+          <strong>{{.Actor}}</strong>
+          <span class="muted">{{.Time.Format "2006-01-02 15:04"}}</span>
+          {{if eq .Kind "log"}}<span class="badge">履歴</span>{{end}}
+        </p>
+        <p class="activity-body">{{.Text}}</p>
+      </div>
+      {{else}}
+      <p class="muted">まだ記録はありません。</p>
+      {{end}}
+      <form method="post" action="/cases/{{$c.ID}}/comments">
+        <label>コメントを追加（{{$.CurrentUser.Name}} として投稿）</label>
+        <textarea name="body" style="min-height:64px"></textarea>
+        <p><button class="btn" type="submit">投稿する</button></p>
+      </form>
+    </div>
+  </div>
+
+  <aside class="issue-side">
+    <div class="card">
+      <h2 style="margin-top:0">詳細</h2>
+      <table>
+        <tr><th>区分</th><td>{{directionLabel $c.Direction}}</td></tr>
+        <tr><th>ステータス</th><td><span class="badge">{{caseLabel $c}}</span></td></tr>
+        <tr><th>発出元</th><td>{{$c.SenderOrgName}}</td></tr>
+        <tr><th>担当</th><td>{{if $c.OwnerName}}{{$c.OwnerName}}{{else}}－{{end}}</td></tr>
+        <tr><th>回答期限</th><td>{{if $c.Deadline}}{{$c.Deadline}}{{else}}－{{end}}</td></tr>
+        <tr><th>進捗</th><td>
+          {{if $c.RecipientTotal}}
+          <div class="progress"><div style="width: {{progress $c}}%"></div></div>
+          <span class="muted">{{$c.RecipientDone}} / {{$c.RecipientTotal}} 件（{{progress $c}}%）</span>
+          {{else}}－{{end}}
+        </td></tr>
+        <tr><th>作成</th><td>{{$c.CreatedAt.Format "2006-01-02 15:04"}}</td></tr>
+        <tr><th>更新</th><td>{{$c.UpdatedAt.Format "2006-01-02 15:04"}}</td></tr>
+      </table>
+
+      <form method="post" action="/cases/{{$c.ID}}/status">
+        <label>ステータス変更</label>
+        <select name="status">
+          {{if eq $c.Direction "outgoing"}}
+          <option value="draft">下書き</option>
+          <option value="sent">発出済</option>
+          <option value="closed">締切・完了</option>
+          {{else}}
+          <option value="not_started">未着手</option>
+          <option value="in_progress">作成中</option>
+          <option value="in_review">決裁中</option>
+          <option value="answered">回答済</option>
+          {{end}}
+        </select>
+        <p><button class="btn small" type="submit">変更する</button></p>
+      </form>
+      <p><a class="btn sub" href="/cases/{{$c.ID}}/aggregate">集計を見る</a></p>
+    </div>
+  </aside>
+</div>
+{{end}}

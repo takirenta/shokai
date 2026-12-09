@@ -1,0 +1,88 @@
+{{define "layout"}}<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} - Shokai（照会）</title>
+<style>
+  body { font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+         margin: 0; color: #222; background: #f6f6f4; }
+  header { background: #1f4e5f; color: #fff; padding: 10px 20px;
+           display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
+  header .brand { font-weight: bold; font-size: 18px; color: #fff; text-decoration: none; }
+  header nav a { color: #d7e6ea; margin-right: 14px; text-decoration: none; }
+  header nav a:hover { text-decoration: underline; }
+  header .userbox { margin-left: auto; font-size: 13px; }
+  header .userbox select { font-size: 13px; }
+  main { max-width: 1080px; margin: 24px auto; padding: 0 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 16px; }
+  h2 { font-size: 17px; margin: 28px 0 10px; border-bottom: 2px solid #1f4e5f; padding-bottom: 4px; }
+  table { border-collapse: collapse; width: 100%; background: #fff; }
+  th, td { border: 1px solid #ccc; padding: 7px 10px; text-align: left; font-size: 14px; vertical-align: top; }
+  th { background: #eef3f4; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 9px; font-size: 12px;
+           background: #e3e3e3; white-space: nowrap; }
+  .badge.answered, .badge.done { background: #cdeacd; }
+  .badge.sent { background: #fdf0c0; }
+  .badge.returned { background: #f6cfcf; }
+  .badge.reviewing { background: #d3e2f2; }
+  .progress { background: #e3e3e3; height: 12px; border-radius: 6px; min-width: 120px; }
+  .progress > div { background: #2e7d4f; height: 12px; border-radius: 6px; }
+  .card { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 16px 20px; margin-bottom: 16px; }
+  label { display: block; font-weight: bold; margin: 14px 0 4px; font-size: 14px; }
+  input[type=text], input[type=number], input[type=date], select, textarea {
+    width: 100%; padding: 7px; font-size: 14px; box-sizing: border-box;
+    border: 1px solid #aaa; border-radius: 4px; }
+  textarea { min-height: 90px; }
+  .btn { display: inline-block; background: #1f4e5f; color: #fff; border: none;
+         padding: 8px 18px; border-radius: 4px; font-size: 14px; cursor: pointer;
+         text-decoration: none; }
+  .btn.sub { background: #666; }
+  .btn.small { padding: 3px 10px; font-size: 12px; }
+  .tabs a { margin-right: 12px; }
+  .error { background: #f6cfcf; padding: 10px 14px; border-radius: 4px; }
+  .muted { color: #666; font-size: 13px; }
+  .inline-form { display: inline-flex; gap: 6px; align-items: center; }
+  .inline-form select { width: auto; }
+  .question-row { border: 1px solid #ddd; border-radius: 6px; padding: 10px 14px; margin-bottom: 10px; background: #fbfbf9; }
+  /* Board (Kanban) */
+  .board { display: flex; gap: 12px; align-items: flex-start; overflow-x: auto; padding-bottom: 8px; }
+  .board-col { flex: 1 0 240px; background: #ececea; border-radius: 6px; padding: 10px; }
+  .board-col h3 { margin: 2px 0 10px; font-size: 15px; }
+  .board-card { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 10px 12px; margin-bottom: 10px; }
+  .board-card p { margin: 4px 0; }
+  .board-card .card-title { font-weight: bold; font-size: 14px; }
+  /* Issue page */
+  .issue { display: flex; gap: 20px; align-items: flex-start; }
+  .issue-main { flex: 1; min-width: 0; }
+  .issue-side { width: 300px; flex-shrink: 0; }
+  .issue-side th { width: 84px; }
+  @media (max-width: 760px) { .issue { flex-direction: column; } .issue-side { width: 100%; } }
+  .activity-item { border-bottom: 1px solid #eee; padding: 8px 0; }
+  .activity-item.log .activity-body { color: #555; font-size: 13px; }
+  .activity-head { margin: 0; font-size: 13px; }
+  .activity-body { margin: 4px 0 2px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="/cases">Shokai（照会）</a>
+  <nav>
+    <a href="/cases">案件一覧</a>
+    <a href="/board">ボード</a>
+    <a href="/cases/new">案件を作成</a>
+    <a href="/audit">監査ログ</a>
+  </nav>
+  <form class="userbox" method="post" action="/dev/switch-user">
+    操作ユーザー（開発用）：
+    <select name="user_id" onchange="this.form.submit()">
+      {{range .Users}}<option value="{{.ID}}" {{if eq .ID $.CurrentUser.ID}}selected{{end}}>{{.Name}}</option>{{end}}
+    </select>
+  </form>
+</header>
+<main>
+{{template "content" .}}
+</main>
+</body>
+</html>
+{{end}}

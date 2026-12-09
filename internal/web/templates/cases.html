@@ -1,0 +1,34 @@
+{{define "content"}}
+<h1>案件一覧</h1>
+<p class="tabs">
+  <a href="/cases">すべて</a>
+  <a href="/cases?direction=outgoing">発照会</a>
+  <a href="/cases?direction=incoming">受照会</a>
+  <a href="/board">ボード表示</a>
+  <a class="btn" href="/cases/new">＋ 案件を作成</a>
+</p>
+<table>
+  <tr>
+    <th>区分</th><th>件名</th><th>発出元</th><th>期限</th>
+    <th>ステータス</th><th>回答進捗</th><th>担当</th>
+  </tr>
+  {{range .Data.Cases}}
+  <tr>
+    <td><span class="badge">{{directionLabel .Direction}}</span></td>
+    <td><a href="/cases/{{.ID}}">{{.Title}}</a></td>
+    <td>{{.SenderOrgName}}</td>
+    <td>{{if .Deadline}}{{.Deadline}}{{else}}－{{end}}</td>
+    <td><span class="badge">{{caseLabel .}}</span></td>
+    <td>
+      {{if .RecipientTotal}}
+      <div class="progress"><div style="width: {{progress .}}%"></div></div>
+      <span class="muted">{{.RecipientDone}} / {{.RecipientTotal}} 件（{{progress .}}%）</span>
+      {{else}}<span class="muted">宛先なし</span>{{end}}
+    </td>
+    <td>{{.OwnerName}}</td>
+  </tr>
+  {{else}}
+  <tr><td colspan="7">案件はまだありません。<a href="/cases/new">最初の案件を作成</a>してください。</td></tr>
+  {{end}}
+</table>
+{{end}}

@@ -1,0 +1,36 @@
+{{define "content"}}
+{{$d := .Data}}
+<h1>回答入力：{{$d.Case.Title}}</h1>
+<p>回答機関：<strong>{{$d.Recipient.OrgName}}</strong>
+   ／ 現在のステータス：<span class="badge {{$d.Recipient.Status}}">{{recipientLabel $d.Recipient.Status}}</span>
+   {{if $d.Case.Deadline}}／ 回答期限：{{$d.Case.Deadline}}{{end}}</p>
+{{if $d.Case.Description}}<div class="card">{{$d.Case.Description}}</div>{{end}}
+
+<form method="post" action="/cases/{{$d.Case.ID}}/recipients/{{$d.Recipient.ID}}/answer">
+  <div class="card">
+    {{range .Data.Questions}}
+    {{$val := index $.Data.Answers .ID}}
+    <label>{{.Position}}. {{.Label}}{{if .Required}} *{{end}} <span class="muted">（{{questionLabel .Type}}）</span></label>
+    {{if eq .Type "select"}}
+      <select name="q_{{.ID}}">
+        <option value="">（選択してください）</option>
+        {{range $opt := splitLines .Options}}<option value="{{$opt}}" {{if eq $opt $val}}selected{{end}}>{{$opt}}</option>{{end}}
+      </select>
+    {{else if eq .Type "number"}}
+      <input type="number" name="q_{{.ID}}" value="{{$val}}" step="any">
+    {{else if eq .Type "free"}}
+      <textarea name="q_{{.ID}}">{{$val}}</textarea>
+    {{else}}
+      <input type="text" name="q_{{.ID}}" value="{{$val}}">
+    {{end}}
+    {{else}}
+    <p class="muted">調査項目はありません。</p>
+    {{end}}
+  </div>
+  <p>
+    <button class="btn" type="submit">回答を提出する</button>
+    <a class="btn sub" href="/cases/{{$d.Case.ID}}">案件に戻る</a>
+  </p>
+  <p class="muted">提出すると、この機関のステータスは「回答済」になります。提出後も再入力で修正できます。</p>
+</form>
+{{end}}

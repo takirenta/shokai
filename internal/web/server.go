@@ -1,0 +1,122 @@
+// Package web is Shokai's HTTP layer: server-rendered HTML using
+// html/template, no JavaScript framework. Templates are embedded in
+// the binary.
+package web
+
+import (
+	"embed"
+	"fmt"
+	"html/template"
+	"net/http"
+	"strings"
+
+	"shokai/internal/model"
+	"shokai/internal/store"
+)
+
+//go:embed templates/*.html
+var templatesFS embed.FS
+
+// Server holds the dependencies shared by handlers.
+type Server struct {
+	store *store.Store
+	tmpl  map[string]*template.Template
+}
+
+// New parses templates and returns a Server.
+func New(st *store.Store) (*Server, error) {
+	funcs := template.FuncMap{
+		"directionLabel": model.DirectionLabel,
+		"recipientLabel": model.RecipientStatusLabel,
+		"questionLabel":  model.QuestionTypeLabel,
+		"caseLabel": func(c model.Case) string {
+			return model.CaseStatusLabel(c.Direction, c.Status)
+		},
+		"progress": func(c model.Case) int {
+			if c.RecipientTotal == 0 {
+				return 0
+			}
+			return c.RecipientDone * 100 / c.RecipientTotal
+		},
+		"splitLines": func(s string) []string {
+			if strings.TrimSpace(s) == "" {
+				return nil
+			}
+			return strings.Split(s, "\n")
+		},
+	}
+
+	pages := []string{
+		"cases.html", "board.html", "case_new.html", "case_detail.html",
+		"answer.html", "aggregate.html", "audit.html",
+	}
+	tmpl := map[string]*template.Template{}
+	for _, page := range pages {
+		t, err := template.New(page).Funcs(funcs).ParseFS(templatesFS,
+			"templates/layout.html", "templates/"+page)
+		if err != nil {
+			return nil, fmt.Errorf("parse template %s: %w", page, err)
+		}
+		tmpl[page] = t
+	}
+	return &Server{store: st, tmpl: tmpl}, nil
+}
+
+// Handler returns the root HTTP handler with routes registered.
+// Go 1.22+ method-and-path patterns are used throughout.
+func (srv *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/cases", http.StatusFound)
+	})
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprintln(w, "ok")
+	})
+	mux.HandleFunc("GET /cases", srv.listCases)
+	mux.HandleFunc("GET /board", srv.board)
+	mux.HandleFunc("GET /cases/new", srv.newCaseForm)
+	mux.HandleFunc("POST /cases", srv.createCase)
+	mux.HandleFunc("GET /cases/{id}", srv.caseDetail)
+	mux.HandleFunc("POST /cases/{id}/status", srv.updateCaseStatus)
+	mux.HandleFunc("POST /cases/{id}/comments", srv.addComment)
+	mux.HandleFunc("GET /cases/{id}/recipients/{rid}/answer", srv.answerForm)
+	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/answer", srv.submitAnswer)
+	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/status", srv.updateRecipientStatus)
+	mux.HandleFunc("GET /cases/{id}/aggregate", srv.aggregate)
+	mux.HandleFunc("GET /audit", srv.auditLog)
+	mux.HandleFunc("POST /dev/switch-user", srv.switchUser)
+	return srv.devAuth(mux)
+}
+
+// pageData is the shared template context. Page-specific data goes in
+// Data.
+type pageData struct {
+	Title       string
+	CurrentUser model.User
+	Users       []model.User
+	Data        any
+}
+
+// render executes a page template with the shared layout data.
+func (srv *Server) render(w http.ResponseWriter, r *http.Request, page, title string, data any) {
+	users, _ := srv.store.ListUsers()
+	pd := pageData{
+		Title:       title,
+		CurrentUser: currentUser(r),
+		Users:       users,
+		Data:        data,
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := srv.tmpl[page].ExecuteTemplate(w, "layout", pd); err != nil {
+		// Headers may already be sent; just log to stderr via panic-free path.
+		fmt.Printf("template error (%s): %v\n", page, err)
+	}
+}
+
+// fail renders a plain error response.
+func fail(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(status)
+	fmt.Fprintln(w, msg)
+}

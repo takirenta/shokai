@@ -1,0 +1,7 @@
+# Build output
+/shokai
+
+# Runtime data (SQLite database and its WAL files)
+*.db
+*.db-wal
+*.db-shm

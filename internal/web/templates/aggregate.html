@@ -1,0 +1,40 @@
+{{define "content"}}
+{{$d := .Data}}
+<h1>集計：{{$d.Case.Title}}</h1>
+<p><a href="/cases/{{$d.Case.ID}}">← 案件詳細に戻る</a></p>
+
+<h2>回答一覧</h2>
+<table>
+  <tr>
+    <th>機関</th><th>ステータス</th>
+    {{range .Data.Questions}}<th>{{.Label}}</th>{{end}}
+  </tr>
+  {{range $rcp := .Data.Recipients}}
+  <tr>
+    <td>{{$rcp.OrgName}}</td>
+    <td><span class="badge {{$rcp.Status}}">{{recipientLabel $rcp.Status}}</span></td>
+    {{range $q := $.Data.Questions}}
+    <td>{{index (index $.Data.Values $rcp.ID) $q.ID}}</td>
+    {{end}}
+  </tr>
+  {{else}}
+  <tr><td>宛先が登録されていません。</td></tr>
+  {{end}}
+</table>
+
+<h2>選択肢の集計</h2>
+{{range $q := .Data.Questions}}
+{{if eq $q.Type "select"}}
+<div class="card">
+  <p><strong>{{$q.Label}}</strong></p>
+  <table>
+    <tr><th>選択肢</th><th>件数</th></tr>
+    {{range $opt := splitLines $q.Options}}
+    <tr><td>{{$opt}}</td><td>{{index (index $.Data.SelectCounts $q.ID) $opt}} 件</td></tr>
+    {{end}}
+  </table>
+</div>
+{{end}}
+{{end}}
+<p class="muted">CSV / JSON でのエクスポートは今後の実装予定です（README「設計原則」参照）。</p>
+{{end}}
