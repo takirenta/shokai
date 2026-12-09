@@ -57,15 +57,57 @@ type Organization struct {
 	CreatedAt time.Time
 }
 
-// User belongs to exactly one Organization. Authentication is not
-// implemented in the scaffold; see internal/web/auth.go.
+// User roles (architecture doc §3.2). Role is stored on the user row
+// and enforced on mutating routes; see internal/web/auth.go.
+const (
+	RoleAdmin     = "admin"     // 管理者
+	RoleSender    = "sender"    // 発照会担当
+	RoleResponder = "responder" // 回答者
+	RoleViewer    = "viewer"    // 閲覧者
+)
+
+// RoleLabel returns the Japanese label for a role. The legacy
+// scaffold role "member" is displayed (and treated) as 回答者.
+func RoleLabel(role string) string {
+	switch role {
+	case RoleAdmin:
+		return "管理者"
+	case RoleSender:
+		return "発照会担当"
+	case RoleResponder, "member":
+		return "回答者"
+	case RoleViewer:
+		return "閲覧者"
+	}
+	return role
+}
+
+// User belongs to exactly one Organization.
 type User struct {
 	ID        int64
 	OrgID     int64
 	Name      string
-	Email     string
-	Role      string // "admin" or "member" (placeholder for real auth)
+	Email     string // doubles as the login ID
+	Role      string // one of the Role* constants
 	CreatedAt time.Time
+
+	// Authentication fields. These are populated only by the
+	// auth-specific store queries (GetUserByLoginID); the plain
+	// ListUsers/GetUser queries deliberately do not select the
+	// password hash.
+	PasswordHash       string
+	MustChangePassword bool
+	Disabled           bool
+}
+
+// Session is a server-side login session (architecture doc §3.3).
+// The browser holds only the opaque ID in a cookie.
+type Session struct {
+	ID         string // base64url of 256 random bits
+	UserID     int64
+	CSRFToken  string
+	CreatedAt  time.Time
+	LastSeenAt time.Time
 }
 
 // Case is one inquiry （案件）.

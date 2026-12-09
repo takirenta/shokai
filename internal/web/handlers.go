@@ -90,6 +90,9 @@ type newCaseData struct {
 }
 
 func (srv *Server) newCaseForm(w http.ResponseWriter, r *http.Request) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleSender) {
+		return
+	}
 	orgs, err := srv.store.ListOrganizations()
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "組織一覧の取得に失敗しました")
@@ -99,6 +102,9 @@ func (srv *Server) newCaseForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleSender) {
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		fail(w, http.StatusBadRequest, "フォームの解析に失敗しました")
 		return
@@ -275,6 +281,9 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 
 // addComment handles POST /cases/{id}/comments.
 func (srv *Server) addComment(w http.ResponseWriter, r *http.Request) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleSender, model.RoleResponder) {
+		return
+	}
 	id, err := pathID(r, "id")
 	if err != nil {
 		fail(w, http.StatusBadRequest, "不正な案件IDです")
@@ -300,6 +309,9 @@ func (srv *Server) addComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (srv *Server) updateCaseStatus(w http.ResponseWriter, r *http.Request) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleSender, model.RoleResponder) {
+		return
+	}
 	id, err := pathID(r, "id")
 	if err != nil {
 		fail(w, http.StatusBadRequest, "不正な案件IDです")
@@ -385,6 +397,9 @@ func (srv *Server) answerForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleSender, model.RoleResponder) {
+		return
+	}
 	data, ok := srv.loadAnswerContext(w, r)
 	if !ok {
 		return
@@ -418,6 +433,11 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 // --- Recipient status (sender-side review flow) -------------------------------
 
 func (srv *Server) updateRecipientStatus(w http.ResponseWriter, r *http.Request) {
+	// Sender-side review flow （確認中/差し戻し/完了）: 発照会担当 and
+	// 管理者 only (architecture doc §3.2).
+	if !requireRole(w, r, model.RoleAdmin, model.RoleSender) {
+		return
+	}
 	caseID, err := pathID(r, "id")
 	if err != nil {
 		fail(w, http.StatusBadRequest, "不正な案件IDです")
@@ -526,6 +546,10 @@ type auditData struct {
 }
 
 func (srv *Server) auditLog(w http.ResponseWriter, r *http.Request) {
+	// The audit log is admin-only (architecture doc §5.1).
+	if !requireRole(w, r, model.RoleAdmin) {
+		return
+	}
 	entries, err := srv.store.ListAudit(100)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "監査ログの取得に失敗しました")

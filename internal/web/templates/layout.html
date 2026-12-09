@@ -73,12 +73,24 @@
     <a href="/cases/new">案件を作成</a>
     <a href="/audit">監査ログ</a>
   </nav>
+  {{if .DevAuth}}
   <form class="userbox" method="post" action="/dev/switch-user">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     操作ユーザー（開発用）：
     <select name="user_id" onchange="this.form.submit()">
       {{range .Users}}<option value="{{.ID}}" {{if eq .ID $.CurrentUser.ID}}selected{{end}}>{{.Name}}</option>{{end}}
     </select>
   </form>
+  {{else}}
+  <div class="userbox">
+    {{.CurrentUser.Name}}（{{roleLabel .CurrentUser.Role}}）
+    <a href="/password" style="color:#d7e6ea; margin: 0 10px;">パスワード変更</a>
+    <form class="inline-form" method="post" action="/logout">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <button class="btn sub small" type="submit">ログアウト</button>
+    </form>
+  </div>
+  {{end}}
 </header>
 <main>
 {{template "content" .}}

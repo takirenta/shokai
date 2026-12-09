@@ -7,6 +7,12 @@
   <a href="/board">ボード表示</a>
   <a class="btn" href="/cases/new">＋ 案件を作成</a>
 </p>
+<p class="tabs">
+  <span class="muted">エクスポート：</span>
+  <a href="/export/cases.csv{{if .Data.Direction}}?direction={{.Data.Direction}}{{end}}">案件一覧CSV</a>
+  <a href="/export/cases.csv?enc=sjis{{if .Data.Direction}}&direction={{.Data.Direction}}{{end}}">案件一覧CSV（Shift_JIS）</a>
+  <a href="/export/all.json">全データJSON</a>
+</p>
 <table>
   <tr>
     <th>区分</th><th>件名</th><th>発出元</th><th>期限</th>

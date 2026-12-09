@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ログイン - Shokai（照会）</title>
+<style>
+  body { font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+         margin: 0; color: #222; background: #f6f6f4; }
+  .login-wrap { max-width: 380px; margin: 80px auto; padding: 0 16px; }
+  .card { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 24px; }
+  h1 { font-size: 20px; margin: 0 0 4px; color: #1f4e5f; }
+  .muted { color: #666; font-size: 13px; }
+  label { display: block; font-weight: bold; margin: 16px 0 4px; font-size: 14px; }
+  input[type=text], input[type=password] {
+    width: 100%; padding: 8px; font-size: 14px; box-sizing: border-box;
+    border: 1px solid #aaa; border-radius: 4px; }
+  .btn { display: inline-block; background: #1f4e5f; color: #fff; border: none;
+         padding: 9px 20px; border-radius: 4px; font-size: 14px; cursor: pointer;
+         width: 100%; margin-top: 20px; }
+  .error { background: #f6cfcf; padding: 10px 14px; border-radius: 4px; font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="login-wrap">
+  <div class="card">
+    <h1>Shokai（照会）</h1>
+    <p class="muted">ログインIDとパスワードを入力してください。</p>
+    {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+    <form method="post" action="/login">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <label for="login_id">ログインID（メールアドレス）</label>
+      <input type="text" id="login_id" name="login_id" autocomplete="username" required>
+      <label for="password">パスワード</label>
+      <input type="password" id="password" name="password" autocomplete="current-password" required>
+      <button class="btn" type="submit">ログイン</button>
+    </form>
+  </div>
+</div>
+</body>
+</html>

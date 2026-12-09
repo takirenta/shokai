@@ -36,5 +36,11 @@
 </div>
 {{end}}
 {{end}}
-<p class="muted">CSV / JSON でのエクスポートは今後の実装予定です（README「設計原則」参照）。</p>
+<h2>エクスポート</h2>
+<p>
+  <a class="btn sub" href="/cases/{{$d.Case.ID}}/export/answers.csv">回答CSV（宛先×項目）</a>
+  <a class="btn sub" href="/cases/{{$d.Case.ID}}/export/answers.csv?format=long">回答CSV（ロング形式）</a>
+  <a class="btn sub" href="/cases/{{$d.Case.ID}}/export/answers.csv?enc=sjis">回答CSV（Shift_JIS）</a>
+  <a class="btn sub" href="/cases/{{$d.Case.ID}}/export/package.json">案件パッケージJSON</a>
+</p>
 {{end}}

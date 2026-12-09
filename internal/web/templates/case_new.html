@@ -2,6 +2,7 @@
 <h1>案件を作成</h1>
 {{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
 <form method="post" action="/cases">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <div class="card">
     <label>区分</label>
     <select name="direction" id="direction">

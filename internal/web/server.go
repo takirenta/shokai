@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"shokai/internal/auth"
 	"shokai/internal/model"
 	"shokai/internal/store"
 )
@@ -21,6 +22,13 @@ var templatesFS embed.FS
 type Server struct {
 	store *store.Store
 	tmpl  map[string]*template.Template
+
+	// Authentication state (see auth.go). devAuth is the DEV ONLY
+	// bypass (SHOKAI_DEV_AUTH=1); dummyHash equalizes login timing
+	// for unknown accounts.
+	devAuth   bool
+	limiter   *loginLimiter
+	dummyHash string
 }
 
 // New parses templates and returns a Server.
@@ -29,6 +37,7 @@ func New(st *store.Store) (*Server, error) {
 		"directionLabel": model.DirectionLabel,
 		"recipientLabel": model.RecipientStatusLabel,
 		"questionLabel":  model.QuestionTypeLabel,
+		"roleLabel":      model.RoleLabel,
 		"caseLabel": func(c model.Case) string {
 			return model.CaseStatusLabel(c.Direction, c.Status)
 		},
@@ -48,7 +57,7 @@ func New(st *store.Store) (*Server, error) {
 
 	pages := []string{
 		"cases.html", "board.html", "case_new.html", "case_detail.html",
-		"answer.html", "aggregate.html", "audit.html",
+		"answer.html", "aggregate.html", "audit.html", "password.html",
 	}
 	tmpl := map[string]*template.Template{}
 	for _, page := range pages {
@@ -59,7 +68,22 @@ func New(st *store.Store) (*Server, error) {
 		}
 		tmpl[page] = t
 	}
-	return &Server{store: st, tmpl: tmpl}, nil
+	// The login page is standalone (no shared layout: it is shown
+	// before authentication).
+	loginTmpl, err := template.New("login.html").ParseFS(templatesFS, "templates/login.html")
+	if err != nil {
+		return nil, fmt.Errorf("parse template login.html: %w", err)
+	}
+	tmpl["login.html"] = loginTmpl
+
+	dummyHash, _ := auth.HashPassword("dummy-password-for-timing")
+	return &Server{
+		store:     st,
+		tmpl:      tmpl,
+		devAuth:   authDevEnabled(),
+		limiter:   newLoginLimiter(),
+		dummyHash: dummyHash,
+	}, nil
 }
 
 // Handler returns the root HTTP handler with routes registered.
@@ -84,9 +108,21 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/answer", srv.submitAnswer)
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/status", srv.updateRecipientStatus)
 	mux.HandleFunc("GET /cases/{id}/aggregate", srv.aggregate)
+	mux.HandleFunc("GET /export/all.json", srv.exportAllJSON)
+	mux.HandleFunc("GET /export/cases.csv", srv.exportCasesCSV)
+	mux.HandleFunc("GET /cases/{id}/export/answers.csv", srv.exportCaseAnswersCSV)
+	mux.HandleFunc("GET /cases/{id}/export/package.json", srv.exportCasePackageJSON)
 	mux.HandleFunc("GET /audit", srv.auditLog)
-	mux.HandleFunc("POST /dev/switch-user", srv.switchUser)
-	return srv.devAuth(mux)
+	// Authentication routes (handlers in auth.go).
+	mux.HandleFunc("GET /login", srv.loginForm)
+	mux.HandleFunc("POST /login", srv.login)
+	mux.HandleFunc("POST /logout", srv.logout)
+	mux.HandleFunc("GET /password", srv.passwordForm)
+	mux.HandleFunc("POST /password", srv.changePassword)
+	if srv.devAuth {
+		mux.HandleFunc("POST /dev/switch-user", srv.switchUser)
+	}
+	return srv.authenticate(mux)
 }
 
 // pageData is the shared template context. Page-specific data goes in
@@ -95,6 +131,8 @@ type pageData struct {
 	Title       string
 	CurrentUser model.User
 	Users       []model.User
+	CSRFToken   string
+	DevAuth     bool
 	Data        any
 }
 
@@ -105,6 +143,8 @@ func (srv *Server) render(w http.ResponseWriter, r *http.Request, page, title st
 		Title:       title,
 		CurrentUser: currentUser(r),
 		Users:       users,
+		CSRFToken:   csrfToken(r),
+		DevAuth:     srv.devAuth,
 		Data:        data,
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

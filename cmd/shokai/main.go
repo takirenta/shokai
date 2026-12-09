@@ -2,8 +2,12 @@
 //
 // Usage:
 //
-//	shokai [serve] [-addr :8080] [-db shokai.db]   start the server (default)
-//	shokai seed    [-db shokai.db]                 insert demo data (no-op if data exists)
+//	shokai [serve]       [-addr :8080] [-db shokai.db]  start the server (default)
+//	shokai seed          [-db shokai.db]                insert demo data (no-op if data exists)
+//	shokai create-admin  -email ID -name 名前 [-password PW] [-db shokai.db]
+//	                     create the first administrator (initial password must be changed at first login)
+//	shokai reset-password -email ID [-password PW] [-db shokai.db]
+//	                     admin reissue of a password (must be changed at next login)
 //
 // The server is a single binary; all state lives in one SQLite file,
 // so phase-1 deployment is: copy the binary to a machine on the
@@ -16,21 +20,37 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 
+	"shokai/internal/auth"
+	"shokai/internal/model"
 	"shokai/internal/store"
 	"shokai/internal/web"
 )
 
 func main() {
 	log.SetFlags(log.LstdFlags)
-	if len(os.Args) > 1 && os.Args[1] == "seed" {
-		fs := flag.NewFlagSet("seed", flag.ExitOnError)
-		dbPath := fs.String("db", "shokai.db", "path to the SQLite database file")
-		fs.Parse(os.Args[2:])
-		if err := runSeed(*dbPath); err != nil {
-			log.Fatalf("seed: %v", err)
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "seed":
+			fs := flag.NewFlagSet("seed", flag.ExitOnError)
+			dbPath := fs.String("db", "shokai.db", "path to the SQLite database file")
+			fs.Parse(os.Args[2:])
+			if err := runSeed(*dbPath); err != nil {
+				log.Fatalf("seed: %v", err)
+			}
+			return
+		case "create-admin":
+			if err := runCreateAdmin(os.Args[2:]); err != nil {
+				log.Fatalf("create-admin: %v", err)
+			}
+			return
+		case "reset-password":
+			if err := runResetPassword(os.Args[2:]); err != nil {
+				log.Fatalf("reset-password: %v", err)
+			}
+			return
 		}
-		return
 	}
 
 	// Default subcommand: serve. Allow flags with or without the
@@ -67,12 +87,153 @@ func runSeed(dbPath string) error {
 	return nil
 }
 
+// generatePassword returns a random 20-character password.
+func generatePassword() (string, error) {
+	tok, err := store.RandomToken()
+	if err != nil {
+		return "", err
+	}
+	return tok[:20], nil
+}
+
+// runCreateAdmin creates an administrator account. The password is
+// an initial password: the user must change it at first login
+// (architecture doc §3.1). If -password is omitted, one is generated
+// and printed once.
+func runCreateAdmin(args []string) error {
+	fs := flag.NewFlagSet("create-admin", flag.ExitOnError)
+	dbPath := fs.String("db", "shokai.db", "path to the SQLite database file")
+	email := fs.String("email", "", "login ID (email address)")
+	name := fs.String("name", "", "display name")
+	password := fs.String("password", "", "initial password (generated if omitted)")
+	orgName := fs.String("org-name", "", "create a new organization with this name (default: use the first existing organization)")
+	orgCode := fs.String("org-code", "", "code for the new organization")
+	fs.Parse(args)
+	if *email == "" || *name == "" {
+		return fmt.Errorf("-email と -name は必須です")
+	}
+	pw := *password
+	generated := false
+	if pw == "" {
+		var err error
+		pw, err = generatePassword()
+		if err != nil {
+			return err
+		}
+		generated = true
+	}
+	if err := auth.ValidatePassword(pw, *email, ""); err != nil {
+		return err
+	}
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	var orgID int64
+	if *orgName != "" {
+		code := *orgCode
+		if code == "" {
+			code = "org-" + strings.Split(*email, "@")[0]
+		}
+		orgID, err = st.CreateOrganization(*orgName, code)
+		if err != nil {
+			return err
+		}
+	} else {
+		orgs, err := st.ListOrganizations()
+		if err != nil {
+			return err
+		}
+		if len(orgs) == 0 {
+			orgID, err = st.CreateOrganization("自組織", "self")
+			if err != nil {
+				return err
+			}
+		} else {
+			orgID = orgs[0].ID
+		}
+	}
+	hash, err := auth.HashPassword(pw)
+	if err != nil {
+		return err
+	}
+	id, err := st.CreateUser(orgID, *name, *email, model.RoleAdmin, hash, true)
+	if err != nil {
+		return err
+	}
+	_ = st.Audit(0, "auth.user_create", "user", id,
+		fmt.Sprintf("管理者アカウントを作成（%s）", *email))
+	fmt.Printf("管理者を作成しました: %s（%s）\n", *name, *email)
+	if generated {
+		fmt.Printf("初期パスワード: %s\n", pw)
+	}
+	fmt.Println("初回ログイン時にパスワードの変更が求められます。")
+	return nil
+}
+
+// runResetPassword is the admin reissue path (architecture doc
+// §5.2: no self-service reset in phase 1). The new password must be
+// changed at next login, and existing sessions are invalidated.
+func runResetPassword(args []string) error {
+	fs := flag.NewFlagSet("reset-password", flag.ExitOnError)
+	dbPath := fs.String("db", "shokai.db", "path to the SQLite database file")
+	email := fs.String("email", "", "login ID (email address) of the account")
+	password := fs.String("password", "", "new initial password (generated if omitted)")
+	fs.Parse(args)
+	if *email == "" {
+		return fmt.Errorf("-email は必須です")
+	}
+	pw := *password
+	generated := false
+	if pw == "" {
+		var err error
+		pw, err = generatePassword()
+		if err != nil {
+			return err
+		}
+		generated = true
+	}
+	if err := auth.ValidatePassword(pw, *email, ""); err != nil {
+		return err
+	}
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	user, err := st.GetUserByLoginID(*email)
+	if err != nil {
+		return fmt.Errorf("ユーザーが見つかりません: %s", *email)
+	}
+	hash, err := auth.HashPassword(pw)
+	if err != nil {
+		return err
+	}
+	if err := st.SetPasswordHash(user.ID, hash, true); err != nil {
+		return err
+	}
+	_ = st.DeleteSessionsForUser(user.ID, "")
+	_ = st.Audit(0, "auth.password_reset", "user", user.ID,
+		fmt.Sprintf("パスワードを再発行（%s）", *email))
+	fmt.Printf("パスワードを再発行しました: %s\n", *email)
+	if generated {
+		fmt.Printf("初期パスワード: %s\n", pw)
+	}
+	fmt.Println("次回ログイン時にパスワードの変更が求められます。")
+	return nil
+}
+
 func runServe(addr, dbPath string, seed bool) error {
 	st, err := store.Open(dbPath)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
+	if n, err := st.CountUsers(); err == nil && n == 0 {
+		log.Println("ユーザーが登録されていません。`shokai create-admin -email <ID> -name <名前>` で初期管理者を作成してください（デモ用には -seed も使えます）")
+	}
 	if seed {
 		inserted, err := st.Seed()
 		if err != nil {

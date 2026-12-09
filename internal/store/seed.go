@@ -4,8 +4,14 @@ import (
 	"fmt"
 	"time"
 
+	"shokai/internal/auth"
 	"shokai/internal/model"
 )
+
+// SeedPassword is the password given to every seeded demo user.
+// It is documented in docs/development.md. Demo only — real accounts
+// are created with `shokai create-admin` and the admin flow.
+const SeedPassword = "shokai-demo-1234"
 
 // Seed inserts demo data (organizations, users, three cases in
 // different states) so a fresh install can be tried immediately.
@@ -37,6 +43,10 @@ func (s *Store) Seed() (bool, error) {
 		orgIDs[o.Code] = id
 	}
 
+	seedHash, err := auth.HashPassword(SeedPassword)
+	if err != nil {
+		return false, fmt.Errorf("seed password hash: %w", err)
+	}
 	userIDs := map[string]int64{}
 	for _, u := range []struct {
 		org  string
@@ -44,14 +54,14 @@ func (s *Store) Seed() (bool, error) {
 		mail string
 		role string
 	}{
-		{"aozora-pref", "山田 太郎", "yamada@aozora-city.example.com", "admin"},
-		{"aozora-pref", "佐藤 花子", "sato@aozora-city.example.com", "member"},
-		{"aozora-city", "鈴木 一郎", "suzuki@example.city.aozora.jp", "member"},
-		{"kitakyushu-city", "高橋 美咲", "takahashi@example.city.kitakyushu.jp", "member"},
-		{"midori-city", "田中 健", "tanaka@example.city.midori.jp", "member"},
+		{"aozora-pref", "山田 太郎", "yamada@aozora-city.example.com", model.RoleAdmin},
+		{"aozora-pref", "佐藤 花子", "sato@aozora-city.example.com", model.RoleSender},
+		{"aozora-city", "鈴木 一郎", "suzuki@example.city.aozora.jp", model.RoleResponder},
+		{"kitakyushu-city", "高橋 美咲", "takahashi@example.city.kitakyushu.jp", model.RoleResponder},
+		{"midori-city", "田中 健", "tanaka@example.city.midori.jp", model.RoleResponder},
 	} {
-		res, err := s.db.Exec(`INSERT INTO users (org_id, name, email, role) VALUES (?, ?, ?, ?)`,
-			orgIDs[u.org], u.name, u.mail, u.role)
+		res, err := s.db.Exec(`INSERT INTO users (org_id, name, email, role, password_hash) VALUES (?, ?, ?, ?, ?)`,
+			orgIDs[u.org], u.name, u.mail, u.role, seedHash)
 		if err != nil {
 			return false, fmt.Errorf("seed user %s: %w", u.mail, err)
 		}

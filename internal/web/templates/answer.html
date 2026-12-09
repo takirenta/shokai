@@ -7,6 +7,7 @@
 {{if $d.Case.Description}}<div class="card">{{$d.Case.Description}}</div>{{end}}
 
 <form method="post" action="/cases/{{$d.Case.ID}}/recipients/{{$d.Recipient.ID}}/answer">
+  <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
   <div class="card">
     {{range .Data.Questions}}
     {{$val := index $.Data.Answers .ID}}

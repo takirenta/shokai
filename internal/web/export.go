@@ -1,0 +1,575 @@
+package web
+
+import (
+	"bytes"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"golang.org/x/text/encoding/japanese"
+	"golang.org/x/text/transform"
+
+	"shokai/internal/model"
+)
+
+// Data export endpoints (requirements E-01/E-02, NF-16: no vendor
+// lock-in — everything in the database can be taken out in standard
+// formats at any time).
+//
+//	GET /export/all.json                     full-data JSON export
+//	GET /export/cases.csv                    case list CSV (?direction=, ?enc=)
+//	GET /cases/{id}/export/answers.csv       per-case answers CSV (?format=matrix|long, ?enc=)
+//	GET /cases/{id}/export/package.json      per-case package JSON (E-01)
+//
+// CSV encoding is UTF-8 by default and Shift_JIS with ?enc=sjis
+// (E-02: office Excel environments in Japanese government offices
+// still expect Shift_JIS). JSON is always UTF-8.
+
+// exportFormatVersion is the version of the JSON export formats
+// produced by this file. Bump it when the shape changes.
+const exportFormatVersion = 1
+
+// jst is used for human-facing CSV timestamps. Japan has no DST, so
+// a fixed zone is exact and avoids a tzdata dependency.
+var jst = time.FixedZone("JST", 9*60*60)
+
+func formatTimeCSV(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.In(jst).Format("2006-01-02 15:04")
+}
+
+func formatTimeJSON(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// --- JSON DTOs ---------------------------------------------------------
+// Export-specific shapes with snake_case field names, decoupled from
+// the internal model structs so the published format stays stable
+// even if the model changes.
+
+type orgJSON struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Code      string `json:"code"`
+	CreatedAt string `json:"created_at"`
+}
+
+// userJSON deliberately has no credential field: the export format
+// excludes password material by construction, so a credential column
+// added to the users table later cannot leak through this export
+// unless someone explicitly adds it here.
+type userJSON struct {
+	ID        int64  `json:"id"`
+	OrgID     int64  `json:"org_id"`
+	Name      string `json:"name"`
+	Email     string `json:"email"`
+	Role      string `json:"role"`
+	CreatedAt string `json:"created_at"`
+}
+
+type caseJSON struct {
+	ID             int64  `json:"id"`
+	Direction      string `json:"direction"`
+	Title          string `json:"title"`
+	Description    string `json:"description"`
+	SenderOrgID    int64  `json:"sender_org_id"`
+	SenderOrgName  string `json:"sender_org_name"`
+	OwnerUserID    int64  `json:"owner_user_id"`
+	OwnerName      string `json:"owner_name"`
+	Deadline       string `json:"deadline"`
+	Status         string `json:"status"`
+	RecipientTotal int    `json:"recipient_total"`
+	RecipientDone  int    `json:"recipient_done"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
+}
+
+type recipientJSON struct {
+	ID               int64  `json:"id"`
+	CaseID           int64  `json:"case_id"`
+	OrgID            int64  `json:"org_id"`
+	OrgName          string `json:"org_name"`
+	AssignedUserID   int64  `json:"assigned_user_id"`
+	AssignedUserName string `json:"assigned_user_name"`
+	Status           string `json:"status"`
+	RespondedAt      string `json:"responded_at"`
+	CreatedAt        string `json:"created_at"`
+	UpdatedAt        string `json:"updated_at"`
+}
+
+type questionJSON struct {
+	ID       int64  `json:"id"`
+	CaseID   int64  `json:"case_id"`
+	Position int    `json:"position"`
+	Label    string `json:"label"`
+	Type     string `json:"type"`
+	Options  string `json:"options"` // newline-separated, for type == select
+	Required bool   `json:"required"`
+}
+
+type answerJSON struct {
+	ID              int64  `json:"id"`
+	CaseRecipientID int64  `json:"case_recipient_id"`
+	QuestionID      int64  `json:"question_id"`
+	Value           string `json:"value"`
+	UpdatedAt       string `json:"updated_at"`
+}
+
+type commentJSON struct {
+	ID         int64  `json:"id"`
+	CaseID     int64  `json:"case_id"`
+	AuthorID   int64  `json:"author_user_id"`
+	AuthorName string `json:"author_name"`
+	Body       string `json:"body"`
+	CreatedAt  string `json:"created_at"`
+}
+
+type auditJSON struct {
+	ID         int64  `json:"id"`
+	ActorID    int64  `json:"actor_user_id"`
+	ActorName  string `json:"actor_name"`
+	Action     string `json:"action"`
+	EntityType string `json:"entity_type"`
+	EntityID   int64  `json:"entity_id"`
+	Detail     string `json:"detail"`
+	CreatedAt  string `json:"created_at"`
+}
+
+func toOrgJSON(o model.Organization) orgJSON {
+	return orgJSON{ID: o.ID, Name: o.Name, Code: o.Code, CreatedAt: formatTimeJSON(o.CreatedAt)}
+}
+
+func toUserJSON(u model.User) userJSON {
+	return userJSON{ID: u.ID, OrgID: u.OrgID, Name: u.Name, Email: u.Email, Role: u.Role,
+		CreatedAt: formatTimeJSON(u.CreatedAt)}
+}
+
+func toCaseJSON(c model.Case) caseJSON {
+	return caseJSON{
+		ID: c.ID, Direction: c.Direction, Title: c.Title, Description: c.Description,
+		SenderOrgID: c.SenderOrgID, SenderOrgName: c.SenderOrgName,
+		OwnerUserID: c.OwnerUserID, OwnerName: c.OwnerName,
+		Deadline: c.Deadline, Status: c.Status,
+		RecipientTotal: c.RecipientTotal, RecipientDone: c.RecipientDone,
+		CreatedAt: formatTimeJSON(c.CreatedAt), UpdatedAt: formatTimeJSON(c.UpdatedAt),
+	}
+}
+
+func toRecipientJSON(r model.Recipient) recipientJSON {
+	return recipientJSON{
+		ID: r.ID, CaseID: r.CaseID, OrgID: r.OrgID, OrgName: r.OrgName,
+		AssignedUserID: r.AssignedUserID, AssignedUserName: r.AssignedUserName,
+		Status: r.Status, RespondedAt: r.RespondedAt,
+		CreatedAt: formatTimeJSON(r.CreatedAt), UpdatedAt: formatTimeJSON(r.UpdatedAt),
+	}
+}
+
+func toQuestionJSON(q model.Question) questionJSON {
+	return questionJSON{ID: q.ID, CaseID: q.CaseID, Position: q.Position, Label: q.Label,
+		Type: q.Type, Options: q.Options, Required: q.Required}
+}
+
+func toAnswerJSON(a model.Answer) answerJSON {
+	return answerJSON{ID: a.ID, CaseRecipientID: a.CaseRecipientID, QuestionID: a.QuestionID,
+		Value: a.Value, UpdatedAt: formatTimeJSON(a.UpdatedAt)}
+}
+
+func toCommentJSON(c model.Comment) commentJSON {
+	return commentJSON{ID: c.ID, CaseID: c.CaseID, AuthorID: c.AuthorID, AuthorName: c.AuthorName,
+		Body: c.Body, CreatedAt: formatTimeJSON(c.CreatedAt)}
+}
+
+func toAuditJSON(e model.AuditEntry) auditJSON {
+	return auditJSON{ID: e.ID, ActorID: e.ActorUserID, ActorName: e.ActorName, Action: e.Action,
+		EntityType: e.EntityType, EntityID: e.EntityID, Detail: e.Detail,
+		CreatedAt: formatTimeJSON(e.CreatedAt)}
+}
+
+// --- Download helpers ----------------------------------------------------
+
+func writeJSONDownload(w http.ResponseWriter, filename string, v any) {
+	body, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "JSONの生成に失敗しました")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+}
+
+// csvEncoding returns "sjis" when ?enc=sjis / ?enc=shift_jis is
+// requested, and "utf8" otherwise.
+func csvEncoding(r *http.Request) string {
+	switch strings.ToLower(r.URL.Query().Get("enc")) {
+	case "sjis", "shift_jis", "shift-jis":
+		return "sjis"
+	}
+	return "utf8"
+}
+
+// writeCSVDownload encodes rows as CSV and sends them as a download
+// in the requested character encoding. UTF-8 output carries a BOM so
+// that Excel detects the encoding correctly; lines are CRLF.
+func writeCSVDownload(w http.ResponseWriter, r *http.Request, filename string, rows [][]string) {
+	var buf bytes.Buffer
+	cw := csv.NewWriter(&buf)
+	cw.UseCRLF = true
+	for _, row := range rows {
+		if err := cw.Write(row); err != nil {
+			fail(w, http.StatusInternalServerError, "CSVの生成に失敗しました")
+			return
+		}
+	}
+	cw.Flush()
+	if err := cw.Error(); err != nil {
+		fail(w, http.StatusInternalServerError, "CSVの生成に失敗しました")
+		return
+	}
+	body := buf.Bytes()
+	if csvEncoding(r) == "sjis" {
+		converted, _, err := transform.String(japanese.ShiftJIS.NewEncoder(), string(body))
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "Shift_JISへの変換に失敗しました")
+			return
+		}
+		body = []byte(converted)
+		w.Header().Set("Content-Type", "text/csv; charset=shift_jis")
+	} else {
+		body = append([]byte{0xEF, 0xBB, 0xBF}, body...)
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	}
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+}
+
+// --- Full-data JSON export -------------------------------------------------
+
+type fullExport struct {
+	Format        string          `json:"format"`
+	Version       int             `json:"version"`
+	ExportedAt    string          `json:"exported_at"`
+	Organizations []orgJSON       `json:"organizations"`
+	Users         []userJSON      `json:"users"`
+	Cases         []caseJSON      `json:"cases"`
+	Recipients    []recipientJSON `json:"recipients"`
+	Questions     []questionJSON  `json:"questions"`
+	Answers       []answerJSON    `json:"answers"`
+	Comments      []commentJSON   `json:"comments"`
+	AuditLog      []auditJSON     `json:"audit_log"`
+}
+
+func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
+	out := fullExport{
+		Format:     "shokai-full-export",
+		Version:    exportFormatVersion,
+		ExportedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+
+	orgs, err := srv.store.ListOrganizations()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "組織の取得に失敗しました")
+		return
+	}
+	out.Organizations = make([]orgJSON, 0, len(orgs))
+	for _, o := range orgs {
+		out.Organizations = append(out.Organizations, toOrgJSON(o))
+	}
+
+	users, err := srv.store.ListUsers()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "利用者の取得に失敗しました")
+		return
+	}
+	out.Users = make([]userJSON, 0, len(users))
+	for _, u := range users {
+		out.Users = append(out.Users, toUserJSON(u))
+	}
+
+	cases, err := srv.store.ListCases("")
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "案件の取得に失敗しました")
+		return
+	}
+	out.Cases = make([]caseJSON, 0, len(cases))
+	for _, c := range cases {
+		out.Cases = append(out.Cases, toCaseJSON(c))
+	}
+
+	recipients, err := srv.store.ListAllRecipients()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "宛先の取得に失敗しました")
+		return
+	}
+	out.Recipients = make([]recipientJSON, 0, len(recipients))
+	for _, rcp := range recipients {
+		out.Recipients = append(out.Recipients, toRecipientJSON(rcp))
+	}
+
+	questions, err := srv.store.ListAllQuestions()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "調査項目の取得に失敗しました")
+		return
+	}
+	out.Questions = make([]questionJSON, 0, len(questions))
+	for _, q := range questions {
+		out.Questions = append(out.Questions, toQuestionJSON(q))
+	}
+
+	answers, err := srv.store.ListAllAnswers()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "回答の取得に失敗しました")
+		return
+	}
+	out.Answers = make([]answerJSON, 0, len(answers))
+	for _, a := range answers {
+		out.Answers = append(out.Answers, toAnswerJSON(a))
+	}
+
+	comments, err := srv.store.ListAllComments()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "コメントの取得に失敗しました")
+		return
+	}
+	out.Comments = make([]commentJSON, 0, len(comments))
+	for _, cm := range comments {
+		out.Comments = append(out.Comments, toCommentJSON(cm))
+	}
+
+	logs, err := srv.store.ListAllAuditEntries()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "監査ログの取得に失敗しました")
+		return
+	}
+	out.AuditLog = make([]auditJSON, 0, len(logs))
+	for _, e := range logs {
+		out.AuditLog = append(out.AuditLog, toAuditJSON(e))
+	}
+
+	user := currentUser(r)
+	_ = srv.store.Audit(user.ID, "export.full_json", "export", 0, "全データJSONエクスポートを実行")
+	writeJSONDownload(w, "shokai-export.json", out)
+}
+
+// --- Case package JSON (E-01) ----------------------------------------------
+
+type casePackage struct {
+	Format     string          `json:"format"`
+	Version    int             `json:"version"`
+	ExportedAt string          `json:"exported_at"`
+	Case       caseJSON        `json:"case"`
+	Questions  []questionJSON  `json:"questions"`
+	Recipients []recipientJSON `json:"recipients"`
+	Answers    []answerJSON    `json:"answers"`
+	Comments   []commentJSON   `json:"comments"`
+	History    []auditJSON     `json:"history"`
+}
+
+func (srv *Server) exportCasePackageJSON(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		fail(w, http.StatusBadRequest, "不正な案件IDです")
+		return
+	}
+	c, err := srv.store.GetCase(id)
+	if err != nil {
+		fail(w, http.StatusNotFound, "案件が見つかりません")
+		return
+	}
+	questions, err := srv.store.ListQuestions(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "調査項目の取得に失敗しました")
+		return
+	}
+	recipients, err := srv.store.ListRecipients(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "宛先の取得に失敗しました")
+		return
+	}
+	answers, err := srv.store.CaseAnswers(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "回答の取得に失敗しました")
+		return
+	}
+	comments, err := srv.store.ListComments(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "コメントの取得に失敗しました")
+		return
+	}
+	logs, err := srv.store.ListAuditForCase(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "履歴の取得に失敗しました")
+		return
+	}
+
+	pkg := casePackage{
+		Format:     "shokai-case-package",
+		Version:    exportFormatVersion,
+		ExportedAt: time.Now().UTC().Format(time.RFC3339),
+		Case:       toCaseJSON(c),
+		Questions:  make([]questionJSON, 0, len(questions)),
+		Recipients: make([]recipientJSON, 0, len(recipients)),
+		Answers:    make([]answerJSON, 0, len(answers)),
+		Comments:   make([]commentJSON, 0, len(comments)),
+		History:    make([]auditJSON, 0, len(logs)),
+	}
+	for _, q := range questions {
+		pkg.Questions = append(pkg.Questions, toQuestionJSON(q))
+	}
+	for _, rcp := range recipients {
+		pkg.Recipients = append(pkg.Recipients, toRecipientJSON(rcp))
+	}
+	for _, a := range answers {
+		pkg.Answers = append(pkg.Answers, toAnswerJSON(a))
+	}
+	for _, cm := range comments {
+		pkg.Comments = append(pkg.Comments, toCommentJSON(cm))
+	}
+	for _, e := range logs {
+		pkg.History = append(pkg.History, toAuditJSON(e))
+	}
+
+	user := currentUser(r)
+	_ = srv.store.Audit(user.ID, "export.case_package", "case", id,
+		fmt.Sprintf("案件パッケージJSONをエクスポート（%s）", c.Title))
+	writeJSONDownload(w, fmt.Sprintf("shokai-case-%d.json", id), pkg)
+}
+
+// --- Case list CSV -----------------------------------------------------------
+
+func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
+	dir := r.URL.Query().Get("direction")
+	if dir != model.DirectionOutgoing && dir != model.DirectionIncoming {
+		dir = ""
+	}
+	cases, err := srv.store.ListCases(dir)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "案件一覧の取得に失敗しました")
+		return
+	}
+	rows := [][]string{
+		{"案件ID", "区分", "件名", "説明", "発出元組織", "担当者", "回答期限", "ステータス",
+			"宛先数", "回答済・完了数", "作成日時", "更新日時"},
+	}
+	for _, c := range cases {
+		rows = append(rows, []string{
+			fmt.Sprint(c.ID),
+			model.DirectionLabel(c.Direction),
+			c.Title,
+			c.Description,
+			c.SenderOrgName,
+			c.OwnerName,
+			c.Deadline,
+			model.CaseStatusLabel(c.Direction, c.Status),
+			fmt.Sprint(c.RecipientTotal),
+			fmt.Sprint(c.RecipientDone),
+			formatTimeCSV(c.CreatedAt),
+			formatTimeCSV(c.UpdatedAt),
+		})
+	}
+	user := currentUser(r)
+	_ = srv.store.Audit(user.ID, "export.cases_csv", "export", 0,
+		fmt.Sprintf("案件一覧CSVをエクスポート（%d件）", len(cases)))
+	writeCSVDownload(w, r, "shokai-cases.csv", rows)
+}
+
+// --- Per-case answers CSV ----------------------------------------------------
+
+// exportCaseAnswersCSV exports one case's answers as CSV.
+//
+// Matrix format (default): one row per recipient, one column per
+// question — the same shape as the aggregation screen.
+// Long format (?format=long): one row per (recipient, question)
+// pair, with an empty value for pairs not yet answered.
+func (srv *Server) exportCaseAnswersCSV(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		fail(w, http.StatusBadRequest, "不正な案件IDです")
+		return
+	}
+	c, err := srv.store.GetCase(id)
+	if err != nil {
+		fail(w, http.StatusNotFound, "案件が見つかりません")
+		return
+	}
+	questions, err := srv.store.ListQuestions(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "調査項目の取得に失敗しました")
+		return
+	}
+	recipients, err := srv.store.ListRecipients(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "宛先の取得に失敗しました")
+		return
+	}
+	answers, err := srv.store.CaseAnswers(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "回答の取得に失敗しました")
+		return
+	}
+	// values[recipientID][questionID] = answer value
+	values := map[int64]map[int64]string{}
+	for _, a := range answers {
+		if values[a.CaseRecipientID] == nil {
+			values[a.CaseRecipientID] = map[int64]string{}
+		}
+		values[a.CaseRecipientID][a.QuestionID] = a.Value
+	}
+
+	long := r.URL.Query().Get("format") == "long"
+	var rows [][]string
+	var filename string
+	if long {
+		rows = append(rows, []string{"案件ID", "件名", "宛先機関", "宛先ステータス", "回答日時",
+			"項目番号", "項目名", "項目種別", "回答"})
+		for _, rcp := range recipients {
+			for _, q := range questions {
+				rows = append(rows, []string{
+					fmt.Sprint(c.ID),
+					c.Title,
+					rcp.OrgName,
+					model.RecipientStatusLabel(rcp.Status),
+					rcp.RespondedAt,
+					fmt.Sprint(q.Position),
+					q.Label,
+					model.QuestionTypeLabel(q.Type),
+					values[rcp.ID][q.ID],
+				})
+			}
+		}
+		filename = fmt.Sprintf("shokai-case-%d-answers-long.csv", id)
+	} else {
+		header := []string{"宛先機関", "ステータス", "回答日時"}
+		for _, q := range questions {
+			header = append(header, fmt.Sprintf("%d. %s", q.Position, q.Label))
+		}
+		rows = append(rows, header)
+		for _, rcp := range recipients {
+			row := []string{rcp.OrgName, model.RecipientStatusLabel(rcp.Status), rcp.RespondedAt}
+			for _, q := range questions {
+				row = append(row, values[rcp.ID][q.ID])
+			}
+			rows = append(rows, row)
+		}
+		filename = fmt.Sprintf("shokai-case-%d-answers.csv", id)
+	}
+
+	user := currentUser(r)
+	formatLabel := "マトリクス形式"
+	if long {
+		formatLabel = "ロング形式"
+	}
+	_ = srv.store.Audit(user.ID, "export.answers_csv", "case", id,
+		fmt.Sprintf("回答CSVをエクスポート（%s、%s）", c.Title, formatLabel))
+	writeCSVDownload(w, r, filename, rows)
+}

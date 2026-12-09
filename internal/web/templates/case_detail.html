@@ -35,6 +35,7 @@
           <a class="btn small" href="/cases/{{$c.ID}}/recipients/{{.ID}}/answer">回答を入力</a>
           {{if eq $c.Direction "outgoing"}}
           <form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/status" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
             <select name="status">
               <option value="reviewing">確認中にする</option>
               <option value="returned">差し戻す</option>
@@ -66,6 +67,7 @@
       <p class="muted">まだ記録はありません。</p>
       {{end}}
       <form method="post" action="/cases/{{$c.ID}}/comments">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <label>コメントを追加（{{$.CurrentUser.Name}} として投稿）</label>
         <textarea name="body" style="min-height:64px"></textarea>
         <p><button class="btn" type="submit">投稿する</button></p>
@@ -93,6 +95,7 @@
       </table>
 
       <form method="post" action="/cases/{{$c.ID}}/status">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <label>ステータス変更</label>
         <select name="status">
           {{if eq $c.Direction "outgoing"}}
@@ -109,6 +112,8 @@
         <p><button class="btn small" type="submit">変更する</button></p>
       </form>
       <p><a class="btn sub" href="/cases/{{$c.ID}}/aggregate">集計を見る</a></p>
+      <p><a class="btn sub" href="/cases/{{$c.ID}}/export/answers.csv">回答CSVを出力</a></p>
+      <p><a class="btn sub" href="/cases/{{$c.ID}}/export/package.json">案件パッケージJSON</a></p>
     </div>
   </aside>
 </div>

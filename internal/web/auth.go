@@ -2,35 +2,490 @@ package web
 
 import (
 	"context"
+	"crypto/subtle"
+	"fmt"
+	"net"
 	"net/http"
+	"os"
 	"strconv"
+	"strings"
+	"sync"
+	"time"
 
+	"shokai/internal/auth"
 	"shokai/internal/model"
+	"shokai/internal/store"
 )
 
-// Authentication is intentionally NOT implemented in this scaffold.
+// Authentication & authorization (architecture doc §3, §5).
 //
-// The seam is currentUser(): every handler obtains the acting user
-// through it, and every write path records that user in the audit log.
-// To add real authentication later (password, SSO, client certs, ...),
-// replace the dev implementation below — handlers do not change.
+// Real authentication is the default: server-side sessions in the
+// sessions table, Argon2id password hashes, a CSRF token bound to
+// each session, and role checks on mutating routes.
 //
-// DEV ONLY: the "current user" is selected with a cookie
-// (shokai_dev_user = user ID) via the user switcher in the page
-// header. Never enable this in a real deployment.
+// DEV ONLY escape hatch: with SHOKAI_DEV_AUTH=1 the server skips
+// passwords and restores the scaffold's cookie user switcher. It is
+// off by default and must never be enabled in a real deployment.
 
 type ctxKey string
 
-const userCtxKey ctxKey = "currentUser"
+const (
+	userCtxKey    ctxKey = "currentUser"
+	csrfCtxKey    ctxKey = "csrfToken"
+	sessionCtxKey ctxKey = "sessionID"
+)
 
-// devAuth is middleware that resolves the dev user and stores it in
-// the request context.
-func (srv *Server) devAuth(next http.Handler) http.Handler {
+const (
+	sessionCookieName = "shokai_session"
+	loginCSRFCookie   = "shokai_login_csrf"
+	devCSRFCookie     = "shokai_dev_csrf"
+	devUserCookie     = "shokai_dev_user"
+
+	// Session lifetimes (architecture doc §3.3): idle 8h from last
+	// access, absolute 24h from issue. Login reissues the session;
+	// logout destroys it server-side immediately.
+	sessionIdleTimeout     = 8 * time.Hour
+	sessionAbsoluteTimeout = 24 * time.Hour
+	sessionTouchInterval   = time.Minute
+)
+
+// authEnabled reports whether the DEV ONLY auth bypass is on.
+func authDevEnabled() bool { return os.Getenv("SHOKAI_DEV_AUTH") == "1" }
+
+// currentUser returns the acting user for the request.
+func currentUser(r *http.Request) model.User {
+	if u, ok := r.Context().Value(userCtxKey).(model.User); ok {
+		return u
+	}
+	return model.User{}
+}
+
+// csrfToken returns the CSRF token to embed in forms for this request.
+func csrfToken(r *http.Request) string {
+	if t, ok := r.Context().Value(csrfCtxKey).(string); ok {
+		return t
+	}
+	return ""
+}
+
+func sessionID(r *http.Request) string {
+	if s, ok := r.Context().Value(sessionCtxKey).(string); ok {
+		return s
+	}
+	return ""
+}
+
+func withAuthCtx(r *http.Request, user model.User, csrf, sessID string) *http.Request {
+	ctx := context.WithValue(r.Context(), userCtxKey, user)
+	ctx = context.WithValue(ctx, csrfCtxKey, csrf)
+	ctx = context.WithValue(ctx, sessionCtxKey, sessID)
+	return r.WithContext(ctx)
+}
+
+// --- Roles ------------------------------------------------------------
+
+// hasRole reports whether the user holds one of the given roles.
+// The legacy scaffold role "member" is treated as 回答者.
+func hasRole(u model.User, roles ...string) bool {
+	role := u.Role
+	if role == "member" {
+		role = model.RoleResponder
+	}
+	for _, want := range roles {
+		if role == want {
+			return true
+		}
+	}
+	return false
+}
+
+// requireRole writes a 403 and returns false when the current user
+// lacks all of the given roles. Mutating handlers call it first;
+// authorization is enforced server-side, never by hiding UI
+// (architecture doc §3.2).
+func requireRole(w http.ResponseWriter, r *http.Request, roles ...string) bool {
+	if hasRole(currentUser(r), roles...) {
+		return true
+	}
+	fail(w, http.StatusForbidden, "この操作を行う権限がありません")
+	return false
+}
+
+// --- Middleware ---------------------------------------------------------
+
+// authenticate is the root middleware: it resolves the session (or
+// the dev user), enforces CSRF on POSTs, and forces a password
+// change for accounts flagged must_change_password.
+func (srv *Server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user := srv.devUser(r)
-		ctx := context.WithValue(r.Context(), userCtxKey, user)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		if r.URL.Path == "/healthz" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if srv.devAuth {
+			srv.devAuthenticate(w, r, next)
+			return
+		}
+		if r.URL.Path == "/login" {
+			srv.loginGate(w, r, next)
+			return
+		}
+		sess, user, ok := srv.sessionUser(w, r)
+		if !ok {
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
+		if r.Method == http.MethodPost && !validCSRF(r, sess.CSRFToken) {
+			fail(w, http.StatusForbidden, "CSRFトークンが一致しません。画面を再読み込みしてください")
+			return
+		}
+		r = withAuthCtx(r, user, sess.CSRFToken, sess.ID)
+		if user.MustChangePassword && r.URL.Path != "/password" && r.URL.Path != "/logout" {
+			http.Redirect(w, r, "/password", http.StatusSeeOther)
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
+}
+
+// sessionUser validates the session cookie: existence, the dual
+// lifetime limits (§3.3), and that the account is not disabled.
+// It touches last_seen_at (throttled) and returns the session+user.
+func (srv *Server) sessionUser(w http.ResponseWriter, r *http.Request) (model.Session, model.User, bool) {
+	c, err := r.Cookie(sessionCookieName)
+	if err != nil || c.Value == "" {
+		return model.Session{}, model.User{}, false
+	}
+	sess, err := srv.store.GetSession(c.Value)
+	if err != nil {
+		clearSessionCookie(w, r)
+		return model.Session{}, model.User{}, false
+	}
+	now := time.Now()
+	if now.Sub(sess.CreatedAt) > sessionAbsoluteTimeout || now.Sub(sess.LastSeenAt) > sessionIdleTimeout {
+		_ = srv.store.DeleteSession(sess.ID)
+		clearSessionCookie(w, r)
+		return model.Session{}, model.User{}, false
+	}
+	user, err := srv.store.GetUserAuth(sess.UserID)
+	if err != nil || user.Disabled {
+		_ = srv.store.DeleteSession(sess.ID)
+		clearSessionCookie(w, r)
+		return model.Session{}, model.User{}, false
+	}
+	if now.Sub(sess.LastSeenAt) > sessionTouchInterval {
+		_ = srv.store.TouchSession(sess.ID)
+	}
+	return sess, user, true
+}
+
+// loginGate handles /login: it provides the anonymous CSRF token
+// (double-submit cookie) for the login form, verifies it on POST,
+// and passes an already-logged-in user through in the context so the
+// login handler can redirect instead of showing the form.
+func (srv *Server) loginGate(w http.ResponseWriter, r *http.Request, next http.Handler) {
+	tok := ""
+	if c, err := r.Cookie(loginCSRFCookie); err == nil {
+		tok = c.Value
+	}
+	if tok == "" {
+		t, err := store.RandomToken()
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "トークンの生成に失敗しました")
+			return
+		}
+		tok = t
+		http.SetCookie(w, &http.Cookie{
+			Name: loginCSRFCookie, Value: tok, Path: "/",
+			HttpOnly: true, SameSite: http.SameSiteLaxMode,
+			Secure: r.TLS != nil, MaxAge: int(sessionAbsoluteTimeout.Seconds()),
+		})
+	}
+	if r.Method == http.MethodPost && !validCSRF(r, tok) {
+		fail(w, http.StatusForbidden, "CSRFトークンが一致しません。画面を再読み込みしてください")
+		return
+	}
+	r = withAuthCtx(r, model.User{}, tok, "")
+	if sess, user, ok := srv.sessionUser(w, r); ok {
+		r = withAuthCtx(r, user, sess.CSRFToken, sess.ID)
+	}
+	next.ServeHTTP(w, r)
+}
+
+// validCSRF compares the submitted csrf_token form field with the
+// expected token in constant time.
+func validCSRF(r *http.Request, want string) bool {
+	got := r.FormValue("csrf_token")
+	return want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+}
+
+func setSessionCookie(w http.ResponseWriter, r *http.Request, id string) {
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookieName, Value: id, Path: "/",
+		HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		Secure: r.TLS != nil,
+		MaxAge: int(sessionAbsoluteTimeout.Seconds()),
+	})
+}
+
+func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookieName, Value: "", Path: "/",
+		HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		Secure: r.TLS != nil, MaxAge: -1,
+	})
+}
+
+// startSession reissues the session for a user: all previous
+// sessions are dropped (fixation protection, §3.3) and a fresh one
+// is created and set as a cookie.
+func (srv *Server) startSession(w http.ResponseWriter, r *http.Request, userID int64) error {
+	_ = srv.store.DeleteSessionsForUser(userID, "")
+	sess, err := srv.store.CreateSession(userID)
+	if err != nil {
+		return err
+	}
+	setSessionCookie(w, r, sess.ID)
+	return nil
+}
+
+// --- Login rate limiting ---------------------------------------------
+//
+// Simple in-memory limiter (kept deliberately small; a restart
+// resets it, which is acceptable at phase-1 scale). Keyed by
+// account + source address, per architecture §3.3: 5 failures
+// within 10 minutes lock the key for 10 minutes.
+
+const (
+	loginMaxFailures  = 5
+	loginFailureDecay = 10 * time.Minute
+	loginLockDuration = 10 * time.Minute
+)
+
+type loginAttempt struct {
+	failures    int
+	firstFailed time.Time
+	lockedUntil time.Time
+}
+
+type loginLimiter struct {
+	mu       sync.Mutex
+	attempts map[string]*loginAttempt
+}
+
+func newLoginLimiter() *loginLimiter {
+	return &loginLimiter{attempts: map[string]*loginAttempt{}}
+}
+
+func loginKey(loginID string, r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	return strings.ToLower(loginID) + "|" + host
+}
+
+func (l *loginLimiter) locked(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	a, ok := l.attempts[key]
+	return ok && time.Now().Before(a.lockedUntil)
+}
+
+func (l *loginLimiter) fail(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	a, ok := l.attempts[key]
+	if !ok || now.Sub(a.firstFailed) > loginFailureDecay {
+		a = &loginAttempt{firstFailed: now}
+		l.attempts[key] = a
+	}
+	a.failures++
+	if a.failures >= loginMaxFailures {
+		a.lockedUntil = now.Add(loginLockDuration)
+	}
+}
+
+func (l *loginLimiter) reset(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.attempts, key)
+}
+
+// --- Login / logout / password change ---------------------------------
+
+type loginData struct {
+	Error     string
+	CSRFToken string
+}
+
+// loginForm serves GET /login.
+func (srv *Server) loginForm(w http.ResponseWriter, r *http.Request) {
+	if currentUser(r).ID > 0 {
+		http.Redirect(w, r, "/cases", http.StatusSeeOther)
+		return
+	}
+	srv.renderLogin(w, loginData{CSRFToken: csrfToken(r)})
+}
+
+func (srv *Server) renderLogin(w http.ResponseWriter, data loginData) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if data.Error != "" {
+		w.WriteHeader(http.StatusUnauthorized)
+	}
+	if err := srv.tmpl["login.html"].Execute(w, data); err != nil {
+		fmt.Printf("template error (login.html): %v\n", err)
+	}
+}
+
+// login handles POST /login.
+func (srv *Server) login(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		fail(w, http.StatusBadRequest, "フォームの解析に失敗しました")
+		return
+	}
+	loginID := strings.TrimSpace(r.FormValue("login_id"))
+	password := r.FormValue("password")
+	key := loginKey(loginID, r)
+
+	failLogin := func(msg string) {
+		srv.renderLogin(w, loginData{Error: msg, CSRFToken: csrfToken(r)})
+	}
+	if srv.limiter.locked(key) {
+		failLogin("ログイン試行が続いたため、一時的にロックされています。しばらく待ってから再度お試しください")
+		return
+	}
+
+	user, err := srv.store.GetUserByLoginID(loginID)
+	verified := false
+	if err == nil && !user.Disabled && user.PasswordHash != "" {
+		verified, _ = auth.VerifyPassword(password, user.PasswordHash)
+	} else {
+		// Run a dummy verify so unknown/disabled/uninitialized
+		// accounts take the same time as a wrong password.
+		_, _ = auth.VerifyPassword(password, srv.dummyHash)
+	}
+	if !verified {
+		srv.limiter.fail(key)
+		actor := int64(0)
+		if err == nil {
+			actor = user.ID
+		}
+		_ = srv.store.Audit(actor, "auth.login_failed", "user", actor,
+			fmt.Sprintf("ログイン失敗（ID: %s）", loginID))
+		failLogin("ログインIDまたはパスワードが正しくありません")
+		return
+	}
+
+	srv.limiter.reset(key)
+	if err := srv.startSession(w, r, user.ID); err != nil {
+		fail(w, http.StatusInternalServerError, "セッションの作成に失敗しました")
+		return
+	}
+	_ = srv.store.Audit(user.ID, "auth.login", "user", user.ID, "ログイン")
+	if user.MustChangePassword {
+		http.Redirect(w, r, "/password", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/cases", http.StatusSeeOther)
+}
+
+// logout handles POST /logout: the server-side session is destroyed
+// immediately (§3.3).
+func (srv *Server) logout(w http.ResponseWriter, r *http.Request) {
+	user := currentUser(r)
+	if id := sessionID(r); id != "" {
+		_ = srv.store.DeleteSession(id)
+	}
+	clearSessionCookie(w, r)
+	if user.ID > 0 {
+		_ = srv.store.Audit(user.ID, "auth.logout", "user", user.ID, "ログアウト")
+	}
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+type passwordData struct {
+	Error string
+}
+
+// passwordForm serves GET /password (change password).
+func (srv *Server) passwordForm(w http.ResponseWriter, r *http.Request) {
+	srv.render(w, r, "password.html", "パスワード変更", passwordData{})
+}
+
+// changePassword handles POST /password. On success the session is
+// reissued and all other sessions of the user are dropped (§3.3).
+func (srv *Server) changePassword(w http.ResponseWriter, r *http.Request) {
+	user := currentUser(r)
+	renderErr := func(msg string) {
+		srv.render(w, r, "password.html", "パスワード変更", passwordData{Error: msg})
+	}
+	current := r.FormValue("current_password")
+	next := r.FormValue("new_password")
+	if r.FormValue("new_password_confirm") != next {
+		renderErr("新しいパスワード（確認）が一致しません")
+		return
+	}
+	fresh, err := srv.store.GetUserAuth(user.ID)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "ユーザー情報の取得に失敗しました")
+		return
+	}
+	if ok, _ := auth.VerifyPassword(current, fresh.PasswordHash); !ok {
+		renderErr("現在のパスワードが正しくありません")
+		return
+	}
+	if err := auth.ValidatePassword(next, fresh.Email, current); err != nil {
+		renderErr(err.Error())
+		return
+	}
+	hash, err := auth.HashPassword(next)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "パスワードの保存に失敗しました")
+		return
+	}
+	if err := srv.store.SetPasswordHash(user.ID, hash, false); err != nil {
+		fail(w, http.StatusInternalServerError, "パスワードの保存に失敗しました")
+		return
+	}
+	// Reissue: drop every session (including the current one) and
+	// start a fresh session.
+	if err := srv.startSession(w, r, user.ID); err != nil {
+		fail(w, http.StatusInternalServerError, "セッションの再発行に失敗しました")
+		return
+	}
+	_ = srv.store.Audit(user.ID, "auth.password_change", "user", user.ID, "パスワードを変更")
+	http.Redirect(w, r, "/cases", http.StatusSeeOther)
+}
+
+// --- DEV ONLY user switcher (SHOKAI_DEV_AUTH=1) -------------------------
+
+// devAuthenticate restores the scaffold behavior: the acting user is
+// chosen with a cookie via the header switcher. CSRF is still
+// enforced (token via a dev cookie) so forms behave the same.
+func (srv *Server) devAuthenticate(w http.ResponseWriter, r *http.Request, next http.Handler) {
+	tok := ""
+	if c, err := r.Cookie(devCSRFCookie); err == nil {
+		tok = c.Value
+	}
+	if tok == "" {
+		t, err := store.RandomToken()
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "トークンの生成に失敗しました")
+			return
+		}
+		tok = t
+		http.SetCookie(w, &http.Cookie{
+			Name: devCSRFCookie, Value: tok, Path: "/",
+			HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		})
+	}
+	if r.Method == http.MethodPost && r.URL.Path != "/dev/switch-user" && !validCSRF(r, tok) {
+		fail(w, http.StatusForbidden, "CSRFトークンが一致しません。画面を再読み込みしてください")
+		return
+	}
+	next.ServeHTTP(w, withAuthCtx(r, srv.devUser(r), tok, ""))
 }
 
 // devUser returns the user selected by cookie, falling back to the
@@ -40,7 +495,7 @@ func (srv *Server) devUser(r *http.Request) model.User {
 	if err != nil || len(users) == 0 {
 		return model.User{Name: "（ユーザー未登録）"}
 	}
-	if c, err := r.Cookie("shokai_dev_user"); err == nil {
+	if c, err := r.Cookie(devUserCookie); err == nil {
 		if id, err := strconv.ParseInt(c.Value, 10, 64); err == nil {
 			for _, u := range users {
 				if u.ID == id {
@@ -52,20 +507,12 @@ func (srv *Server) devUser(r *http.Request) model.User {
 	return users[0]
 }
 
-// currentUser returns the acting user for the request.
-func currentUser(r *http.Request) model.User {
-	if u, ok := r.Context().Value(userCtxKey).(model.User); ok {
-		return u
-	}
-	return model.User{}
-}
-
 // switchUser handles POST /dev/switch-user (dev only): sets the
 // current-user cookie and redirects back.
 func (srv *Server) switchUser(w http.ResponseWriter, r *http.Request) {
 	id := r.FormValue("user_id")
 	http.SetCookie(w, &http.Cookie{
-		Name:     "shokai_dev_user",
+		Name:     devUserCookie,
 		Value:    id,
 		Path:     "/",
 		HttpOnly: true,
