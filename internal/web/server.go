@@ -53,6 +53,16 @@ func New(st *store.Store) (*Server, error) {
 			}
 			return strings.Split(s, "\n")
 		},
+		"fileSize": func(n int64) string {
+			switch {
+			case n < 1024:
+				return fmt.Sprintf("%d B", n)
+			case n < 1024*1024:
+				return fmt.Sprintf("%.1f KB", float64(n)/1024)
+			default:
+				return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+			}
+		},
 	}
 
 	pages := []string{
@@ -60,7 +70,8 @@ func New(st *store.Store) (*Server, error) {
 		"cases.html", "board.html", "case_new.html", "case_detail.html",
 		"answer.html", "aggregate.html", "audit.html", "password.html", "reminders.html",
 		"notifications.html",
-		"admin_users.html", "admin_user_new.html", "admin_user_created.html",
+		"admin_users.html", "admin_user_new.html", "admin_user_created.html", "admin_user_edit.html",
+		"admin_orgs.html", "admin_org_form.html",
 	}
 	tmpl := map[string]*template.Template{}
 	for _, page := range pages {
@@ -109,6 +120,10 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /cases/new", srv.newCaseForm)
 	mux.HandleFunc("POST /cases", srv.createCase)
 	mux.HandleFunc("GET /cases/{id}", srv.caseDetail)
+	mux.HandleFunc("POST /cases/{id}/duplicate", srv.duplicateCase)
+	mux.HandleFunc("POST /cases/{id}/attachments", srv.uploadAttachment)
+	mux.HandleFunc("GET /cases/{id}/attachments/{aid}/download", srv.downloadAttachment)
+	mux.HandleFunc("POST /cases/{id}/attachments/{aid}/delete", srv.deleteAttachment)
 	mux.HandleFunc("POST /cases/{id}/status", srv.updateCaseStatus)
 	mux.HandleFunc("POST /cases/{id}/comments", srv.addComment)
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/comments", srv.addAssignmentComment)
@@ -136,6 +151,14 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/users/{id}/disable", srv.adminDisableUser)
 	mux.HandleFunc("POST /admin/users/{id}/enable", srv.adminEnableUser)
 	mux.HandleFunc("POST /admin/users/{id}/reset-password", srv.adminResetUserPassword)
+	mux.HandleFunc("GET /admin/users/{id}/edit", srv.adminEditUserForm)
+	mux.HandleFunc("POST /admin/users/{id}", srv.adminUpdateUser)
+	// Admin: organization management (handlers in admin_orgs.go, admin role only).
+	mux.HandleFunc("GET /admin/orgs", srv.adminListOrgs)
+	mux.HandleFunc("GET /admin/orgs/new", srv.adminNewOrgForm)
+	mux.HandleFunc("POST /admin/orgs", srv.adminCreateOrg)
+	mux.HandleFunc("GET /admin/orgs/{id}/edit", srv.adminEditOrgForm)
+	mux.HandleFunc("POST /admin/orgs/{id}", srv.adminUpdateOrg)
 	// Authentication routes (handlers in auth.go).
 	mux.HandleFunc("GET /login", srv.loginForm)
 	mux.HandleFunc("POST /login", srv.login)

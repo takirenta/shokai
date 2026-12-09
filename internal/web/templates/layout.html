@@ -75,7 +75,7 @@
     {{if or (eq .CurrentUser.Role "admin") (eq .CurrentUser.Role "sender")}}<a href="/reminders">催促対象</a>{{end}}
     <a href="/audit">監査ログ</a>
     <a href="/notifications">通知{{if .UnreadNotifications}}<span class="badge returned">{{.UnreadNotifications}}</span>{{end}}</a>
-    {{if eq .CurrentUser.Role "admin"}}<a href="/admin/users">ユーザー管理</a>{{end}}
+    {{if eq .CurrentUser.Role "admin"}}<a href="/admin/users">ユーザー管理</a><a href="/admin/orgs">組織管理</a>{{end}}
   </nav>
   {{if .DevAuth}}
   <form class="userbox" method="post" action="/dev/switch-user">

@@ -15,10 +15,16 @@
       <p class="card-title"><a href="/cases/{{.ID}}">{{.Title}}</a></p>
       <p class="muted">{{.SenderOrgName}}{{if .Deadline}} ／ 期限 {{.Deadline}}{{end}}</p>
       {{if .RecipientTotal}}
-      <div class="progress"><div style="width: {{progress .}}%"></div></div>
+      <div class="progress"><div style="width: {{progress .Case}}%"></div></div>
       <p class="muted">回答 {{.RecipientDone}} / {{.RecipientTotal}} 件</p>
       {{end}}
       {{if .OwnerName}}<p class="muted">担当：{{.OwnerName}}</p>{{end}}
+      {{if .Duplicable}}
+      <form method="post" action="/cases/{{.ID}}/duplicate" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <button class="btn small sub" type="submit">複写</button>
+      </form>
+      {{end}}
     </div>
     {{else}}
     <p class="muted">この列に案件はありません。</p>

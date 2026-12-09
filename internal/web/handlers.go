@@ -26,8 +26,42 @@ type statusOption struct {
 	Label string
 }
 
+// caseView is a case row/card plus whether the current user may
+// duplicate it (C-01) — the flag drives the 複写 entry points on
+// the list, board and detail pages (J-07).
+type caseView struct {
+	model.Case
+	Duplicable bool
+}
+
+// duplicable reports whether user may duplicate case c: they need
+// the case-create permission （管理者／発照会担当）, and for an
+// outgoing case they must belong to the sender organization (the
+// copy is that organization's new draft survey); for an incoming
+// case their organization must be one of its recipients.
+// recipientOf is the set of case IDs the user's organization
+// receives (store.RecipientCaseIDs); isRecipient overrides it for
+// single-case callers that already know.
+func duplicable(user model.User, c model.Case, recipientOf map[int64]bool, isRecipient bool) bool {
+	if !hasRole(user, model.RoleAdmin, model.RoleSender) {
+		return false
+	}
+	if c.Direction == model.DirectionOutgoing {
+		return c.SenderOrgID == user.OrgID
+	}
+	return isRecipient || recipientOf[c.ID]
+}
+
+func caseViews(user model.User, cases []model.Case, recipientOf map[int64]bool) []caseView {
+	out := make([]caseView, len(cases))
+	for i, c := range cases {
+		out[i] = caseView{Case: c, Duplicable: duplicable(user, c, recipientOf, false)}
+	}
+	return out
+}
+
 type caseListData struct {
-	Cases     []model.Case
+	Cases     []caseView
 	Direction string
 	// Filter is the condition set currently applied (S-01); the
 	// filter form and the save-filter form are rendered from it.
@@ -69,8 +103,13 @@ func (srv *Server) listCases(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "保存済みフィルタの取得に失敗しました")
 		return
 	}
+	recipientOf, err := srv.store.RecipientCaseIDs(user.OrgID)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "宛先情報の取得に失敗しました")
+		return
+	}
 	srv.render(w, r, "cases.html", "案件一覧", caseListData{
-		Cases:            cases,
+		Cases:            caseViews(user, cases, recipientOf),
 		Direction:        f.Direction,
 		Filter:           f,
 		OutgoingStatuses: statusOptions(model.DirectionOutgoing),
@@ -85,7 +124,7 @@ func (srv *Server) listCases(w http.ResponseWriter, r *http.Request) {
 type boardColumn struct {
 	Status string
 	Label  string
-	Cases  []model.Case
+	Cases  []caseView
 }
 
 type boardData struct {
@@ -112,11 +151,16 @@ func (srv *Server) board(w http.ResponseWriter, r *http.Request) {
 	} else {
 		statuses = []string{model.CaseNotStarted, model.CaseInProgress, model.CaseInReview, model.CaseAnswered}
 	}
+	recipientOf, err := srv.store.RecipientCaseIDs(user.OrgID)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "宛先情報の取得に失敗しました")
+		return
+	}
 	cols := make([]boardColumn, len(statuses))
 	for i, st := range statuses {
 		cols[i] = boardColumn{Status: st, Label: model.CaseStatusLabel(dir, st)}
 	}
-	for _, c := range cases {
+	for _, c := range caseViews(user, cases, recipientOf) {
 		for i := range cols {
 			if cols[i].Status == c.Status {
 				cols[i].Cases = append(cols[i].Cases, c)
@@ -248,6 +292,72 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
 }
 
+// duplicateCase handles POST /cases/{id}/duplicate （案件の複写，
+// C-01/C-04, J-07): the copy is created immediately as a draft in
+// the direction's initial state and the user lands on its detail
+// page. (The create form is not reused as a prefilled editor: it
+// has a fixed five question rows, so prefilling could silently
+// drop questions; the copy is faithful by construction instead.)
+// Only the survey definition is inherited — questions and
+// recipients; answers, comments, threads, reminders, watchers,
+// history and attachments start empty (store.DuplicateCase).
+func (srv *Server) duplicateCase(w http.ResponseWriter, r *http.Request) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleSender) {
+		return
+	}
+	id, err := pathID(r, "id")
+	if err != nil {
+		fail(w, http.StatusBadRequest, "不正な案件IDです")
+		return
+	}
+	user := currentUser(r)
+	c, err := srv.store.GetCaseVisible(id, user.OrgID, user.ID)
+	if err != nil {
+		fail(w, http.StatusNotFound, "案件が見つかりません")
+		return
+	}
+	// Same rule as the 複写 buttons (see duplicable): outgoing
+	// cases are duplicated by their sender organization; incoming
+	// cases by a recipient organization. Anything else is the same
+	// 404 as an invisible case.
+	if c.Direction == model.DirectionOutgoing {
+		if c.SenderOrgID != user.OrgID {
+			fail(w, http.StatusNotFound, "案件が見つかりません")
+			return
+		}
+	} else {
+		recipients, err := srv.store.ListRecipients(id)
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "宛先の取得に失敗しました")
+			return
+		}
+		isRecipient := false
+		for _, rec := range recipients {
+			if rec.OrgID == user.OrgID {
+				isRecipient = true
+				break
+			}
+		}
+		if !isRecipient {
+			fail(w, http.StatusNotFound, "案件が見つかりません")
+			return
+		}
+	}
+	newID, err := srv.store.DuplicateCase(id, user.ID)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "案件の複写に失敗しました")
+		return
+	}
+	// The duplication is recorded on BOTH cases' histories: the
+	// source shows where it was copied to, the copy shows where it
+	// came from.
+	_ = srv.store.Audit(user.ID, "case.duplicated", "case", id,
+		fmt.Sprintf("案件を複写し、新規案件 #%d を作成", newID))
+	_ = srv.store.Audit(user.ID, "case.duplicated", "case", newID,
+		fmt.Sprintf("案件 #%d「%s」の複写として作成", id, c.Title))
+	http.Redirect(w, r, fmt.Sprintf("/cases/%d", newID), http.StatusSeeOther)
+}
+
 // --- Case detail -----------------------------------------------------------
 
 // activityItem is one entry of the issue-style activity stream on
@@ -290,6 +400,15 @@ type caseDetailData struct {
 	// Threads holds the assignment Q&A threads (M-02) visible to
 	// the current user, one section per recipient assignment.
 	Threads []threadSection
+
+	// Attachments are the case's live file attachments (C-05).
+	// CanUpload follows the upload permission rule (involved
+	// organization + non-viewer role; see attachments.go).
+	Attachments []attachmentView
+	CanUpload   bool
+
+	// CanDuplicate drives the 複写 entry point on this page (J-07).
+	CanDuplicate bool
 }
 
 func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
@@ -338,6 +457,26 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 			data.MyRecipient = &recipients[i]
 			break
 		}
+	}
+	data.CanDuplicate = duplicable(user, c, nil, data.MyRecipient != nil)
+	// Uploads are writes (involved organizations only — the sender
+	// organization or a recipient organization, never a watcher-only
+	// third organization) with a non-viewer role.
+	data.CanUpload = hasRole(user, model.RoleAdmin, model.RoleSender, model.RoleResponder) &&
+		(user.OrgID == c.SenderOrgID || data.MyRecipient != nil)
+
+	// Attachments (C-05): the live list, with per-row delete
+	// permission (uploader, or an administrator).
+	attachments, err := srv.store.ListAttachments(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "添付ファイルの取得に失敗しました")
+		return
+	}
+	for _, a := range attachments {
+		data.Attachments = append(data.Attachments, attachmentView{
+			Attachment: a,
+			CanDelete:  a.UploadedBy == user.ID || hasRole(user, model.RoleAdmin),
+		})
 	}
 
 	// Watchers （関係者）: listed for everyone who can see the case;

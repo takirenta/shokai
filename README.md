@@ -27,6 +27,10 @@ Shokai は関係機関が同じシステムに直接入力する方式に置き�
 - 監査証跡を標準装備する
 - 特定のクラウド事業者に依存しない
 
+## インストール
+
+庁舎内LANのサーバへの導入・バックアップ・アップデートの手順は [docs/install.md](docs/install.md) を参照してください。実行ファイル1本とデータベースファイル1つで運用できます。開発の手順は [docs/development.md](docs/development.md) です。
+
 ## ライセンス
 
 MIT License

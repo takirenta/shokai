@@ -309,6 +309,176 @@ func (srv *Server) adminEnableUser(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/admin/users", http.StatusSeeOther)
 }
 
+// --- Edit profile ------------------------------------------------------
+
+type adminUserEditData struct {
+	Orgs     []model.Organization
+	Error    string
+	TargetID int64
+	OrgID    int64
+	Name     string
+	Email    string
+	Role     string
+	Disabled bool
+}
+
+// adminEditUserForm serves GET /admin/users/{id}/edit.
+func (srv *Server) adminEditUserForm(w http.ResponseWriter, r *http.Request) {
+	if !requireRole(w, r, model.RoleAdmin) {
+		return
+	}
+	target, ok := srv.adminTargetUser(w, r)
+	if !ok {
+		return
+	}
+	orgs, err := srv.store.ListOrganizations()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "組織一覧の取得に失敗しました")
+		return
+	}
+	srv.render(w, r, "admin_user_edit.html", "ユーザーを編集", adminUserEditData{
+		Orgs:     orgs,
+		TargetID: target.ID,
+		OrgID:    target.OrgID,
+		Name:     target.Name,
+		Email:    target.Email,
+		Role:     target.Role,
+		Disabled: target.Disabled,
+	})
+}
+
+// adminUpdateUser handles POST /admin/users/{id}: change of name,
+// login ID (email), role and organization.
+//
+// The password is NOT editable here — reissue is the separate reset
+// flow (§5.2). The login ID may change only while it stays unique.
+//
+// Guard rails (enforced server-side, refusals re-render the form):
+//   - an admin cannot change their own role;
+//   - the last active administrator of an organization cannot be
+//     demoted (role changed away from 管理者） or moved to another
+//     organization — either would leave that organization with no
+//     active administrator (extends the round-3 disable guard rail
+//     in adminDisableUser).
+//
+// Role and organization are authorization inputs, so changing either
+// invalidates the user's existing sessions: they must log in again
+// under the new assignment, and the invalidation is audit-logged
+// together with the edit.
+func (srv *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
+	if !requireRole(w, r, model.RoleAdmin) {
+		return
+	}
+	actor := currentUser(r)
+	target, ok := srv.adminTargetUser(w, r)
+	if !ok {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		fail(w, http.StatusBadRequest, "フォームの解析に失敗しました")
+		return
+	}
+	orgs, err := srv.store.ListOrganizations()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "組織一覧の取得に失敗しました")
+		return
+	}
+	form := adminUserEditData{
+		Orgs:     orgs,
+		TargetID: target.ID,
+		Name:     strings.TrimSpace(r.FormValue("name")),
+		Email:    strings.TrimSpace(r.FormValue("email")),
+		Role:     r.FormValue("role"),
+		Disabled: target.Disabled,
+	}
+	form.OrgID, _ = strconv.ParseInt(r.FormValue("org_id"), 10, 64)
+	renderErr := func(msg string) {
+		form.Error = msg
+		srv.render(w, r, "admin_user_edit.html", "ユーザーを編集", form)
+	}
+
+	orgName, oldOrgName := "", ""
+	for _, o := range orgs {
+		if o.ID == form.OrgID {
+			orgName = o.Name
+		}
+		if o.ID == target.OrgID {
+			oldOrgName = o.Name
+		}
+	}
+	switch {
+	case orgName == "":
+		renderErr("所属組織を選択してください")
+		return
+	case form.Name == "":
+		renderErr("氏名を入力してください")
+		return
+	case form.Email == "" || !strings.Contains(form.Email, "@"):
+		renderErr("ログインID（メールアドレス）を入力してください")
+		return
+	case !validRole(form.Role):
+		renderErr("役割を選択してください")
+		return
+	}
+	if other, err := srv.store.GetUserByLoginID(form.Email); err == nil && other.ID != target.ID {
+		renderErr("このログインIDは既に使われています")
+		return
+	}
+
+	// Guard rails.
+	roleChanged := form.Role != target.Role
+	orgChanged := form.OrgID != target.OrgID
+	if target.ID == actor.ID && roleChanged {
+		renderErr("自分自身の役割は変更できません")
+		return
+	}
+	if target.Role == model.RoleAdmin && !target.Disabled && (roleChanged || orgChanged) {
+		others, err := srv.store.CountActiveAdmins(target.OrgID, target.ID)
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "管理者数の確認に失敗しました")
+			return
+		}
+		if others == 0 {
+			if roleChanged {
+				renderErr("その組織で有効な最後の管理者の役割は変更できません")
+			} else {
+				renderErr("その組織で有効な最後の管理者を別の組織へ移動できません")
+			}
+			return
+		}
+	}
+
+	if err := srv.store.UpdateUserProfile(target.ID, form.OrgID, form.Name, form.Email, form.Role); err != nil {
+		renderErr("ユーザーの更新に失敗しました（このログインIDは既に使われている可能性があります）")
+		return
+	}
+	if roleChanged || orgChanged {
+		_ = srv.store.DeleteSessionsForUser(target.ID, "")
+	}
+	var changes []string
+	if form.Name != target.Name {
+		changes = append(changes, fmt.Sprintf("氏名：%s→%s", target.Name, form.Name))
+	}
+	if form.Email != target.Email {
+		changes = append(changes, fmt.Sprintf("ログインID：%s→%s", target.Email, form.Email))
+	}
+	if roleChanged {
+		changes = append(changes, fmt.Sprintf("役割：%s→%s", model.RoleLabel(target.Role), model.RoleLabel(form.Role)))
+	}
+	if orgChanged {
+		changes = append(changes, fmt.Sprintf("所属組織：%s→%s", oldOrgName, orgName))
+	}
+	if roleChanged || orgChanged {
+		changes = append(changes, "セッションを無効化")
+	}
+	detail := "ユーザーを編集（変更なし）"
+	if len(changes) > 0 {
+		detail = "ユーザーを編集（" + strings.Join(changes, "／") + "）"
+	}
+	_ = srv.store.Audit(actor.ID, "auth.user_update", "user", target.ID, detail)
+	http.Redirect(w, r, "/admin/users", http.StatusSeeOther)
+}
+
 // adminResetUserPassword handles POST /admin/users/{id}/reset-password:
 // the §5.2 reissue. A new system-generated password is shown once,
 // must_change_password is set, and existing sessions are invalidated

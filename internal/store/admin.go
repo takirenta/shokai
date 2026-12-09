@@ -51,6 +51,18 @@ func (s *Store) CountActiveAdmins(orgID, excludeUserID int64) (int, error) {
 	return n, err
 }
 
+// UpdateUserProfile changes a user's name, login ID (email), role
+// and organization (admin user edit screen). The password is never
+// touched here: reissue is the separate reset flow (§5.2). Callers
+// are responsible for the guard rails (last active admin, own role)
+// and for invalidating the user's sessions when the role or
+// organization — both authorization inputs — changes.
+func (s *Store) UpdateUserProfile(userID, orgID int64, name, email, role string) error {
+	_, err := s.db.Exec(`UPDATE users SET org_id = ?, name = ?, email = ?, role = ? WHERE id = ?`,
+		orgID, name, email, role, userID)
+	return err
+}
+
 // GenerateInitialPassword returns a random initial password for an
 // admin-issued account (architecture doc §5.2: issued by the admin,
 // shown once, must be changed at first/next login). It mirrors the

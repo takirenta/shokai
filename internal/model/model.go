@@ -338,6 +338,27 @@ type ReminderTarget struct {
 	Recipient Recipient
 }
 
+// Attachment is one file attached to a case (C-05: 依頼文書PDF、
+// 参考資料等）. The database holds metadata only; the bytes live on
+// disk under the data directory at attachments/<case_id>/<StorageName>
+// (architecture doc §2.3). Attachments are case-level only — the
+// requirements' Attachment entity has no recipient-assignment link.
+// Deletion is logical (DeletedAt), per the requirements' general
+// rule; the add/delete history lives in the audit log.
+type Attachment struct {
+	ID          int64
+	CaseID      int64
+	FileName    string // original filename (display / download name only)
+	ContentType string // sniffed at upload time (http.DetectContentType)
+	Size        int64
+	StorageName string // UUID; on-disk name inside the case's directory
+	UploadedBy  int64  // 0 = unknown
+	CreatedAt   time.Time
+	DeletedAt   time.Time // zero = live
+
+	UploaderName string // joined
+}
+
 // AuditEntry is one row of the audit log （監査証跡）.
 type AuditEntry struct {
 	ID          int64

@@ -1,0 +1,20 @@
+{{define "content"}}
+<h1>組織管理</h1>
+<p class="muted">組織マスタ（宛先機関・所属組織）の作成・編集を行います。組織には案件と利用者アカウントが紐付くため、無効化・削除は行いません。</p>
+<p><a class="btn small" href="/admin/orgs/new">組織を作成</a></p>
+<table>
+  <tr><th>組織名</th><th>団体コード</th><th>利用者数</th><th>発出案件</th><th>宛先案件</th><th>操作</th></tr>
+  {{range .Data.Orgs}}
+  <tr>
+    <td>{{.Name}}</td>
+    <td>{{.Code}}</td>
+    <td>{{.UserCount}}</td>
+    <td>{{.SentCount}}</td>
+    <td>{{.ReceivedCount}}</td>
+    <td><a class="btn sub small" href="/admin/orgs/{{.ID}}/edit">編集</a></td>
+  </tr>
+  {{else}}
+  <tr><td colspan="6">組織がありません。</td></tr>
+  {{end}}
+</table>
+{{end}}

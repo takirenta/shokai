@@ -1,0 +1,73 @@
+package store
+
+import "shokai/internal/model"
+
+// Case duplication （案件の複写， requirements C-01/C-04 as reinforced
+// by amendment J-07): the copy inherits the survey definition —
+// questions （調査項目） and recipients （宛先） — so a periodic survey
+// can be re-run without re-typing it. It inherits nothing else:
+// answers, comments, Q&A threads, reminders, watchers and history
+// all start empty, and attachments are not copied either (they are
+// documents of the original round; J-07 names questions and
+// recipients only).
+//
+// The copy starts in the direction's initial state — 下書き (draft)
+// for outgoing cases, 未着手 (not_started) for incoming ones — and
+// is owned by the duplicating user. The sender organization is
+// carried over unchanged: for an outgoing case the duplicating user
+// is required to belong to it (enforced by the handler), for an
+// incoming case the external sender stays the sender and the
+// receiving organization stays a recipient.
+func (s *Store) DuplicateCase(srcID, ownerUserID int64) (int64, error) {
+	src, err := s.GetCase(srcID)
+	if err != nil {
+		return 0, err
+	}
+	questions, err := s.ListQuestions(srcID)
+	if err != nil {
+		return 0, err
+	}
+	recipients, err := s.ListRecipients(srcID)
+	if err != nil {
+		return 0, err
+	}
+	orgIDs := make([]int64, 0, len(recipients))
+	for _, r := range recipients {
+		orgIDs = append(orgIDs, r.OrgID)
+	}
+	status := model.CaseDraft
+	if src.Direction == model.DirectionIncoming {
+		status = model.CaseNotStarted
+	}
+	return s.CreateCase(NewCase{
+		Direction:    src.Direction,
+		Title:        src.Title,
+		Description:  src.Description,
+		SenderOrgID:  src.SenderOrgID,
+		OwnerUserID:  ownerUserID,
+		Deadline:     src.Deadline,
+		Status:       status,
+		Questions:    questions,
+		RecipientOrg: orgIDs,
+	})
+}
+
+// RecipientCaseIDs returns the set of case IDs in which the given
+// organization is a recipient. The list/board handlers use it to
+// decide which cases the current user may duplicate (C-01).
+func (s *Store) RecipientCaseIDs(orgID int64) (map[int64]bool, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT case_id FROM case_recipients WHERE org_id = ?`, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}

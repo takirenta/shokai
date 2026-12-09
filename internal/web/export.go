@@ -129,6 +129,34 @@ type answerJSON struct {
 	UpdatedAt  string  `json:"updated_at"`
 }
 
+// attachmentJSON is attachment METADATA only (C-05): the export
+// formats never embed file bytes. The file itself travels with the
+// data directory (attachments/<case_id>/<storage_name>) and, in a
+// federation package, as a bundled file — see architecture §2.3/§4.
+// DeletedAt is empty for live attachments; deleted ones are
+// included so the deletion state can propagate (requirements §9).
+type attachmentJSON struct {
+	ID           int64  `json:"id"`
+	CaseID       int64  `json:"case_id"`
+	FileName     string `json:"file_name"`
+	ContentType  string `json:"content_type"`
+	Size         int64  `json:"size"`
+	StorageName  string `json:"storage_name"`
+	UploadedBy   int64  `json:"uploaded_by_user_id"`
+	UploaderName string `json:"uploader_name"`
+	CreatedAt    string `json:"created_at"`
+	DeletedAt    string `json:"deleted_at,omitempty"`
+}
+
+func toAttachmentJSON(a model.Attachment) attachmentJSON {
+	return attachmentJSON{
+		ID: a.ID, CaseID: a.CaseID, FileName: a.FileName, ContentType: a.ContentType,
+		Size: a.Size, StorageName: a.StorageName, UploadedBy: a.UploadedBy,
+		UploaderName: a.UploaderName, CreatedAt: formatTimeJSON(a.CreatedAt),
+		DeletedAt: formatTimeJSON(a.DeletedAt),
+	}
+}
+
 type commentJSON struct {
 	ID         int64  `json:"id"`
 	CaseID     int64  `json:"case_id"`
@@ -275,17 +303,18 @@ func writeCSVDownload(w http.ResponseWriter, r *http.Request, filename string, r
 // --- Full-data JSON export -------------------------------------------------
 
 type fullExport struct {
-	Format        string          `json:"format"`
-	Version       int             `json:"version"`
-	ExportedAt    string          `json:"exported_at"`
-	Organizations []orgJSON       `json:"organizations"`
-	Users         []userJSON      `json:"users"`
-	Cases         []caseJSON      `json:"cases"`
-	Recipients    []recipientJSON `json:"recipients"`
-	Questions     []questionJSON  `json:"questions"`
-	Answers       []answerJSON    `json:"answers"`
-	Comments      []commentJSON   `json:"comments"`
-	AuditLog      []auditJSON     `json:"audit_log"`
+	Format        string           `json:"format"`
+	Version       int              `json:"version"`
+	ExportedAt    string           `json:"exported_at"`
+	Organizations []orgJSON        `json:"organizations"`
+	Users         []userJSON       `json:"users"`
+	Cases         []caseJSON       `json:"cases"`
+	Recipients    []recipientJSON  `json:"recipients"`
+	Questions     []questionJSON   `json:"questions"`
+	Answers       []answerJSON     `json:"answers"`
+	Comments      []commentJSON    `json:"comments"`
+	Attachments   []attachmentJSON `json:"attachments"`
+	AuditLog      []auditJSON      `json:"audit_log"`
 }
 
 func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
@@ -396,6 +425,18 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	attachments, err := srv.store.ListAllAttachments()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "添付ファイルの取得に失敗しました")
+		return
+	}
+	out.Attachments = make([]attachmentJSON, 0, len(attachments))
+	for _, a := range attachments {
+		if visibleCases[a.CaseID] {
+			out.Attachments = append(out.Attachments, toAttachmentJSON(a))
+		}
+	}
+
 	logs, err := srv.store.ListAllAuditEntries()
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "監査ログの取得に失敗しました")
@@ -415,15 +456,16 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 // --- Case package JSON (E-01) ----------------------------------------------
 
 type casePackage struct {
-	Format     string          `json:"format"`
-	Version    int             `json:"version"`
-	ExportedAt string          `json:"exported_at"`
-	Case       caseJSON        `json:"case"`
-	Questions  []questionJSON  `json:"questions"`
-	Recipients []recipientJSON `json:"recipients"`
-	Answers    []answerJSON    `json:"answers"`
-	Comments   []commentJSON   `json:"comments"`
-	History    []auditJSON     `json:"history"`
+	Format      string           `json:"format"`
+	Version     int              `json:"version"`
+	ExportedAt  string           `json:"exported_at"`
+	Case        caseJSON         `json:"case"`
+	Questions   []questionJSON   `json:"questions"`
+	Recipients  []recipientJSON  `json:"recipients"`
+	Answers     []answerJSON     `json:"answers"`
+	Comments    []commentJSON    `json:"comments"`
+	Attachments []attachmentJSON `json:"attachments"`
+	History     []auditJSON      `json:"history"`
 }
 
 func (srv *Server) exportCasePackageJSON(w http.ResponseWriter, r *http.Request) {
@@ -462,6 +504,11 @@ func (srv *Server) exportCasePackageJSON(w http.ResponseWriter, r *http.Request)
 		fail(w, http.StatusInternalServerError, "コメントの取得に失敗しました")
 		return
 	}
+	attachments, err := srv.store.ListAttachmentsAll(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "添付ファイルの取得に失敗しました")
+		return
+	}
 	logs, err := srv.store.ListAuditForCase(id)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "履歴の取得に失敗しました")
@@ -469,15 +516,16 @@ func (srv *Server) exportCasePackageJSON(w http.ResponseWriter, r *http.Request)
 	}
 
 	pkg := casePackage{
-		Format:     "shokai-case-package",
-		Version:    exportFormatVersion,
-		ExportedAt: time.Now().UTC().Format(time.RFC3339),
-		Case:       toCaseJSON(c),
-		Questions:  make([]questionJSON, 0, len(questions)),
-		Recipients: make([]recipientJSON, 0, len(recipients)),
-		Answers:    make([]answerJSON, 0, len(answers)),
-		Comments:   make([]commentJSON, 0, len(comments)),
-		History:    make([]auditJSON, 0, len(logs)),
+		Format:      "shokai-case-package",
+		Version:     exportFormatVersion,
+		ExportedAt:  time.Now().UTC().Format(time.RFC3339),
+		Case:        toCaseJSON(c),
+		Questions:   make([]questionJSON, 0, len(questions)),
+		Recipients:  make([]recipientJSON, 0, len(recipients)),
+		Answers:     make([]answerJSON, 0, len(answers)),
+		Comments:    make([]commentJSON, 0, len(comments)),
+		Attachments: make([]attachmentJSON, 0, len(attachments)),
+		History:     make([]auditJSON, 0, len(logs)),
 	}
 	recipientOrg := make(map[int64]int64, len(recipients))
 	for _, q := range questions {
@@ -501,6 +549,9 @@ func (srv *Server) exportCasePackageJSON(w http.ResponseWriter, r *http.Request)
 	}
 	for _, cm := range comments {
 		pkg.Comments = append(pkg.Comments, toCommentJSON(cm))
+	}
+	for _, a := range attachments {
+		pkg.Attachments = append(pkg.Attachments, toAttachmentJSON(a))
 	}
 	for _, e := range logs {
 		pkg.History = append(pkg.History, toAuditJSON(e))

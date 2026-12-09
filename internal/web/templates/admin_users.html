@@ -23,6 +23,7 @@
     <td>{{if .Disabled}}<span class="badge returned">無効</span>{{else}}<span class="badge answered">有効</span>{{end}}</td>
     <td>{{if .MustChangePassword}}要変更{{else}}―{{end}}</td>
     <td>
+      <a class="btn sub small" href="/admin/users/{{.ID}}/edit">編集</a>
       <form class="inline-form" method="post" action="/admin/users/{{.ID}}/reset-password">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <button class="btn sub small" type="submit">パスワード再発行</button>

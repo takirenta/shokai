@@ -22,6 +22,32 @@
       {{end}}
     </div>
 
+    <h2>添付ファイル</h2>
+    <div class="card">
+      {{range .Data.Attachments}}
+      <p>
+        <a href="/cases/{{$c.ID}}/attachments/{{.ID}}/download">{{.FileName}}</a>
+        <span class="muted">{{fileSize .Size}} ／ {{.UploaderName}} ／ {{.CreatedAt.Format "2006-01-02 15:04"}}</span>
+        {{if .CanDelete}}
+        <form method="post" action="/cases/{{$c.ID}}/attachments/{{.ID}}/delete" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <button class="btn small sub" type="submit">削除</button>
+        </form>
+        {{end}}
+      </p>
+      {{else}}
+      <p class="muted">添付ファイルはありません。</p>
+      {{end}}
+      {{if .Data.CanUpload}}
+      <form method="post" action="/cases/{{$c.ID}}/attachments" enctype="multipart/form-data">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <label>ファイルを追加（PDF・Office文書・テキスト・画像、20MBまで）</label>
+        <input type="file" name="file" required>
+        <p><button class="btn small" type="submit">添付する</button></p>
+      </form>
+      {{end}}
+    </div>
+
     <h2>宛先ごとの回答状況</h2>
     <table>
       <tr><th>宛先機関</th><th>担当者</th><th>ステータス</th><th>回答日時</th><th>催促</th><th>操作</th></tr>
@@ -157,6 +183,13 @@
         </select>
         <p><button class="btn small" type="submit">変更する</button></p>
       </form>
+      {{if .Data.CanDuplicate}}
+      <form method="post" action="/cases/{{$c.ID}}/duplicate">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <p><button class="btn sub" type="submit">この案件を複写する</button></p>
+      </form>
+      <p class="muted">調査項目と宛先を引き継いだ下書きが新規に作成されます（回答・履歴は引き継ぎません）。</p>
+      {{end}}
       <p><a class="btn sub" href="/cases/{{$c.ID}}/aggregate">集計を見る</a></p>
       <p><a class="btn sub" href="/cases/{{$c.ID}}/export/answers.csv">回答CSVを出力</a></p>
       <p><a class="btn sub" href="/cases/{{$c.ID}}/export/package.json">案件パッケージJSON</a></p>

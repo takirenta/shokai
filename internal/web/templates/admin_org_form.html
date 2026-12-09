@@ -1,0 +1,18 @@
+{{define "content"}}
+<h1>{{.Data.Heading}}</h1>
+{{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
+<div class="card">
+  <form method="post" action="{{.Data.Action}}">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <label>組織名</label>
+    <input type="text" name="name" value="{{.Data.Name}}" required>
+    <label>団体コード（全国地方公共団体コード）</label>
+    <input type="text" name="code" value="{{.Data.Code}}" required>
+    <p class="muted">団体コードは組織を一意に識別します。ほかの組織と重複するコードは使えません。</p>
+    <p>
+      <button class="btn" type="submit">保存する</button>
+      <a class="btn sub" href="/admin/orgs">キャンセル</a>
+    </p>
+  </form>
+</div>
+{{end}}

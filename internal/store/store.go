@@ -7,12 +7,23 @@ import (
 	"database/sql"
 	"embed"
 	"fmt"
+	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
+
+// AttachmentFilePath returns the on-disk path of one attachment's
+// bytes: <data dir>/attachments/<case_id>/<storageName>
+// (architecture doc §2.3). storageName is a server-generated UUID,
+// never the original filename, so this join cannot escape the
+// attachments directory.
+func (s *Store) AttachmentFilePath(caseID int64, storageName string) string {
+	return filepath.Join(s.dir, "attachments", strconv.FormatInt(caseID, 10), storageName)
+}
 
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
@@ -20,6 +31,11 @@ var migrationsFS embed.FS
 // Store wraps the database handle.
 type Store struct {
 	db *sql.DB
+	// dir is the data directory (the directory containing the
+	// database file). Attachment files live under it
+	// (architecture doc §2.1: DB, attachments and logs in one place,
+	// so copying the directory replicates the environment).
+	dir string
 }
 
 // Open opens (creating if needed) the SQLite database at path and runs
@@ -36,7 +52,7 @@ func Open(path string) (*Store, error) {
 	if err := db.Ping(); err != nil {
 		return nil, fmt.Errorf("ping database: %w", err)
 	}
-	s := &Store{db: db}
+	s := &Store{db: db, dir: filepath.Dir(path)}
 	if err := s.migrate(); err != nil {
 		return nil, err
 	}
