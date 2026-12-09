@@ -1,0 +1,86 @@
+{{define "content"}}
+<h1>ダッシュボード</h1>
+
+<h2>自分の担当案件</h2>
+{{with .Data}}
+{{if .MyCases}}
+<table>
+  <tr><th>区分</th><th>件名</th><th>発出元</th><th>期限</th><th>ステータス</th></tr>
+  {{range .MyCases}}
+  <tr>
+    <td><span class="badge">{{directionLabel .Direction}}</span></td>
+    <td><a href="/cases/{{.ID}}">{{.Title}}</a></td>
+    <td>{{.SenderOrgName}}</td>
+    <td>{{if .Deadline}}{{.Deadline}}{{else}}－{{end}}</td>
+    <td><span class="badge">{{caseLabel .}}</span></td>
+  </tr>
+  {{end}}
+</table>
+<p><a href="{{.MyFilterURL}}">担当案件を一覧で見る</a></p>
+{{else}}
+<p class="muted">担当している案件はありません。</p>
+{{end}}
+
+<h2>承認待ち</h2>
+{{if .Pending}}
+<table>
+  <tr><th>区分</th><th>件名</th><th>発出元</th><th>期限</th><th>内容</th></tr>
+  {{range .Pending}}
+  <tr>
+    <td><span class="badge">{{directionLabel .Case.Direction}}</span></td>
+    <td><a href="/cases/{{.Case.ID}}">{{.Case.Title}}</a></td>
+    <td>{{.Case.SenderOrgName}}</td>
+    <td>{{if .Case.Deadline}}{{.Case.Deadline}}{{else}}－{{end}}</td>
+    <td>{{if eq .Case.Direction "outgoing"}}確認待ちの宛先 {{.Pending}} 件{{else}}決裁中{{end}}</td>
+  </tr>
+  {{end}}
+</table>
+<p><a href="{{.ReviewURL}}">承認待ちを一覧で見る</a></p>
+{{else}}
+<p class="muted">承認待ちの案件はありません。</p>
+{{end}}
+
+<h2>期限が近い・超過した案件</h2>
+{{if .Deadlines}}
+<table>
+  <tr><th>区分</th><th>件名</th><th>発出元</th><th>期限</th><th>ステータス</th><th>残り</th></tr>
+  {{range .Deadlines}}
+  <tr>
+    <td><span class="badge">{{directionLabel .Case.Direction}}</span></td>
+    <td><a href="/cases/{{.Case.ID}}">{{.Case.Title}}</a></td>
+    <td>{{.Case.SenderOrgName}}</td>
+    <td>{{.Case.Deadline}}</td>
+    <td><span class="badge">{{caseLabel .Case}}</span></td>
+    <td>{{if .Overdue}}<span class="badge returned">期限超過</span>{{else if eq .Days 0}}<span class="badge sent">本日</span>{{else}}<span class="badge sent">あと {{.Days}} 日</span>{{end}}</td>
+  </tr>
+  {{end}}
+</table>
+<p><a href="{{.OverdueURL}}">期限超過のみ</a> ／ <a href="{{.SoonURL}}">期限間近（{{.SoonDays}}日以内）のみ</a></p>
+{{else}}
+<p class="muted">期限が近い（{{.SoonDays}}日以内）・超過した案件はありません。</p>
+{{end}}
+
+<h2>発照会の進捗要約</h2>
+{{if .Sent}}
+<table>
+  <tr><th>件名</th><th>期限</th><th>ステータス</th><th>回答進捗</th></tr>
+  {{range .Sent}}
+  <tr>
+    <td><a href="/cases/{{.ID}}">{{.Title}}</a></td>
+    <td>{{if .Deadline}}{{.Deadline}}{{else}}－{{end}}</td>
+    <td><span class="badge">{{caseLabel .}}</span></td>
+    <td>
+      {{if .RecipientTotal}}
+      <div class="progress"><div style="width: {{progress .}}%"></div></div>
+      <span class="muted">{{.RecipientDone}} / {{.RecipientTotal}} 件（{{progress .}}%）</span>
+      <a href="/cases/{{.ID}}/aggregate">集計</a>
+      {{else}}<span class="muted">宛先なし</span>{{end}}
+    </td>
+  </tr>
+  {{end}}
+</table>
+{{else}}
+<p class="muted">自組織が発出した案件はありません。</p>
+{{end}}
+{{end}}
+{{end}}

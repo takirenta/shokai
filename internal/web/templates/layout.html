@@ -66,12 +66,15 @@
 </head>
 <body>
 <header>
-  <a class="brand" href="/cases">Shokai（照会）</a>
+  <a class="brand" href="/dashboard">Shokai（照会）</a>
   <nav>
+    <a href="/dashboard">ダッシュボード</a>
     <a href="/cases">案件一覧</a>
     <a href="/board">ボード</a>
     <a href="/cases/new">案件を作成</a>
+    {{if or (eq .CurrentUser.Role "admin") (eq .CurrentUser.Role "sender")}}<a href="/reminders">催促対象</a>{{end}}
     <a href="/audit">監査ログ</a>
+    <a href="/notifications">通知{{if .UnreadNotifications}}<span class="badge returned">{{.UnreadNotifications}}</span>{{end}}</a>
     {{if eq .CurrentUser.Role "admin"}}<a href="/admin/users">ユーザー管理</a>{{end}}
   </nav>
   {{if .DevAuth}}

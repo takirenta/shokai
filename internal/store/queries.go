@@ -478,8 +478,16 @@ func (s *Store) ListAuditForCase(caseID int64) ([]model.AuditEntry, error) {
 }
 
 // --- Comments ------------------------------------------------------------------
+//
+// Two scopes share the comments table (migration 0006):
+//   * case-level comments (M-01): case_recipient_id IS NULL.
+//   * assignment Q&A thread posts (M-02): case_recipient_id points
+//     at the one recipient assignment the 疑義照会 is with.
+// Comments are append-only (M-03): no update/delete functions exist
+// on purpose.
 
-// AddComment inserts a comment on a case and returns its ID.
+// AddComment inserts a case-level comment on a case and returns its
+// ID.
 func (s *Store) AddComment(caseID, authorID int64, body string) (int64, error) {
 	var author any
 	if authorID > 0 {
@@ -493,30 +501,96 @@ func (s *Store) AddComment(caseID, authorID int64, body string) (int64, error) {
 	return res.LastInsertId()
 }
 
-// ListComments returns a case's comments, oldest first.
-func (s *Store) ListComments(caseID int64) ([]model.Comment, error) {
-	rows, err := s.db.Query(`
-		SELECT c.id, c.case_id, COALESCE(c.author_user_id, 0), c.body, c.created_at,
-		       COALESCE(u.name, '')
-		FROM comments c
-		LEFT JOIN users u ON u.id = c.author_user_id
-		WHERE c.case_id = ?
-		ORDER BY c.id ASC`, caseID)
-	if err != nil {
-		return nil, err
+// AddAssignmentComment inserts a post into the Q&A thread of one
+// recipient assignment (M-02) and returns its ID.
+func (s *Store) AddAssignmentComment(caseID, recipientID, authorID int64, body string) (int64, error) {
+	var author any
+	if authorID > 0 {
+		author = authorID
 	}
-	defer rows.Close()
+	res, err := s.db.Exec(`INSERT INTO comments (case_id, case_recipient_id, author_user_id, body)
+		VALUES (?, ?, ?, ?)`, caseID, recipientID, author, body)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+const commentSelect = `
+SELECT c.id, c.case_id, COALESCE(c.case_recipient_id, 0), COALESCE(c.author_user_id, 0),
+       c.body, c.created_at, COALESCE(u.name, ''), COALESCE(o.name, '')
+FROM comments c
+LEFT JOIN users u ON u.id = c.author_user_id
+LEFT JOIN case_recipients r ON r.id = c.case_recipient_id
+LEFT JOIN organizations o ON o.id = r.org_id`
+
+func scanComments(rows *sql.Rows) ([]model.Comment, error) {
 	var out []model.Comment
 	for rows.Next() {
 		var cm model.Comment
 		var created string
-		if err := rows.Scan(&cm.ID, &cm.CaseID, &cm.AuthorID, &cm.Body, &created, &cm.AuthorName); err != nil {
+		if err := rows.Scan(&cm.ID, &cm.CaseID, &cm.RecipientID, &cm.AuthorID,
+			&cm.Body, &created, &cm.AuthorName, &cm.RecipientOrgName); err != nil {
 			return nil, err
 		}
 		cm.CreatedAt = ParseTime(created)
 		out = append(out, cm)
 	}
 	return out, rows.Err()
+}
+
+// ListComments returns a case's case-level comments (M-01), oldest
+// first. Assignment thread posts are NOT included; use
+// ListAssignmentComments / ListThreadCommentsFor. (The case package
+// export builds on this and therefore carries case-level comments
+// only — thread posts are private to the two organizations of the
+// assignment and must not leak into other organizations' exports.)
+func (s *Store) ListComments(caseID int64) ([]model.Comment, error) {
+	rows, err := s.db.Query(commentSelect+`
+		WHERE c.case_id = ? AND c.case_recipient_id IS NULL
+		ORDER BY c.id ASC`, caseID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanComments(rows)
+}
+
+// ListAssignmentComments returns the Q&A thread posts of one
+// recipient assignment (M-02), oldest first. Callers must enforce
+// the thread visibility rule before calling: only the sender
+// organization and that recipient organization may read a thread.
+func (s *Store) ListAssignmentComments(caseID, recipientID int64) ([]model.Comment, error) {
+	rows, err := s.db.Query(commentSelect+`
+		WHERE c.case_id = ? AND c.case_recipient_id = ?
+		ORDER BY c.id ASC`, caseID, recipientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanComments(rows)
+}
+
+// ListThreadCommentsFor returns every assignment-thread post of a
+// case that a user of orgID is allowed to see: the threads of the
+// assignments addressed to orgID, plus — when orgID is the case's
+// sender organization — the threads of all assignments. This is
+// the M-02 visibility rule: a thread is visible only to the sender
+// organization and that one recipient organization. Watchers who
+// belong to a third organization get nothing here, even though
+// they can see the case itself (C-09 grants them case-level
+// comments only).
+func (s *Store) ListThreadCommentsFor(caseID, orgID int64) ([]model.Comment, error) {
+	rows, err := s.db.Query(commentSelect+`
+		JOIN cases cs ON cs.id = c.case_id
+		WHERE c.case_id = ? AND c.case_recipient_id IS NOT NULL
+		  AND (r.org_id = ? OR cs.sender_org_id = ?)
+		ORDER BY c.id ASC`, caseID, orgID, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanComments(rows)
 }
 
 // ErrNotFound is returned by getters when the row does not exist.

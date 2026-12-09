@@ -18,23 +18,66 @@ func pathID(r *http.Request, name string) (int64, error) {
 
 // --- Case list ---------------------------------------------------------
 
+// statusOption is one selectable case status in the list filter.
+// Statuses belong to a direction's workflow, so the filter form
+// groups them by direction.
+type statusOption struct {
+	Value string
+	Label string
+}
+
 type caseListData struct {
 	Cases     []model.Case
 	Direction string
+	// Filter is the condition set currently applied (S-01); the
+	// filter form and the save-filter form are rendered from it.
+	Filter store.CaseFilter
+	// Statuses lists every selectable status, grouped in the
+	// template by direction.
+	OutgoingStatuses []statusOption
+	IncomingStatuses []statusOption
+	// SavedFilters are the filters the user may apply: their own
+	// plus their organization's shared ones (J-04).
+	SavedFilters  []store.SavedFilter
+	CurrentUserID int64
+}
+
+func statusOptions(direction string) []statusOption {
+	var statuses []string
+	if direction == model.DirectionOutgoing {
+		statuses = []string{model.CaseDraft, model.CaseSent, model.CaseClosed}
+	} else {
+		statuses = []string{model.CaseNotStarted, model.CaseInProgress, model.CaseInReview, model.CaseAnswered}
+	}
+	out := make([]statusOption, len(statuses))
+	for i, st := range statuses {
+		out[i] = statusOption{Value: st, Label: model.CaseStatusLabel(direction, st)}
+	}
+	return out
 }
 
 func (srv *Server) listCases(w http.ResponseWriter, r *http.Request) {
-	dir := r.URL.Query().Get("direction")
-	if dir != model.DirectionOutgoing && dir != model.DirectionIncoming {
-		dir = ""
-	}
 	user := currentUser(r)
-	cases, err := srv.store.ListCases(dir, user.OrgID, user.ID)
+	f := caseFilterFromValues(r.URL.Query())
+	cases, err := srv.store.SearchCases(f, user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "案件一覧の取得に失敗しました")
 		return
 	}
-	srv.render(w, r, "cases.html", "案件一覧", caseListData{Cases: cases, Direction: dir})
+	saved, err := srv.store.ListSavedFilters(user.ID, user.OrgID)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "保存済みフィルタの取得に失敗しました")
+		return
+	}
+	srv.render(w, r, "cases.html", "案件一覧", caseListData{
+		Cases:            cases,
+		Direction:        f.Direction,
+		Filter:           f,
+		OutgoingStatuses: statusOptions(model.DirectionOutgoing),
+		IncomingStatuses: statusOptions(model.DirectionIncoming),
+		SavedFilters:     saved,
+		CurrentUserID:    user.ID,
+	})
 }
 
 // --- Board (Kanban) ------------------------------------------------------
@@ -192,6 +235,16 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = srv.store.Audit(user.ID, "case.create", "case", caseID,
 		fmt.Sprintf("%s案件「%s」を作成", model.DirectionLabel(direction), title))
+	// A case created already-sent is a 発出： notify each recipient
+	// organization's workers (N-01). Drafts notify on the later
+	// draft → sent transition (updateCaseStatus); incoming-case
+	// registration is our own organization's intake and does not
+	// notify.
+	if direction == model.DirectionOutgoing && status == model.CaseSent {
+		if created, err := srv.store.GetCase(caseID); err == nil {
+			srv.notifyCaseSent(created, user.ID)
+		}
+	}
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
 }
 
@@ -205,6 +258,20 @@ type activityItem struct {
 	Actor string
 	Kind  string // "comment" or "log"
 	Text  string
+	// Scope labels an assignment-thread post (M-02) with the
+	// recipient organization it belongs to ("質疑：さくら市"). Empty
+	// for case-level comments and log entries.
+	Scope string
+}
+
+// threadSection is one recipient assignment's Q&A thread (M-02) as
+// shown on the case detail page: the thread posts plus the post
+// form. A section exists only for assignments whose thread the
+// current user may see (sender organization, or that recipient
+// organization — see store.ListThreadCommentsFor).
+type threadSection struct {
+	Recipient model.Recipient
+	Comments  []model.Comment
 }
 
 type caseDetailData struct {
@@ -219,6 +286,10 @@ type caseDetailData struct {
 	Watchers          []model.Watcher
 	WatcherCandidates []model.WatcherCandidate
 	CanManageWatchers bool
+
+	// Threads holds the assignment Q&A threads (M-02) visible to
+	// the current user, one section per recipient assignment.
+	Threads []threadSection
 }
 
 func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
@@ -242,6 +313,24 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "宛先の取得に失敗しました")
 		return
+	}
+	// Reminder stats （催促回数・最終催促日， D-03) are merged into
+	// the recipient rows, together with whether the current user
+	// may issue a reminder for each row (sender organization +
+	// unanswered status; the role itself is enforced by the
+	// remind handler).
+	reminderStats, err := srv.store.RecipientReminderStats(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "催促記録の取得に失敗しました")
+		return
+	}
+	for i := range recipients {
+		if st, ok := reminderStats[recipients[i].ID]; ok {
+			recipients[i].ReminderCount = st.Count
+			recipients[i].LastRemindedAt = formatReminderDate(st.LastAt)
+		}
+		recipients[i].Remindable = c.Direction == model.DirectionOutgoing &&
+			c.SenderOrgID == user.OrgID && remindableStatus(recipients[i].Status)
 	}
 	data := caseDetailData{Case: c, Questions: questions, Recipients: recipients}
 	for i := range recipients {
@@ -269,6 +358,30 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 		data.WatcherCandidates = candidates
 	}
 
+	// Assignment Q&A threads (M-02): load the thread posts the
+	// current user may see (sender organization, or the recipient
+	// organization of that assignment — never a third organization,
+	// not even for watchers) and group them per assignment for the
+	// thread sections. The same posts join the activity stream
+	// below, labelled with their recipient organization.
+	threadPosts, err := srv.store.ListThreadCommentsFor(id, user.OrgID)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "質疑スレッドの取得に失敗しました")
+		return
+	}
+	threadByRecipient := map[int64][]model.Comment{}
+	for _, cm := range threadPosts {
+		threadByRecipient[cm.RecipientID] = append(threadByRecipient[cm.RecipientID], cm)
+	}
+	for _, rec := range recipients {
+		if user.OrgID == c.SenderOrgID || user.OrgID == rec.OrgID {
+			data.Threads = append(data.Threads, threadSection{
+				Recipient: rec,
+				Comments:  threadByRecipient[rec.ID],
+			})
+		}
+	}
+
 	// Build the activity stream: comments + this case's audit-log
 	// entries, merged chronologically (issue-page style).
 	comments, err := srv.store.ListComments(id)
@@ -284,6 +397,12 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 	for _, cm := range comments {
 		data.Activity = append(data.Activity, activityItem{
 			Time: cm.CreatedAt, Actor: cm.AuthorName, Kind: "comment", Text: cm.Body,
+		})
+	}
+	for _, cm := range threadPosts {
+		data.Activity = append(data.Activity, activityItem{
+			Time: cm.CreatedAt, Actor: cm.AuthorName, Kind: "comment", Text: cm.Body,
+			Scope: "質疑：" + cm.RecipientOrgName,
 		})
 	}
 	for _, e := range logs {
@@ -317,7 +436,8 @@ func (srv *Server) addComment(w http.ResponseWriter, r *http.Request) {
 	}
 	// Commenting is a write: watcher access alone is not enough —
 	// the user's organization must be involved (GetCaseInvolved).
-	if _, err := srv.store.GetCaseInvolved(id, currentUser(r).OrgID); err != nil {
+	c, err := srv.store.GetCaseInvolved(id, currentUser(r).OrgID)
+	if err != nil {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
 	}
@@ -333,7 +453,66 @@ func (srv *Server) addComment(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "コメントの保存に失敗しました")
 		return
 	}
+	srv.notifyCaseComment(c, user)
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", id), http.StatusSeeOther)
+}
+
+// addAssignmentComment handles POST
+// /cases/{id}/recipients/{rid}/comments: one post in the Q&A
+// thread of a single recipient assignment (M-02, 疑義照会）.
+//
+// Visibility/posting rule (M-02): a thread belongs to exactly two
+// organizations — the case's sender organization and that
+// assignment's recipient organization. Only their users may read
+// or post in it. Watchers of the case who belong to a third
+// organization cannot post here and never see the thread (see
+// store.ListThreadCommentsFor). Like all comments, posts are
+// append-only (M-03).
+func (srv *Server) addAssignmentComment(w http.ResponseWriter, r *http.Request) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleSender, model.RoleResponder) {
+		return
+	}
+	caseID, err := pathID(r, "id")
+	if err != nil {
+		fail(w, http.StatusBadRequest, "不正な案件IDです")
+		return
+	}
+	rid, err := pathID(r, "rid")
+	if err != nil {
+		fail(w, http.StatusBadRequest, "不正な宛先IDです")
+		return
+	}
+	user := currentUser(r)
+	// Posting is a write: the user's organization must be involved
+	// in the case at all (watcher-only access is not enough).
+	c, err := srv.store.GetCaseInvolved(caseID, user.OrgID)
+	if err != nil {
+		fail(w, http.StatusNotFound, "案件が見つかりません")
+		return
+	}
+	rec, err := srv.store.GetRecipient(rid)
+	if err != nil || rec.CaseID != caseID {
+		fail(w, http.StatusNotFound, "宛先が見つかりません")
+		return
+	}
+	// …and specifically one of the thread's two organizations.
+	// Anything else is the same 404 as a nonexistent assignment, so
+	// the thread's existence does not leak.
+	if user.OrgID != c.SenderOrgID && user.OrgID != rec.OrgID {
+		fail(w, http.StatusNotFound, "宛先が見つかりません")
+		return
+	}
+	body := strings.TrimSpace(r.FormValue("body"))
+	if body == "" {
+		http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
+		return
+	}
+	if _, err := srv.store.AddAssignmentComment(caseID, rid, user.ID, body); err != nil {
+		fail(w, http.StatusInternalServerError, "コメントの保存に失敗しました")
+		return
+	}
+	srv.notifyThreadComment(c, rec, user)
+	http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
 }
 
 func (srv *Server) updateCaseStatus(w http.ResponseWriter, r *http.Request) {
@@ -371,6 +550,11 @@ func (srv *Server) updateCaseStatus(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	_ = srv.store.Audit(user.ID, "case.status", "case", id,
 		fmt.Sprintf("ステータスを「%s」に変更", model.CaseStatusLabel(c.Direction, status)))
+	// The draft → sent transition is the 発出 event (N-01): notify
+	// each recipient organization's workers.
+	if c.Direction == model.DirectionOutgoing && status == model.CaseSent && c.Status != model.CaseSent {
+		srv.notifyCaseSent(c, user.ID)
+	}
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", id), http.StatusSeeOther)
 }
 
@@ -546,6 +730,7 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = srv.store.Audit(user.ID, "recipient.answer", "case", data.Case.ID,
 		fmt.Sprintf("%s が回答を提出", data.Recipient.OrgName))
+	srv.notifyAnswerSubmitted(data.Case, data.Recipient, user.ID)
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", data.Case.ID), http.StatusSeeOther)
 }
 
@@ -595,6 +780,8 @@ func (srv *Server) updateRecipientStatus(w http.ResponseWriter, r *http.Request)
 	}
 	_ = srv.store.Audit(user.ID, "recipient.status", "case", caseID,
 		fmt.Sprintf("%s のステータスを「%s」に変更", rec.OrgName, model.RecipientStatusLabel(status)))
+	// 差し戻し and 確認完了 notify the recipient organization (N-01).
+	srv.notifyRecipientReviewed(c, rec, status, user.ID)
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
 }
 

@@ -1,0 +1,47 @@
+{{define "content"}}
+<h1>催促対象</h1>
+<p class="muted">自組織が発出した案件のうち、未回答で期限が超過している宛先と、期限まで {{.Data.Days}} 日以内の宛先です。期限超過は状態ではなく期限からの表示です。</p>
+<form method="get" action="/reminders" class="inline-form">
+  <label style="margin:0">期限が近いとする日数</label>
+  <input type="number" name="days" value="{{.Data.Days}}" min="0" max="365" style="width:80px">
+  <button class="btn small sub" type="submit">表示</button>
+</form>
+<table style="margin-top:14px">
+  <tr>
+    <th>案件</th><th>宛先機関</th><th>ステータス</th><th>回答期限</th><th>残日数</th><th>催促</th><th>操作</th>
+  </tr>
+  {{range .Data.Targets}}
+  <tr>
+    <td><a href="/cases/{{.CaseID}}">{{.CaseTitle}}</a></td>
+    <td>{{.Recipient.OrgName}}</td>
+    <td><span class="badge {{.Recipient.Status}}">{{recipientLabel .Recipient.Status}}</span></td>
+    <td>{{.Deadline}}</td>
+    <td>
+      {{if .Overdue}}<span class="badge returned">期限超過 {{.DaysOverdue}} 日</span>
+      {{else if eq .DaysLeft 0}}<span class="badge returned">本日期限</span>
+      {{else}}あと {{.DaysLeft}} 日{{end}}
+    </td>
+    <td>
+      {{if .Recipient.ReminderCount}}{{.Recipient.ReminderCount}} 回（最終 {{.LastReminded}}）{{else}}－{{end}}
+    </td>
+    <td>
+      <form method="post" action="/cases/{{.CaseID}}/recipients/{{.Recipient.ID}}/remind" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <input type="hidden" name="back" value="worklist">
+        <input type="hidden" name="days" value="{{$.Data.Days}}">
+        <select name="method">
+          <option value="system">システム内通知</option>
+          <option value="phone">電話</option>
+          <option value="mail">メール</option>
+          <option value="other">その他</option>
+        </select>
+        <input type="text" name="note" placeholder="メモ（任意）" style="width:130px">
+        <button class="btn small" type="submit">催促を記録</button>
+      </form>
+    </td>
+  </tr>
+  {{else}}
+  <tr><td colspan="7">催促対象はありません。</td></tr>
+  {{end}}
+</table>
+{{end}}

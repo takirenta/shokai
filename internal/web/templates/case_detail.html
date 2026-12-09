@@ -24,13 +24,16 @@
 
     <h2>宛先ごとの回答状況</h2>
     <table>
-      <tr><th>宛先機関</th><th>担当者</th><th>ステータス</th><th>回答日時</th><th>操作</th></tr>
+      <tr><th>宛先機関</th><th>担当者</th><th>ステータス</th><th>回答日時</th><th>催促</th><th>操作</th></tr>
       {{range .Data.Recipients}}
       <tr>
         <td>{{.OrgName}}</td>
         <td>{{.AssignedUserName}}</td>
         <td><span class="badge {{.Status}}">{{recipientLabel .Status}}</span></td>
         <td>{{if .RespondedAt}}{{.RespondedAt}}{{else}}－{{end}}</td>
+        <td>
+          {{if .ReminderCount}}<span class="badge returned">催促 {{.ReminderCount}} 回</span><br><span class="muted">最終 {{.LastRemindedAt}}</span>{{else}}－{{end}}
+        </td>
         <td>
           {{if eq .OrgID $.CurrentUser.OrgID}}
           <a class="btn small" href="/cases/{{$c.ID}}/recipients/{{.ID}}/answer">回答を入力</a>
@@ -47,12 +50,52 @@
             <button class="btn small sub" type="submit">変更</button>
           </form>
           {{end}}
+          {{if .Remindable}}
+          <form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/remind" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <select name="method">
+              <option value="system">システム内通知</option>
+              <option value="phone">電話</option>
+              <option value="mail">メール</option>
+              <option value="other">その他</option>
+            </select>
+            <input type="text" name="note" placeholder="メモ（任意）" style="width:130px">
+            <button class="btn small" type="submit">催促する</button>
+          </form>
+          {{end}}
         </td>
       </tr>
       {{else}}
-      <tr><td colspan="5">宛先が登録されていません。</td></tr>
+      <tr><td colspan="6">宛先が登録されていません。</td></tr>
       {{end}}
     </table>
+
+    {{if .Data.Threads}}
+    <h2>宛先別質疑スレッド</h2>
+    <p class="muted">宛先ごとの質疑（疑義照会）の往復です。各スレッドは発出元とその宛先機関だけが閲覧・投稿できます。</p>
+    {{range .Data.Threads}}
+    <div class="card">
+      <h3 style="margin-top:0">{{.Recipient.OrgName}} との質疑</h3>
+      {{range .Comments}}
+      <div class="activity-item">
+        <p class="activity-head">
+          <strong>{{.AuthorName}}</strong>
+          <span class="muted">{{.CreatedAt.Format "2006-01-02 15:04"}}</span>
+        </p>
+        <p class="activity-body">{{.Body}}</p>
+      </div>
+      {{else}}
+      <p class="muted">まだ投稿はありません。</p>
+      {{end}}
+      <form method="post" action="/cases/{{$c.ID}}/recipients/{{.Recipient.ID}}/comments">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <label>{{.Recipient.OrgName}} との質疑に投稿（{{$.CurrentUser.Name}} として投稿）</label>
+        <textarea name="body" style="min-height:64px"></textarea>
+        <p><button class="btn small" type="submit">投稿する</button></p>
+      </form>
+    </div>
+    {{end}}
+    {{end}}
 
     <h2>アクティビティ</h2>
     <div class="card">
@@ -62,6 +105,7 @@
           <strong>{{.Actor}}</strong>
           <span class="muted">{{.Time.Format "2006-01-02 15:04"}}</span>
           {{if eq .Kind "log"}}<span class="badge">履歴</span>{{end}}
+          {{if .Scope}}<span class="badge reviewing">{{.Scope}}</span>{{end}}
         </p>
         <p class="activity-body">{{.Text}}</p>
       </div>

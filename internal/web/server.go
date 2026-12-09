@@ -56,8 +56,10 @@ func New(st *store.Store) (*Server, error) {
 	}
 
 	pages := []string{
+		"dashboard.html",
 		"cases.html", "board.html", "case_new.html", "case_detail.html",
-		"answer.html", "aggregate.html", "audit.html", "password.html",
+		"answer.html", "aggregate.html", "audit.html", "password.html", "reminders.html",
+		"notifications.html",
 		"admin_users.html", "admin_user_new.html", "admin_user_created.html",
 	}
 	tmpl := map[string]*template.Template{}
@@ -92,30 +94,41 @@ func New(st *store.Store) (*Server, error) {
 func (srv *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/cases", http.StatusFound)
+		http.Redirect(w, r, "/dashboard", http.StatusFound)
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprintln(w, "ok")
 	})
+	mux.HandleFunc("GET /dashboard", srv.dashboard)
 	mux.HandleFunc("GET /cases", srv.listCases)
+	mux.HandleFunc("POST /filters", srv.saveFilter)
+	mux.HandleFunc("GET /filters/{id}/apply", srv.applyFilter)
+	mux.HandleFunc("POST /filters/{id}/delete", srv.deleteFilter)
 	mux.HandleFunc("GET /board", srv.board)
 	mux.HandleFunc("GET /cases/new", srv.newCaseForm)
 	mux.HandleFunc("POST /cases", srv.createCase)
 	mux.HandleFunc("GET /cases/{id}", srv.caseDetail)
 	mux.HandleFunc("POST /cases/{id}/status", srv.updateCaseStatus)
 	mux.HandleFunc("POST /cases/{id}/comments", srv.addComment)
+	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/comments", srv.addAssignmentComment)
 	mux.HandleFunc("POST /cases/{id}/watchers", srv.addWatcher)
 	mux.HandleFunc("POST /cases/{id}/watchers/{uid}/remove", srv.removeWatcher)
 	mux.HandleFunc("GET /cases/{id}/recipients/{rid}/answer", srv.answerForm)
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/answer", srv.submitAnswer)
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/status", srv.updateRecipientStatus)
+	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/remind", srv.remindRecipient)
+	mux.HandleFunc("GET /reminders", srv.reminderWorklist)
 	mux.HandleFunc("GET /cases/{id}/aggregate", srv.aggregate)
 	mux.HandleFunc("GET /export/all.json", srv.exportAllJSON)
 	mux.HandleFunc("GET /export/cases.csv", srv.exportCasesCSV)
 	mux.HandleFunc("GET /cases/{id}/export/answers.csv", srv.exportCaseAnswersCSV)
 	mux.HandleFunc("GET /cases/{id}/export/package.json", srv.exportCasePackageJSON)
 	mux.HandleFunc("GET /audit", srv.auditLog)
+	// In-app notifications (handlers in notifications.go).
+	mux.HandleFunc("GET /notifications", srv.notificationsPage)
+	mux.HandleFunc("POST /notifications/read-all", srv.markAllNotificationsRead)
+	mux.HandleFunc("POST /notifications/{id}/open", srv.openNotification)
 	// Admin: user management (handlers in admin_users.go, admin role only).
 	mux.HandleFunc("GET /admin/users", srv.adminListUsers)
 	mux.HandleFunc("GET /admin/users/new", srv.adminNewUserForm)
@@ -143,19 +156,28 @@ type pageData struct {
 	Users       []model.User
 	CSRFToken   string
 	DevAuth     bool
-	Data        any
+	// UnreadNotifications is the current user's unread count,
+	// shown as the header notification indicator (N-01).
+	UnreadNotifications int
+	Data                any
 }
 
 // render executes a page template with the shared layout data.
 func (srv *Server) render(w http.ResponseWriter, r *http.Request, page, title string, data any) {
 	users, _ := srv.store.ListUsers()
+	user := currentUser(r)
+	unread := 0
+	if user.ID > 0 {
+		unread, _ = srv.store.CountUnreadNotifications(user.ID)
+	}
 	pd := pageData{
-		Title:       title,
-		CurrentUser: currentUser(r),
-		Users:       users,
-		CSRFToken:   csrfToken(r),
-		DevAuth:     srv.devAuth,
-		Data:        data,
+		Title:               title,
+		CurrentUser:         user,
+		Users:               users,
+		CSRFToken:           csrfToken(r),
+		DevAuth:             srv.devAuth,
+		UnreadNotifications: unread,
+		Data:                data,
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := srv.tmpl[page].ExecuteTemplate(w, "layout", pd); err != nil {

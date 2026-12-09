@@ -1,12 +1,85 @@
 {{define "content"}}
 <h1>案件一覧</h1>
 <p class="tabs">
-  <a href="/cases">すべて</a>
-  <a href="/cases?direction=outgoing">発照会</a>
-  <a href="/cases?direction=incoming">受照会</a>
+  <a href="/dashboard">ダッシュボード</a>
   <a href="/board">ボード表示</a>
   <a class="btn" href="/cases/new">＋ 案件を作成</a>
 </p>
+
+<form method="get" action="/cases" class="card">
+  <strong>絞り込み</strong>
+  <label>区分</label>
+  <select name="direction">
+    <option value="" {{if eq .Data.Filter.Direction ""}}selected{{end}}>すべて</option>
+    <option value="outgoing" {{if eq .Data.Filter.Direction "outgoing"}}selected{{end}}>発照会</option>
+    <option value="incoming" {{if eq .Data.Filter.Direction "incoming"}}selected{{end}}>受照会</option>
+  </select>
+  <label>件名キーワード</label>
+  <input type="text" name="q" value="{{.Data.Filter.Query}}">
+  <label>ステータス</label>
+  <select name="status">
+    <option value="" {{if eq .Data.Filter.Status ""}}selected{{end}}>すべて</option>
+    <optgroup label="発照会">
+      {{range .Data.OutgoingStatuses}}<option value="{{.Value}}" {{if eq $.Data.Filter.Status .Value}}selected{{end}}>{{.Label}}</option>{{end}}
+    </optgroup>
+    <optgroup label="受照会">
+      {{range .Data.IncomingStatuses}}<option value="{{.Value}}" {{if eq $.Data.Filter.Status .Value}}selected{{end}}>{{.Label}}</option>{{end}}
+    </optgroup>
+  </select>
+  <label>担当者</label>
+  <select name="owner">
+    <option value="" {{if eq .Data.Filter.OwnerUserID 0}}selected{{end}}>すべて</option>
+    {{range .Users}}<option value="{{.ID}}" {{if eq $.Data.Filter.OwnerUserID .ID}}selected{{end}}>{{.Name}}</option>{{end}}
+  </select>
+  <label>期限</label>
+  <select name="deadline">
+    <option value="" {{if eq .Data.Filter.Deadline ""}}selected{{end}}>すべて</option>
+    <option value="overdue" {{if eq .Data.Filter.Deadline "overdue"}}selected{{end}}>期限超過のみ</option>
+    <option value="soon" {{if eq .Data.Filter.Deadline "soon"}}selected{{end}}>期限間近のみ</option>
+  </select>
+  <label><input type="checkbox" name="review" value="1" {{if .Data.Filter.Review}}checked{{end}}> 承認待ちのみ</label>
+  <p>
+    <button class="btn" type="submit">絞り込む</button>
+    <a href="/cases">条件をクリア</a>
+  </p>
+</form>
+
+<div class="card">
+  <strong>保存済みフィルタ</strong>
+  <ul>
+    <li><a href="/cases?deadline=overdue">期限超過のみ</a> <span class="muted">（初期提供）</span></li>
+    <li><a href="/cases?deadline=soon">期限間近のみ</a> <span class="muted">（初期提供）</span></li>
+    <li><a href="/cases?owner={{.Data.CurrentUserID}}">自分の担当</a> <span class="muted">（初期提供）</span></li>
+    <li><a href="/cases?review=1">承認待ち</a> <span class="muted">（初期提供）</span></li>
+    {{range .Data.SavedFilters}}
+    <li>
+      <a href="/filters/{{.ID}}/apply">{{.Name}}</a>
+      {{if .Shared}}<span class="badge">組織共有</span>{{else}}<span class="badge">個人用</span>{{end}}
+      <span class="muted">{{.OwnerName}}</span>
+      {{if eq .UserID $.Data.CurrentUserID}}
+      <form class="inline-form" method="post" action="/filters/{{.ID}}/delete">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <button class="btn sub small" type="submit">削除</button>
+      </form>
+      {{end}}
+    </li>
+    {{end}}
+  </ul>
+  <form method="post" action="/filters">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="direction" value="{{.Data.Filter.Direction}}">
+    <input type="hidden" name="q" value="{{.Data.Filter.Query}}">
+    <input type="hidden" name="status" value="{{.Data.Filter.Status}}">
+    <input type="hidden" name="owner" value="{{if .Data.Filter.OwnerUserID}}{{.Data.Filter.OwnerUserID}}{{end}}">
+    <input type="hidden" name="deadline" value="{{.Data.Filter.Deadline}}">
+    {{if .Data.Filter.Review}}<input type="hidden" name="review" value="1">{{end}}
+    <label>現在の条件を保存</label>
+    <input type="text" name="name" placeholder="フィルタ名（例：今週期限の未回答）">
+    <label><input type="checkbox" name="shared" value="1"> 組織内で共有する</label>
+    <p><button class="btn sub" type="submit">この条件を保存</button></p>
+  </form>
+</div>
+
 <p class="tabs">
   <span class="muted">エクスポート：</span>
   <a href="/export/cases.csv{{if .Data.Direction}}?direction={{.Data.Direction}}{{end}}">案件一覧CSV</a>
@@ -34,7 +107,7 @@
     <td>{{.OwnerName}}</td>
   </tr>
   {{else}}
-  <tr><td colspan="7">案件はまだありません。<a href="/cases/new">最初の案件を作成</a>してください。</td></tr>
+  <tr><td colspan="7">条件に合う案件はありません。</td></tr>
   {{end}}
 </table>
 {{end}}

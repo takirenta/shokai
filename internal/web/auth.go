@@ -323,7 +323,7 @@ type loginData struct {
 // loginForm serves GET /login.
 func (srv *Server) loginForm(w http.ResponseWriter, r *http.Request) {
 	if currentUser(r).ID > 0 {
-		http.Redirect(w, r, "/cases", http.StatusSeeOther)
+		http.Redirect(w, r, "/dashboard", http.StatusSeeOther)
 		return
 	}
 	srv.renderLogin(w, loginData{CSRFToken: csrfToken(r)})
@@ -388,7 +388,7 @@ func (srv *Server) login(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/password", http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, "/cases", http.StatusSeeOther)
+	http.Redirect(w, r, "/dashboard", http.StatusSeeOther)
 }
 
 // logout handles POST /logout: the server-side session is destroyed
@@ -456,7 +456,7 @@ func (srv *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = srv.store.Audit(user.ID, "auth.password_change", "user", user.ID, "パスワードを変更")
-	http.Redirect(w, r, "/cases", http.StatusSeeOther)
+	http.Redirect(w, r, "/dashboard", http.StatusSeeOther)
 }
 
 // --- DEV ONLY user switcher (SHOKAI_DEV_AUTH=1) -------------------------

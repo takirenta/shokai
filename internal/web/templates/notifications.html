@@ -1,0 +1,40 @@
+{{define "content"}}
+<h1>通知</h1>
+
+{{if .Data.Unread}}
+<form method="post" action="/notifications/read-all">
+  <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+  <p>未読 {{.Data.Unread}} 件
+    <button class="btn sub small" type="submit">すべて既読にする</button></p>
+</form>
+{{else}}
+<p class="muted">未読の通知はありません。</p>
+{{end}}
+
+<div class="card">
+  {{range .Data.Notifications}}
+  <div class="activity-item">
+    <p class="activity-head">
+      <span class="badge {{if not .IsRead}}sent{{end}}">{{.KindLabel}}</span>
+      {{if .IsRead}}<span class="muted">既読</span>{{else}}<strong>未読</strong>{{end}}
+      <span class="muted">{{.CreatedAt.Format "2006-01-02 15:04"}}</span>
+    </p>
+    <p class="activity-body">{{.Body}}</p>
+    {{if .CaseID}}
+    <p class="muted">案件：{{.CaseTitle}}
+      {{if .IsRead}}
+      <a href="/cases/{{.CaseID}}">案件を開く</a>
+      {{else}}
+      <form method="post" action="/notifications/{{.ID}}/open" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <button class="btn small" type="submit">案件を開く</button>
+      </form>
+      {{end}}
+    </p>
+    {{end}}
+  </div>
+  {{else}}
+  <p class="muted">通知はまだありません。</p>
+  {{end}}
+</div>
+{{end}}
