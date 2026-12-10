@@ -8,6 +8,7 @@
 package model
 
 import (
+	"fmt"
 	"strings"
 	"time"
 )
@@ -153,6 +154,31 @@ type Case struct {
 	ApproverName   string
 	RecipientTotal int
 	RecipientDone  int // answered + done
+}
+
+// IsPeriodicCase reports whether the case is periodic for display
+// purposes: explicitly marked annual, or structurally linked into
+// an edition series even if the flag was later turned off.
+func (c Case) IsPeriodicCase() bool {
+	return c.IsPeriodic || c.SeriesID != 0 || c.PreviousCaseID != 0
+}
+
+// UID is the derived human-readable case identifier. One-off cases
+// are SHK-000123; periodic cases are SHK-P42-000123, where P42 is
+// shared by editions of series 42. A periodic case with no series
+// yet uses its own ID as the series part. This does not replace the
+// database primary key or URL: the numeric case ID and URL remain
+// stable, while the P/series part reflects the case's current
+// periodic classification and linkage.
+func (c Case) UID() string {
+	if !c.IsPeriodicCase() {
+		return fmt.Sprintf("SHK-%06d", c.ID)
+	}
+	series := c.SeriesID
+	if series == 0 {
+		series = c.ID
+	}
+	return fmt.Sprintf("SHK-P%d-%06d", series, c.ID)
 }
 
 // Deadline change sources (D-05).
@@ -407,6 +433,7 @@ type Notification struct {
 	CreatedAt time.Time
 
 	CaseTitle string // joined
+	CaseUID   string // joined case fields, derived by Case.UID
 }
 
 // KindLabel returns the Japanese label for the notification's kind.
@@ -485,6 +512,7 @@ type Reminder struct {
 type ReminderTarget struct {
 	CaseID    int64
 	CaseTitle string
+	CaseUID   string // joined case fields, derived by Case.UID
 	Deadline  string // "2006-01-02"
 	Recipient Recipient
 }

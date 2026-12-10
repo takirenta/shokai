@@ -21,7 +21,7 @@
     </p>
     <p class="activity-body">{{.Body}}</p>
     {{if .CaseID}}
-    <p class="muted">案件：{{.CaseTitle}}
+    <p class="muted">案件：{{.CaseTitle}} <span class="uid">{{.CaseUID}}</span>
       {{if .IsRead}}
       <a data-kbd-item href="/cases/{{.CaseID}}">案件を開く</a>
       {{else}}

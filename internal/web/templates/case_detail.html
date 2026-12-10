@@ -1,6 +1,7 @@
 {{define "content"}}
 {{$c := .Data.Case}}
 <h1>{{$c.Title}}</h1>
+<p><span class="uid">{{$c.UID}}</span>{{if $c.IsPeriodic}} <span class="badge">定期</span>{{end}}</p>
 
 <div class="issue">
   <div class="issue-main">
@@ -212,6 +213,7 @@
     <div class="card">
       <h2 style="margin-top:0">詳細</h2>
       <table>
+        <tr><th>UID</th><td><span class="uid">{{$c.UID}}</span></td></tr>
         <tr><th>区分</th><td>{{directionLabel $c.Direction}}</td></tr>
         <tr><th>ステータス</th><td><span class="badge">{{caseLabel $c}}</span></td></tr>
         <tr><th>発出元</th><td>{{$c.SenderOrgName}}</td></tr>
@@ -275,12 +277,12 @@
 
     <div class="card">
       <h2 style="margin-top:0">定期照会・過去の回</h2>
-      {{if .Data.Previous}}<p>前回分：<a data-shortcut="p" aria-keyshortcuts="p [" href="/cases/{{.Data.Previous.ID}}">{{.Data.Previous.Title}}</a>
+      {{if .Data.Previous}}<p>前回分：<a data-shortcut="p" aria-keyshortcuts="p [" href="/cases/{{.Data.Previous.ID}}">{{.Data.Previous.Title}}</a> <span class="uid">{{.Data.Previous.UID}}</span>
       <a data-shortcut="[" hidden href="/cases/{{.Data.Previous.ID}}">前回分</a></p>{{end}}
-      {{if .Data.Next}}<p>次回分：<a data-shortcut="]" aria-keyshortcuts="]" href="/cases/{{.Data.Next.ID}}">{{.Data.Next.Title}}</a></p>{{end}}
+      {{if .Data.Next}}<p>次回分：<a data-shortcut="]" aria-keyshortcuts="]" href="/cases/{{.Data.Next.ID}}">{{.Data.Next.Title}}</a> <span class="uid">{{.Data.Next.UID}}</span></p>{{end}}
       {{if or $c.IsPeriodic .Data.Previous .Data.Next}}
       <table><tr><th>回</th><th>期限・発出日</th><th>状態</th><th>進捗</th></tr>
-      {{range .Data.Editions}}<tr><td>{{if eq .ID $c.ID}}<strong>{{.Title}}</strong>{{else}}<a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a>{{end}}</td>
+      {{range .Data.Editions}}<tr><td>{{if eq .ID $c.ID}}<strong>{{.Title}}</strong>{{else}}<a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a>{{end}}<br><span class="uid">{{.UID}}</span></td>
       <td>{{if .Deadline}}{{.Deadline}}{{else if .SentDate}}{{.SentDate}}{{else}}{{.CreatedAt.Format "2006-01-02"}}{{end}}</td>
       <td>{{caseLabel .}}</td><td>{{.RecipientDone}}/{{.RecipientTotal}}</td></tr>{{end}}</table>
       {{else}}<p class="muted">定期照会として結び付けられていません。</p>{{end}}
@@ -295,7 +297,7 @@
       {{if and (not $c.PreviousCaseID) .Data.LinkCandidates}}
       <form method="post" action="/cases/{{$c.ID}}/link-previous"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
       <label>既にある案件を前回分として結び付ける</label>
-      <select name="previous_case_id">{{range .Data.LinkCandidates}}<option value="{{.ID}}">{{.Title}}（{{if .Deadline}}{{.Deadline}}{{else if .SentDate}}{{.SentDate}}{{else}}{{.CreatedAt.Format "2006-01-02"}}{{end}}）</option>{{end}}</select>
+      <select name="previous_case_id">{{range .Data.LinkCandidates}}<option value="{{.ID}}">{{.UID}} {{.Title}}（{{if .Deadline}}{{.Deadline}}{{else if .SentDate}}{{.SentDate}}{{else}}{{.CreatedAt.Format "2006-01-02"}}{{end}}）</option>{{end}}</select>
       <p class="muted">区分・発出元が同じで、自組織が関係する案件だけが候補です。</p>
       <p><button class="btn small sub" type="submit">前回分として結び付ける</button></p></form>{{end}}
       {{end}}

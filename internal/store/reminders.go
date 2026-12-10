@@ -70,7 +70,7 @@ func (s *Store) RecipientReminderStats(caseID int64) (map[int64]ReminderStat, er
 // (D-02). Ordered by deadline, oldest first.
 func (s *Store) ListReminderTargets(orgID int64, untilDate string) ([]model.ReminderTarget, error) {
 	rows, err := s.db.Query(`
-		SELECT c.id, c.title, COALESCE(c.deadline, ''),
+		SELECT c.id, c.title, COALESCE(c.previous_case_id, 0), COALESCE(c.series_id, 0), c.is_periodic, COALESCE(c.deadline, ''),
 		       r.id, r.case_id, r.org_id, COALESCE(r.assigned_user_id, 0), r.status,
 		       COALESCE(r.responded_at, ''), r.created_at, r.updated_at,
 		       COALESCE(o.name, ''), COALESCE(u.name, ''),
@@ -92,13 +92,16 @@ func (s *Store) ListReminderTargets(orgID int64, untilDate string) ([]model.Remi
 	for rows.Next() {
 		var t model.ReminderTarget
 		var created, updated string
-		if err := rows.Scan(&t.CaseID, &t.CaseTitle, &t.Deadline,
+		var previousID, seriesID int64
+		var periodic int
+		if err := rows.Scan(&t.CaseID, &t.CaseTitle, &previousID, &seriesID, &periodic, &t.Deadline,
 			&t.Recipient.ID, &t.Recipient.CaseID, &t.Recipient.OrgID,
 			&t.Recipient.AssignedUserID, &t.Recipient.Status, &t.Recipient.RespondedAt,
 			&created, &updated, &t.Recipient.OrgName, &t.Recipient.AssignedUserName,
 			&t.Recipient.ReminderCount, &t.Recipient.LastRemindedAt); err != nil {
 			return nil, err
 		}
+		t.CaseUID = model.Case{ID: t.CaseID, PreviousCaseID: previousID, SeriesID: seriesID, IsPeriodic: periodic != 0}.UID()
 		t.Recipient.CreatedAt = ParseTime(created)
 		t.Recipient.UpdatedAt = ParseTime(updated)
 		out = append(out, t)

@@ -48,7 +48,8 @@ func (s *Store) NotifyUsers(userIDs []int64, caseID int64, kind, body string) er
 func (s *Store) ListNotifications(userID int64, limit int) ([]model.Notification, error) {
 	rows, err := s.db.Query(`
 		SELECT n.id, n.user_id, COALESCE(n.case_id, 0), n.kind, n.body,
-		       n.is_read, n.created_at, COALESCE(c.title, '')
+		       n.is_read, n.created_at, COALESCE(c.title, ''),
+		       COALESCE(c.previous_case_id, 0), COALESCE(c.series_id, 0), COALESCE(c.is_periodic, 0)
 		FROM notifications n
 		LEFT JOIN cases c ON c.id = n.case_id
 		WHERE n.user_id = ?
@@ -60,13 +61,17 @@ func (s *Store) ListNotifications(userID int64, limit int) ([]model.Notification
 	var out []model.Notification
 	for rows.Next() {
 		var n model.Notification
-		var isRead int
+		var isRead, periodic int
+		var previousID, seriesID int64
 		var created string
 		if err := rows.Scan(&n.ID, &n.UserID, &n.CaseID, &n.Kind, &n.Body,
-			&isRead, &created, &n.CaseTitle); err != nil {
+			&isRead, &created, &n.CaseTitle, &previousID, &seriesID, &periodic); err != nil {
 			return nil, err
 		}
 		n.IsRead = isRead != 0
+		if n.CaseID != 0 {
+			n.CaseUID = model.Case{ID: n.CaseID, PreviousCaseID: previousID, SeriesID: seriesID, IsPeriodic: periodic != 0}.UID()
+		}
 		n.CreatedAt = ParseTime(created)
 		out = append(out, n)
 	}
@@ -103,17 +108,22 @@ func (s *Store) MarkAllNotificationsRead(userID int64) error {
 // like MarkNotificationRead.
 func (s *Store) GetNotification(userID, notificationID int64) (model.Notification, error) {
 	var n model.Notification
-	var isRead int
+	var isRead, periodic int
+	var previousID, seriesID int64
 	var created string
 	err := s.db.QueryRow(`
 		SELECT n.id, n.user_id, COALESCE(n.case_id, 0), n.kind, n.body,
-		       n.is_read, n.created_at, COALESCE(c.title, '')
+		       n.is_read, n.created_at, COALESCE(c.title, ''),
+		       COALESCE(c.previous_case_id, 0), COALESCE(c.series_id, 0), COALESCE(c.is_periodic, 0)
 		FROM notifications n
 		LEFT JOIN cases c ON c.id = n.case_id
 		WHERE n.id = ? AND n.user_id = ?`, notificationID, userID).
 		Scan(&n.ID, &n.UserID, &n.CaseID, &n.Kind, &n.Body,
-			&isRead, &created, &n.CaseTitle)
+			&isRead, &created, &n.CaseTitle, &previousID, &seriesID, &periodic)
 	n.IsRead = isRead != 0
+	if n.CaseID != 0 {
+		n.CaseUID = model.Case{ID: n.CaseID, PreviousCaseID: previousID, SeriesID: seriesID, IsPeriodic: periodic != 0}.UID()
+	}
 	n.CreatedAt = ParseTime(created)
 	return n, err
 }

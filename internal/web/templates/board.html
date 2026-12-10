@@ -13,6 +13,7 @@
     {{range .Cases}}
     <div class="board-card">
       <p class="card-title"><a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a></p>
+      <p><span class="uid">{{.UID}}</span>{{if .IsPeriodic}} <span class="badge">定期</span>{{end}}</p>
       <p class="muted">{{.SenderOrgName}}{{if .Deadline}} ／ 期限 {{.Deadline}}{{end}}</p>
       {{if .RecipientTotal}}
       <div class="progress"><div style="width: {{progress .Case}}%"></div></div>

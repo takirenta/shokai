@@ -153,14 +153,6 @@ func (s *Store) SearchCases(f CaseFilter, orgID, userID int64) ([]model.Case, er
 		q += ` AND c.direction = ?`
 		args = append(args, f.Direction)
 	}
-	if f.Query != "" {
-		// The keyword matches the title, the document number and
-		// the basis (C-02 fields), so past cases can be found by
-		// the 文書番号 on the inquiry letter (C-04).
-		q += ` AND (c.title LIKE ? ESCAPE '\' OR c.doc_number LIKE ? ESCAPE '\' OR c.basis LIKE ? ESCAPE '\')`
-		like := "%" + escapeLike(f.Query) + "%"
-		args = append(args, like, like, like)
-	}
 	if f.Status != "" {
 		q += ` AND c.status = ?`
 		args = append(args, f.Status)
@@ -195,14 +187,25 @@ func (s *Store) SearchCases(f CaseFilter, orgID, userID int64) ([]model.Case, er
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, c)
+		if f.Query == "" || caseMatchesQuery(c, f.Query) {
+			out = append(out, c)
+		}
 	}
 	return out, rows.Err()
 }
 
-// escapeLike escapes the LIKE wildcards in a user keyword so the
-// keyword is matched literally.
-func escapeLike(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return r.Replace(s)
+// caseMatchesQuery applies the keyword after the visibility-scoped
+// SQL query. Keeping this in Go lets search use model.Case.UID
+// itself, rather than duplicating UID derivation in SQL. Matching
+// is literal, partial and case-insensitive across title, document
+// number, basis and UID (so P42, SHK-P42, 000123 and a full UID all
+// work, and % or _ are ordinary characters).
+func caseMatchesQuery(c model.Case, query string) bool {
+	q := strings.ToLower(query)
+	for _, v := range []string{c.Title, c.DocNumber, c.Basis, c.UID()} {
+		if strings.Contains(strings.ToLower(v), q) {
+			return true
+		}
+	}
+	return false
 }

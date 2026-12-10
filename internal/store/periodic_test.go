@@ -135,3 +135,22 @@ func TestMigrateV011Database(t *testing.T) {
 	}
 	st.Close()
 }
+
+func TestSearchCasesByUID(t *testing.T) {
+	st := newTestStore(t)
+	f := newFixture(t, st, model.CaseSent)
+	if _, err := st.db.Exec(`UPDATE cases SET series_id=42,is_periodic=1 WHERE id=?`, f.caseID); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := st.GetCase(f.caseID)
+	for _, q := range []string{"p42", "SHK-P42", "000001", "shk-p42-000001", c.Title} {
+		got, err := st.SearchCases(CaseFilter{Query: q}, f.senderOrg, f.senderUser)
+		if err != nil || len(got) != 1 || got[0].ID != f.caseID {
+			t.Errorf("query %q: got %v, err %v", q, got, err)
+		}
+	}
+	got, err := st.SearchCases(CaseFilter{Query: c.UID()}, f.outsiderOrg, f.outsiderUser)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("invisible UID search leaked %v (%v)", got, err)
+	}
+}

@@ -77,6 +77,7 @@ type userJSON struct {
 
 type caseJSON struct {
 	ID             int64  `json:"id"`
+	UID            string `json:"uid"`
 	Direction      string `json:"direction"`
 	Title          string `json:"title"`
 	Description    string `json:"description"`
@@ -207,7 +208,7 @@ func toUserJSON(u model.User) userJSON {
 
 func toCaseJSON(c model.Case) caseJSON {
 	return caseJSON{
-		ID: c.ID, Direction: c.Direction, Title: c.Title, Description: c.Description,
+		ID: c.ID, UID: c.UID(), Direction: c.Direction, Title: c.Title, Description: c.Description,
 		SenderOrgID: c.SenderOrgID, SenderOrgName: c.SenderOrgName,
 		OwnerUserID: c.OwnerUserID, OwnerName: c.OwnerName,
 		Deadline: c.Deadline, Status: c.Status,
@@ -227,7 +228,23 @@ func caseJSONVisible(c model.Case, visible map[int64]bool) caseJSON {
 	if !visible[c.SeriesID] {
 		out.SeriesID = 0
 	}
+	out.UID = exportCaseUID(c, visible)
 	return out
+}
+
+// exportCaseUID keeps an exported UID consistent with linkage
+// masking. If the series-root case is not visible, its ID is not
+// disclosed through the UID either; a periodic case falls back to
+// its own ID in the P part, so periodicity remains clear without
+// revealing an invisible edition. This can differ from the in-app
+// UID only in that masked case.
+func exportCaseUID(c model.Case, visible map[int64]bool) string {
+	if c.SeriesID != 0 && !visible[c.SeriesID] {
+		c.IsPeriodic = c.IsPeriodicCase()
+		c.SeriesID = 0
+		c.PreviousCaseID = 0
+	}
+	return c.UID()
 }
 func toRecipientJSON(r model.Recipient) recipientJSON {
 	return recipientJSON{
@@ -629,13 +646,14 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 		visible[c.ID] = true
 	}
 	rows := [][]string{
-		{"案件ID", "区分", "件名", "説明", "発出元組織", "担当者", "回答期限", "ステータス",
+		{"案件ID", "UID", "区分", "件名", "説明", "発出元組織", "担当者", "回答期限", "ステータス",
 			"宛先数", "回答済・完了数", "作成日時", "更新日時",
 			"文書番号", "根拠", "発出日", "承認者", "定期照会", "前回案件ID", "シリーズID"},
 	}
 	for _, c := range cases {
 		rows = append(rows, []string{
 			fmt.Sprint(c.ID),
+			exportCaseUID(c, visible),
 			model.DirectionLabel(c.Direction),
 			c.Title,
 			c.Description,

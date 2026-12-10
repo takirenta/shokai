@@ -1,8 +1,9 @@
 {{define "content"}}
 {{$d := .Data}}
 <h1>集計：{{$d.Case.Title}}</h1>
+<p><span class="uid">{{$d.Case.UID}}</span></p>
 <p><a href="/cases/{{$d.Case.ID}}">← 案件詳細に戻る</a>
-{{if $d.Previous}} ／ <a data-shortcut="p" aria-keyshortcuts="p" href="/cases/{{$d.Previous.ID}}/aggregate">前回分の集計（{{$d.Previous.Title}}）</a>{{end}}</p>
+{{if $d.Previous}} ／ <a data-shortcut="p" aria-keyshortcuts="p" href="/cases/{{$d.Previous.ID}}/aggregate">前回分の集計（{{$d.Previous.Title}}）</a> <span class="uid">{{$d.Previous.UID}}</span>{{end}}</p>
 
 <h2>回答一覧</h2>
 <table>
