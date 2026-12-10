@@ -485,6 +485,10 @@ type activityItem struct {
 	// recipient organization it belongs to ("質疑：さくら市"). Empty
 	// for case-level comments and log entries.
 	Scope string
+	// Ref is the report reference of a comment ("コメントID 12／
+	// 案件ID 34"), so a reader can report a sensitive mistake to
+	// the administrator without the administrator opening the case.
+	Ref string
 }
 
 // threadSection is one recipient assignment's Q&A thread (M-02) as
@@ -522,6 +526,10 @@ type caseDetailData struct {
 	// organization + non-viewer role; see attachments.go).
 	Attachments []attachmentView
 	CanUpload   bool
+	// DeletedAttachments are the logically deleted rows THIS user
+	// may restore (uploader, or an involved administrator); nobody
+	// else learns they exist.
+	DeletedAttachments []attachmentView
 
 	// CanDuplicate drives the 複写 entry point on this page (J-07).
 	CanDuplicate bool
@@ -726,6 +734,15 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 			CanDelete:  a.UploadedBy == user.ID || hasRole(user, model.RoleAdmin),
 		})
 	}
+	if data.CanUpload {
+		if all, err := srv.store.ListAttachmentsAll(id); err == nil {
+			for _, a := range all {
+				if !a.DeletedAt.IsZero() && (a.UploadedBy == user.ID || hasRole(user, model.RoleAdmin)) {
+					data.DeletedAttachments = append(data.DeletedAttachments, attachmentView{Attachment: a})
+				}
+			}
+		}
+	}
 
 	// Watchers （関係者）: listed for everyone who can see the case;
 	// the add/remove candidates are loaded only for managers.
@@ -783,12 +800,14 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, cm := range comments {
 		data.Activity = append(data.Activity, activityItem{
-			Time: cm.CreatedAt, Actor: cm.AuthorName, Kind: "comment", Text: cm.Body,
+			Time: cm.CreatedAt, Actor: cm.AuthorName, Kind: "comment", Text: commentText(cm),
+			Ref: fmt.Sprintf("コメントID %d／案件ID %d", cm.ID, id),
 		})
 	}
 	for _, cm := range threadPosts {
 		data.Activity = append(data.Activity, activityItem{
-			Time: cm.CreatedAt, Actor: cm.AuthorName, Kind: "comment", Text: cm.Body,
+			Time: cm.CreatedAt, Actor: cm.AuthorName, Kind: "comment", Text: commentText(cm),
+			Ref:   fmt.Sprintf("コメントID %d／案件ID %d", cm.ID, id),
 			Scope: "質疑：" + cm.RecipientOrgName,
 		})
 	}

@@ -1,0 +1,34 @@
+{{define "content"}}
+<h1>システム</h1>
+<p class="muted">この画面は見るだけです。設定項目はありません。バックアップと全体の検査は、サーバー機で <code>shokai backup</code> / <code>shokai check</code> を実行してください（定期実行は cron やタスク スケジューラに登録します）。</p>
+
+<h2>バージョン</h2>
+<table>
+<tr><th>Shokai</th><td>{{.Data.VersionLine}}</td></tr>
+{{if .Data.Version.Commit}}<tr><th>コミット</th><td class="uid">{{.Data.Version.Commit}}{{if .Data.Version.Dirty}}（未コミットの変更あり）{{end}}</td></tr>{{end}}
+<tr><th>ビルド</th><td>{{.Data.Version.GoVersion}} / {{.Data.Platform}}</td></tr>
+<tr><th>データベース</th><td class="uid">{{.Data.DBPath}}</td></tr>
+<tr><th>マイグレーション</th><td>適用済み {{len .Data.Status.Migrations.Applied}} 件{{with .Data.Status.Migrations.LatestApplied}}（最新 {{.}}）{{end}}{{if .Data.Status.Migrations.Pending}}／未適用 {{len .Data.Status.Migrations.Pending}} 件{{end}}{{if .Data.Status.Migrations.Unknown}}／<strong>このバイナリが知らないもの {{len .Data.Status.Migrations.Unknown}} 件</strong>{{end}}</td></tr>
+</table>
+
+<h2>容量</h2>
+<table>
+<tr><th>データベース</th><td>{{.Data.DBSize}}{{if .Data.Status.Capacity.WALBytes}}（WAL {{.Data.WALSize}}）{{end}}</td></tr>
+<tr><th>添付・提出ファイル</th><td>{{.Data.AttachmentSize}}（{{.Data.Status.Capacity.AttachmentFiles}} ファイル）</td></tr>
+<tr><th>ディスク</th><td>{{if .Data.Status.Capacity.DiskKnown}}空き {{.Data.DiskAvailable}} ／ 全体 {{.Data.DiskTotal}}{{else}}この環境では取得できません{{end}}</td></tr>
+</table>
+
+<h2>ファイルの簡易確認</h2>
+<p class="muted">画面を開いた時点の、存在とサイズだけの確認です。中身（SHA-256）とデータベース自体の整合性は <code>shokai check</code> が見ます。</p>
+<table>
+<tr><th>参照されているファイル</th><td>{{.Data.Status.FilesReferenced}} 件{{if .Data.Status.SkippedEmpty}}（中身を破棄済みの行 {{.Data.Status.SkippedEmpty}} 件は除く）{{end}}</td></tr>
+<tr><th>見つからない</th><td>{{if .Data.Status.FilesMissing}}<strong>{{.Data.Status.FilesMissing}} 件</strong>{{else}}0 件{{end}}</td></tr>
+<tr><th>サイズが記録と違う</th><td>{{if .Data.Status.FilesWrongSize}}<strong>{{.Data.Status.FilesWrongSize}} 件</strong>{{else}}0 件{{end}}</td></tr>
+<tr><th>孤立ファイル</th><td>{{.Data.Status.Orphans}} 件<span class="muted">（アップロード中のファイルも一時的にここへ入ります）</span></td></tr>
+</table>
+{{if or .Data.Status.FilesMissing .Data.Status.FilesWrongSize}}<p class="error">ファイルに問題があります。サーバー機で <code>shokai check</code> を実行して、どのファイルか確認してください。</p>{{end}}
+
+<h2>管理者</h2>
+<table><tr><th>名前</th><th>ログインID</th><th>部署</th><th>状態</th></tr>
+{{range .Data.Admins}}<tr><td>{{.Name}}</td><td class="uid">{{.Email}}</td><td>{{.OrgName}}</td><td>{{if .Disabled}}無効{{else}}有効{{end}}</td></tr>{{else}}<tr><td colspan="4">管理者がいません。</td></tr>{{end}}</table>
+{{end}}

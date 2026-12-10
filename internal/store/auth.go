@@ -17,11 +17,12 @@ import (
 // scanAuthUser scans a user row including the auth columns.
 func scanAuthUser(row interface{ Scan(...any) error }) (model.User, error) {
 	var u model.User
-	var created, hash string
+	var created, hash, lastLogin string
 	var mustChange, disabled int
 	err := row.Scan(&u.ID, &u.OrgID, &u.Name, &u.Email, &u.Role, &created,
-		&hash, &mustChange, &disabled)
+		&hash, &mustChange, &disabled, &lastLogin)
 	u.CreatedAt = ParseTime(created)
+	u.LastLoginAt = ParseTime(lastLogin)
 	u.PasswordHash = hash
 	u.MustChangePassword = mustChange != 0
 	u.Disabled = disabled != 0
@@ -30,7 +31,7 @@ func scanAuthUser(row interface{ Scan(...any) error }) (model.User, error) {
 
 const authUserSelect = `
 SELECT id, org_id, name, email, role, created_at,
-       password_hash, must_change_password, disabled
+       password_hash, must_change_password, disabled, COALESCE(last_login_at, '')
 FROM users`
 
 // GetUserByLoginID returns the user with the given login ID (the
@@ -79,6 +80,14 @@ func (s *Store) SetPasswordHash(userID int64, hash string, mustChange bool) erro
 	}
 	_, err := s.db.Exec(`UPDATE users SET password_hash = ?, must_change_password = ? WHERE id = ?`,
 		hash, mc, userID)
+	return err
+}
+
+// RecordLogin stamps the last successful real login (migration
+// 0017). Only the password login path calls it: a resumed session
+// or the dev user switcher is not a login.
+func (s *Store) RecordLogin(userID int64) error {
+	_, err := s.db.Exec(`UPDATE users SET last_login_at = ? WHERE id = ?`, Now(), userID)
 	return err
 }
 

@@ -1,0 +1,54 @@
+{{define "content"}}
+<h1>外部組織CSV取り込み</h1>
+{{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
+
+{{if eq .Data.Stage "upload"}}
+<p class="muted">外部組織は相手先の記録です。連絡先にアカウントは作らず、メールも送りません。まず差分だけを表示し、確認して「取り込む」を押すまで何も変更しません。エラーが1件でもあるファイルは取り込めません。</p>
+<div class="card">
+<h2>CSVの形</h2>
+<p><code>{{.Data.Columns}}</code></p>
+<table>
+<tr><th>列</th><th>内容</th></tr>
+<tr><td>code</td><td>外部組織コード。これがキーです。自組織の部署コードは使えません。</td></tr>
+<tr><td>name</td><td>外部組織名。</td></tr>
+<tr><td>sort_order</td><td>表示順（整数）。空欄ならいまの値（新規は0）。</td></tr>
+<tr><td>active</td><td>1＝有効、0＝無効。空欄ならいまの値（新規は有効）。無効にしても過去案件には残ります。</td></tr>
+<tr><td>contact_name／contact_department／contact_email／contact_phone</td><td>連絡先1件（担当者名・担当部署・メールアドレス・電話）。記録のみです。空欄は「連絡先なし」で、登録済みの連絡先は消えます（差分に出ます）。</td></tr>
+</table>
+<p class="muted">ファイルにない外部組織は変更しません。文字コードは UTF-8（BOM付きでも可）か Shift_JIS。2MB・5000行まで。見出しはこの8列ちょうどで、順番は問いません。</p>
+<form method="post" action="/admin/orgs/external/import/preview" enctype="multipart/form-data">
+<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+<label>CSVファイル</label><input type="file" name="file" accept=".csv" required>
+<p><button class="btn" type="submit">差分を確認する</button> <a class="btn sub" href="/admin/orgs">キャンセル</a></p>
+</form>
+</div>
+{{end}}
+
+{{if eq .Data.Stage "preview"}}
+<p>文字コード：{{.Data.Plan.Encoding}}／新規 {{.Data.Plan.Count "new"}}・変更 {{.Data.Plan.Count "update"}}・無効化 {{.Data.Plan.Count "deactivate"}}・変更なし {{.Data.Plan.Count "unchanged"}}・エラー {{.Data.Plan.Count "error"}}</p>
+<p class="muted">ファイルにない外部組織は変更しません。連絡先は記録のみで、アカウントは作らず、送信もしません。</p>
+{{range .Data.Plan.FileErrors}}<p class="error">{{.}}</p>{{end}}
+<form method="post" action="/admin/orgs/external/import/apply">
+<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+<input type="hidden" name="token" value="{{.Data.Token}}">
+<table>
+<tr><th>行</th><th>区分</th><th>コード</th><th>外部組織名</th><th>連絡先（記録のみ）</th><th>差分・エラー</th></tr>
+{{range .Data.Plan.Rows}}
+<tr><td>{{.Line}}</td><td>{{.ActionLabel}}</td><td>{{.Code}}</td><td>{{.Name}}</td><td>{{.Contact}}</td>
+<td>{{range .Changes}}<div>{{.}}</div>{{end}}{{range .Errors}}<div class="error">{{.}}</div>{{end}}</td></tr>
+{{end}}
+</table>
+{{if .Data.Token}}
+<p><button class="btn" type="submit">この差分で取り込む</button> <a class="btn sub" href="/admin/orgs/external/import">選び直す</a></p>
+{{else}}
+<p class="error">エラーがあるため取り込めません。CSVを直して選び直してください。</p>
+<p><a class="btn sub" href="/admin/orgs/external/import">選び直す</a></p>
+{{end}}
+</form>
+{{end}}
+
+{{if eq .Data.Stage "result"}}
+<p>取り込みました。新規 {{.Data.Plan.Count "new"}}・変更 {{.Data.Plan.Count "update"}}・無効化 {{.Data.Plan.Count "deactivate"}}・変更なし {{.Data.Plan.Count "unchanged"}}。ファイルになかった外部組織は変更していません。連絡先のアカウントは作っていません。</p>
+<p><a class="btn" href="/admin/orgs">部署・外部組織管理へ</a></p>
+{{end}}
+{{end}}

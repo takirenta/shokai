@@ -135,6 +135,9 @@ func (srv *Server) authenticate(next http.Handler) http.Handler {
 			http.Redirect(w, r, withNext("/login", requestReturnTo(r)), http.StatusSeeOther)
 			return
 		}
+		if !limitImportUpload(w, r) {
+			return
+		}
 		if r.Method == http.MethodPost && !validCSRF(r, sess.CSRFToken) {
 			fail(w, http.StatusForbidden, "CSRFトークンが一致しません。画面を再読み込みしてください")
 			return
@@ -313,6 +316,39 @@ func (l *loginLimiter) reset(key string) {
 	delete(l.attempts, key)
 }
 
+// lockedUser reports whether any source address is currently locked
+// for this login ID. Keys are "loginID|host" (loginKey), and a login
+// ID contains no "|", so the prefix is exact.
+func (l *loginLimiter) lockedUser(loginID string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	for key, a := range l.attempts {
+		if strings.HasPrefix(key, strings.ToLower(loginID)+"|") && now.Before(a.lockedUntil) {
+			return true
+		}
+	}
+	return false
+}
+
+// unlockUser clears every limiter key of one login ID — all source
+// addresses, failures as well as the lock itself, so the next wrong
+// password does not instantly re-lock the person an administrator
+// just let back in. Other accounts, including other accounts from
+// the same address, are untouched. It returns how many keys went.
+func (l *loginLimiter) unlockUser(loginID string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for key := range l.attempts {
+		if strings.HasPrefix(key, strings.ToLower(loginID)+"|") {
+			delete(l.attempts, key)
+			n++
+		}
+	}
+	return n
+}
+
 // --- Login / logout / password change ---------------------------------
 
 type loginData struct {
@@ -384,6 +420,7 @@ func (srv *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	srv.limiter.reset(key)
+	_ = srv.store.RecordLogin(user.ID)
 	if err := srv.startSession(w, r, user.ID); err != nil {
 		fail(w, http.StatusInternalServerError, "セッションの作成に失敗しました")
 		return
@@ -488,6 +525,9 @@ func (srv *Server) devAuthenticate(w http.ResponseWriter, r *http.Request, next 
 			Name: devCSRFCookie, Value: tok, Path: "/",
 			HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		})
+	}
+	if !limitImportUpload(w, r) {
+		return
 	}
 	if r.Method == http.MethodPost && r.URL.Path != "/dev/switch-user" && !validCSRF(r, tok) {
 		fail(w, http.StatusForbidden, "CSRFトークンが一致しません。画面を再読み込みしてください")

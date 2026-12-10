@@ -1,0 +1,196 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"runtime"
+	"strings"
+
+	"shokai/internal/store"
+	"shokai/internal/version"
+)
+
+// The operations commands: backup, check, version. Scheduling is
+// deliberately not built in — cron or Task Scheduler runs these,
+// they exit nonzero when something is wrong, and that is the whole
+// contract a scheduler needs. The work itself lives in
+// internal/store/backup.go and check.go; this file is flags and
+// printing.
+
+// runBackup takes one snapshot into a backup root.
+func runBackup(args []string) error {
+	fs := flag.NewFlagSet("backup", flag.ExitOnError)
+	dbPath := fs.String("db", "shokai.db", "path to the SQLite database file")
+	to := fs.String("to", "", "backup root directory (required; one timestamped snapshot is added per run, outside the data directory)")
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "使い方: shokai backup -to <バックアップ先> [-db shokai.db]\n\n"+
+			"サーバーを止めずに、データベースと添付・提出ファイルのスナップショットを\n"+
+			"<バックアップ先>/<日時>/ に1つ追加します。既存のスナップショットは上書きしません。\n"+
+			"変わっていないファイルは前回のスナップショットとハードリンクで共有します。\n"+
+			"問題のあるファイルがあれば、スナップショットに記録したうえで終了コード1で終わります。\n\n")
+		fs.PrintDefaults()
+	}
+	fs.Parse(args)
+	if *to == "" {
+		fs.Usage()
+		return fmt.Errorf("-to は必須です")
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("不明な引数です: %s", strings.Join(fs.Args(), " "))
+	}
+	result, err := store.Backup(*dbPath, *to, store.BackupOptions{})
+	if result != nil {
+		m := result.Manifest
+		fmt.Printf("バックアップしました: %s\n", result.Dir)
+		fmt.Printf("ファイル %d 件（コピー %d、ハードリンク %d）、孤立ファイル %d 件は含めていません、中身を破棄済みの行 %d 件\n",
+			len(m.Files), m.FilesCopied, m.FilesHardlinked, m.OrphansExcluded, m.SkippedEmpty)
+		for _, p := range m.Problems {
+			fmt.Printf("問題: %s\n", p)
+		}
+	}
+	return err
+}
+
+// runCheck examines a data directory read-only and fails on problems.
+func runCheck(args []string) error {
+	fs := flag.NewFlagSet("check", flag.ExitOnError)
+	dbPath := fs.String("db", "shokai.db", "path to the SQLite database file")
+	quick := fs.Bool("quick", false, "skip integrity_check and SHA-256 hashing")
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "使い方: shokai check [-db shokai.db] [-quick]\n\n"+
+			"データベースとファイルを読み取り専用で検査します（マイグレーションは適用しません）。\n"+
+			"整合性・外部キー・マイグレーション状態・ファイルの欠落／孤立／サイズ／SHA-256・容量を見て、\n"+
+			"問題があれば終了コード1で終わります。稼働中のサーバーにも、バックアップの\n"+
+			"スナップショットにも実行できます。\n\n")
+		fs.PrintDefaults()
+	}
+	fs.Parse(args)
+	if fs.NArg() > 0 {
+		return fmt.Errorf("不明な引数です: %s", strings.Join(fs.Args(), " "))
+	}
+	report, err := store.Check(*dbPath, store.CheckOptions{Quick: *quick})
+	if err != nil {
+		return err
+	}
+	printCheckReport(report, *quick)
+	if !report.OK() {
+		return fmt.Errorf("%d 件の問題があります", len(report.Problems))
+	}
+	return nil
+}
+
+func printCheckReport(r *store.CheckReport, quick bool) {
+	fmt.Printf("データベース: %s\n", r.DBPath)
+	state := r.Migrations
+	fmt.Printf("マイグレーション: 適用済み %d 件", len(state.Applied))
+	if latest := state.LatestApplied(); latest != "" {
+		fmt.Printf("（最新 %s）", latest)
+	}
+	if len(state.Pending) > 0 {
+		fmt.Printf("、未適用 %d 件", len(state.Pending))
+	}
+	if len(state.Unknown) > 0 {
+		fmt.Printf("、このバイナリが知らないもの %d 件", len(state.Unknown))
+	}
+	fmt.Println()
+	if r.IntegrityRan {
+		if r.IntegrityOK {
+			fmt.Println("integrity_check: ok")
+		} else {
+			fmt.Println("integrity_check: 問題あり（下記）")
+		}
+	} else {
+		fmt.Println("integrity_check: 省略（-quick）")
+	}
+	fmt.Printf("ファイル: 参照 %d 件、問題なし %d 件、SHA-256 照合済み %d 件、サイズのみ照合 %d 件（添付はハッシュ未記録）、中身を破棄済みの行 %d 件、孤立 %d 件\n",
+		r.FilesReferenced, r.FilesOK, r.HashesVerified, r.SizeOnly, r.SkippedEmpty, r.Orphans)
+	if quick {
+		fmt.Println("SHA-256: 省略（-quick）")
+	}
+	c := r.Capacity
+	fmt.Printf("容量: データベース %s", store.HumanBytes(c.DBBytes))
+	if c.WALBytes > 0 {
+		fmt.Printf("（WAL %s）", store.HumanBytes(c.WALBytes))
+	}
+	fmt.Printf("、添付・提出ファイル %s（%d ファイル）", store.HumanBytes(c.AttachmentBytes), c.AttachmentFiles)
+	if c.DiskKnown {
+		fmt.Printf("、ディスク空き %s ／ 全体 %s", store.HumanBytes(c.DiskAvailable), store.HumanBytes(c.DiskTotal))
+	} else {
+		fmt.Print("、ディスク空きはこの環境では取得できません")
+	}
+	fmt.Println()
+	for _, w := range r.Warnings {
+		fmt.Printf("注意: %s\n", w)
+	}
+	for _, p := range r.Problems {
+		fmt.Printf("問題: %s\n", p)
+	}
+	if r.OK() {
+		fmt.Println("問題はありません。")
+	}
+}
+
+// runVersion prints which build this is, honestly (internal/version).
+func runVersion(args []string) error {
+	fs := flag.NewFlagSet("version", flag.ExitOnError)
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "使い方: shokai version\n\nこのバイナリのバージョンを表示します。\n")
+	}
+	fs.Parse(args)
+	if fs.NArg() > 0 {
+		return fmt.Errorf("不明な引数です: %s", strings.Join(fs.Args(), " "))
+	}
+	info := version.Get()
+	fmt.Printf("shokai %s\n", info.String())
+	if info.Commit != "" {
+		fmt.Printf("commit: %s\n", info.Commit)
+	}
+	if info.BuildTime != "" {
+		fmt.Printf("commit time: %s\n", info.BuildTime)
+	}
+	fmt.Printf("build: %s %s/%s\n", info.GoVersion, runtime.GOOS, runtime.GOARCH)
+	return nil
+}
+
+// runPurgeHidden is the only physical-deletion path for accident
+// hiding. Without the exact confirmation it only counts and refuses.
+func runPurgeHidden(args []string) error {
+	fs := flag.NewFlagSet("purge-hidden", flag.ExitOnError)
+	dbPath := fs.String("db", "shokai.db", "path to the SQLite database file")
+	confirm := fs.String("confirm", "", "type PURGE-HIDDEN to physically delete hidden content")
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "使い方: shokai purge-hidden [-db shokai.db] -confirm PURGE-HIDDEN\n\n"+
+			"事故対応で非表示にした提出ファイルの実体とコメント本文を物理削除します。\n"+
+			"墓標と監査ログは残ります。既存のバックアップやスナップショットは消えません。\n"+
+			"-confirm PURGE-HIDDEN がなければ件数だけを表示して実行しません。\n\n")
+		fs.PrintDefaults()
+	}
+	fs.Parse(args)
+	if fs.NArg() > 0 {
+		return fmt.Errorf("不明な引数です: %s", strings.Join(fs.Args(), " "))
+	}
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	files, comments, err := st.HiddenItemCounts()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("非表示で未破棄: 提出ファイル行 %d 件、コメント %d 件\n", files, comments)
+	if *confirm != "PURGE-HIDDEN" {
+		return fmt.Errorf("実行していません。物理削除するには -confirm PURGE-HIDDEN が必要です（既存バックアップは消えません）")
+	}
+	rep, err := st.PurgeHiddenItems()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("破棄しました: ファイル行 %d、物理ファイル %d、既に欠落 %d、コメント %d、共有中のため見送り %d\n",
+		rep.FileRowsPurged, rep.PhysicalFilesRemoved, rep.MissingFiles, rep.CommentsPurged, rep.SkippedShared)
+	if rep.SkippedShared > 0 {
+		fmt.Println("注意: 表示中の行と実体を共有するグループは削除していません。")
+	}
+	fmt.Println("注意: 既存のバックアップやスナップショット内の中身は消えていません。")
+	return nil
+}

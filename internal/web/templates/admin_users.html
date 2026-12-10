@@ -8,22 +8,29 @@
       <option value="" {{if eq .Data.OrgFilter 0}}selected{{end}}>すべての組織</option>
       {{range .Data.Orgs}}<option value="{{.ID}}" {{if eq .ID $.Data.OrgFilter}}selected{{end}}>{{.Name}}</option>{{end}}
     </select>
-    <button class="btn sub small" type="submit">絞り込む</button>
+    <input type="text" name="q" value="{{.Data.Query}}" placeholder="氏名・ログインID・利用者IDで検索" style="width:auto">
+    <button class="btn sub small" type="submit">検索・絞り込む</button>
     <a class="btn small" href="/admin/users/new">ユーザーを作成</a>
+    <a class="btn sub small" href="/admin/users/import">利用者CSV取り込み</a>
   </p>
 </form>
 <table>
-  <tr><th>氏名</th><th>ログインID</th><th>所属部署</th><th>役割</th><th>状態</th><th>パスワード変更</th><th>操作</th></tr>
+  <tr><th>氏名</th><th>ログインID</th><th>所属部署</th><th>役割</th><th>状態</th><th>最終ログイン</th><th>パスワード変更</th><th>操作</th></tr>
   {{range .Data.Users}}
   <tr>
     <td>{{.Name}}</td>
     <td>{{.Email}}</td>
     <td>{{.OrgName}}</td>
     <td>{{roleLabel .Role}}</td>
-    <td>{{if .Disabled}}<span class="badge returned">無効</span>{{else}}<span class="badge answered">有効</span>{{end}}</td>
+    <td>{{if .Disabled}}<span class="badge returned">無効</span>{{else}}<span class="badge answered">有効</span>{{end}}{{if .Locked}} <span class="badge returned">ログインロック中</span>{{end}}</td>
+    <td>{{if .LastLoginAt.IsZero}}<span class="muted">記録なし</span>{{else}}{{jstTime .LastLoginAt}}{{end}}</td>
     <td>{{if .MustChangePassword}}要変更{{else}}―{{end}}</td>
     <td>
       <a class="btn sub small" href="/admin/users/{{.ID}}/edit">編集</a>
+      {{if .Locked}}<form class="inline-form" method="post" action="/admin/users/{{.ID}}/unlock">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <button class="btn sub small" type="submit">ロック解除</button>
+      </form>{{end}}
       <form class="inline-form" method="post" action="/admin/users/{{.ID}}/reset-password">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <button class="btn sub small" type="submit">パスワード再発行</button>
@@ -42,7 +49,7 @@
     </td>
   </tr>
   {{else}}
-  <tr><td colspan="7">ユーザーがいません。</td></tr>
+  <tr><td colspan="8">該当するユーザーがいません。</td></tr>
   {{end}}
 </table>
 {{end}}

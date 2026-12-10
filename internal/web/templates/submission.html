@@ -9,7 +9,7 @@
 <h2 style="margin-top:0">受領：第{{.Version}}版を固定しました</h2>
 <p><strong>{{$d.Recipient.OrgName}}</strong>／{{if .Proxy}}<span class="badge">代理登録</span> 登録者：{{.SubmittedByName}}／登録日時：{{jstTime .CreatedAt}}／受領日時：{{jstTime .ReceivedAt}}（{{.ReceivedMethodLabel}}）{{else}}提出者：{{.SubmittedByName}}／提出日時：{{jstTime .CreatedAt}}{{end}}</p>
 <p class="muted">この版の提出物一式です。前版から引き継いだ分も含みます。</p>
-{{range .Files}}<p>ファイル：<a href="/cases/{{$c.ID}}/recipients/{{$d.Recipient.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}{{if .Carried}}／前版から引き継ぎ{{end}}／SHA-256 {{.SHA256}}</span></p>{{end}}
+{{range .Files}}{{if .IsHidden}}<p class="muted">{{hiddenText .AccidentHiding}}（提出ファイルID {{.ID}}／案件ID {{$c.ID}}）</p>{{else}}<p>ファイル：<a href="/cases/{{$c.ID}}/recipients/{{$d.Recipient.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}{{if .Carried}}／前版から引き継ぎ{{end}}／SHA-256 {{.SHA256}}／提出ファイルID {{.ID}}／案件ID {{$c.ID}}</span></p>{{end}}{{end}}
 {{range .Links}}<p>保存先リンク：{{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}} <span class="muted">{{if .Carried}}前版から引き継ぎ／{{end}}内容は固定されません</span></p>{{end}}
 {{if .Note}}<p>メモ：{{.Note}}</p>{{end}}
 <p><a class="btn sub" href="/cases/{{$c.ID}}">案件詳細に戻る</a></p>
@@ -24,7 +24,7 @@
 {{if $d.PreviousSubmission}}
 <div class="card"><h2>前回分の提出</h2>
 <p><a href="/cases/{{$d.Previous.ID}}">{{$d.Previous.Title}}</a> <span class="uid">{{$d.Previous.UID}}</span>／第{{$d.PreviousSubmission.Version}}版／{{$d.PreviousSubmission.SubmittedByName}}／{{$d.PreviousSubmission.CreatedAt.Format "2006-01-02 15:04"}}</p>
-{{range $d.PreviousSubmission.Files}}<p><a href="/cases/{{$d.Previous.ID}}/recipients/{{$d.PreviousRecipient.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}／SHA-256 {{.SHA256}}</span></p>{{end}}
+{{range $d.PreviousSubmission.Files}}{{if .IsHidden}}<p class="muted">{{hiddenText .AccidentHiding}}（提出ファイルID {{.ID}}／案件ID {{$d.Previous.ID}}）</p>{{else}}<p><a href="/cases/{{$d.Previous.ID}}/recipients/{{$d.PreviousRecipient.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}／SHA-256 {{.SHA256}}／提出ファイルID {{.ID}}／案件ID {{$d.Previous.ID}}</span></p>{{end}}{{end}}
 {{range $d.PreviousSubmission.Links}}<p>{{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}}</p>{{end}}
 </div>{{end}}
 {{if $d.Editable}}
@@ -51,7 +51,7 @@
 <p class="muted">新しい版は提出物一式として固定されます。何も変えなければ前版のファイル・リンクをそのまま引き継ぎます。差し替えるファイルは代わりを選んでください（チェックより優先されます）。外すものはチェックを外してください。リンクは保存先だけを引き継ぎ、内容は固定されません。リンクを差し替えるときは古い方を外して下に新しい保存先を入れてください。</p>
 {{range .Files}}
 <div class="activity-item">
-<label style="font-weight:normal"><input type="checkbox" name="keep_file_id" value="{{.ID}}" checked> 残す：<strong>{{.FileName}}</strong> <span class="muted">{{fileSize .Size}}／SHA-256 {{.SHA256}}</span></label>
+{{if .IsHidden}}<p class="muted">{{hiddenText .AccidentHiding}}（提出ファイルID {{.ID}}／案件ID {{$c.ID}}）。新しい版へは引き継がれません。代わりが必要なら下で選んでください。</p>{{else}}<label style="font-weight:normal"><input type="checkbox" name="keep_file_id" value="{{.ID}}" checked> 残す：<strong>{{.FileName}}</strong> <span class="muted">{{fileSize .Size}}／SHA-256 {{.SHA256}}</span></label>{{end}}
 <label>このファイルを差し替える（任意）</label>
 <input type="file" name="replace_file_{{.ID}}" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.csv,.png,.jpg,.jpeg,.gif">
 </div>
@@ -186,7 +186,7 @@
 {{range $d.Submissions}}
 <div class="card"><p><strong>第{{.Version}}版</strong>{{if .Proxy}} <span class="badge">代理登録</span>{{end}} ／ {{if .Proxy}}登録者：{{end}}{{.SubmittedByName}} ／ {{jstTime .CreatedAt}}{{if .Proxy}}{{if .ReceivedAt}}／受領：{{jstTime .ReceivedAt}}（{{.ReceivedMethodLabel}}）{{else}}／受領日時・手段の記録なし（旧版）{{end}}{{end}}</p>
 {{if .Note}}<p>{{.Note}}</p>{{end}}
-{{range .Files}}<p><a href="/cases/{{$c.ID}}/recipients/{{$d.Recipient.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}{{if .Carried}}／前版から引き継ぎ{{end}}／SHA-256 {{.SHA256}}</span></p>{{end}}
+{{range .Files}}{{if .IsHidden}}<p class="muted">{{hiddenText .AccidentHiding}}（提出ファイルID {{.ID}}／案件ID {{$c.ID}}）</p>{{else}}<p><a href="/cases/{{$c.ID}}/recipients/{{$d.Recipient.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}{{if .Carried}}／前版から引き継ぎ{{end}}／SHA-256 {{.SHA256}}／提出ファイルID {{.ID}}／案件ID {{$c.ID}}</span></p>{{end}}{{end}}
 {{range .Links}}<p>{{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}} <span class="muted">（{{if .Carried}}前版から引き継ぎ／{{end}}内容は固定されません）</span></p>{{end}}
 </div>{{else}}<p class="muted">まだ提出はありません。</p>{{end}}
 {{end}}

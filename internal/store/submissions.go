@@ -31,6 +31,13 @@ func (s *Store) CreateSubmissionRecord(recipientID, submittedBy int64, note stri
 	if len(files) == 0 && len(links) == 0 {
 		return model.Submission{}, ErrEmptySubmission
 	}
+	for _, f := range files {
+		// A hidden file arrives masked (no storage name); it must
+		// never be carried into a new version (accident.go).
+		if f.IsHidden() || f.StorageName == "" {
+			return model.Submission{}, errors.New("submission file has no stored bytes")
+		}
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return model.Submission{}, err
@@ -127,7 +134,8 @@ func (s *Store) listSubmissions(where string, args ...any) ([]model.Submission, 
 		return out, nil
 	}
 	// LAN-scale data: fetch child rows and attach only selected IDs.
-	frows, err := s.db.Query(`SELECT id,submission_id,file_name,content_type,size,storage_name,sha256,carried FROM submission_files ORDER BY id`)
+	frows, err := s.db.Query(`SELECT f.id,f.submission_id,f.file_name,f.content_type,f.size,f.storage_name,f.sha256,f.carried, ` + hidingSelect("f") + `
+		FROM submission_files f LEFT JOIN users hu ON hu.id = f.hidden_by ORDER BY f.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -135,10 +143,14 @@ func (s *Store) listSubmissions(where string, args ...any) ([]model.Submission, 
 	for frows.Next() {
 		var f model.SubmissionFile
 		var carried int
-		if err := frows.Scan(&f.ID, &f.SubmissionID, &f.FileName, &f.ContentType, &f.Size, &f.StorageName, &f.SHA256, &carried); err != nil {
+		var hs hidingScan
+		if err := frows.Scan(&f.ID, &f.SubmissionID, &f.FileName, &f.ContentType, &f.Size, &f.StorageName, &f.SHA256, &carried,
+			&hs.hidden, &f.HiddenBy, &f.HiddenReasonCategory, &hs.purged, &f.HiddenByName); err != nil {
 			return nil, err
 		}
 		f.Carried = carried != 0
+		hs.apply(&f.AccidentHiding)
+		maskHiddenFile(&f) // accident hiding: tombstone only (accident.go)
 		if i, ok := index[f.SubmissionID]; ok {
 			out[i].Files = append(out[i].Files, f)
 		}
@@ -178,10 +190,15 @@ func (s *Store) ListAllSubmissions() ([]model.Submission, error) {
 func (s *Store) GetSubmissionFile(id int64) (model.SubmissionFile, error) {
 	var f model.SubmissionFile
 	var carried int
-	err := s.db.QueryRow(`SELECT f.id,f.submission_id,f.file_name,f.content_type,f.size,f.storage_name,f.sha256,f.carried,r.case_id,r.id,s.version
-		FROM submission_files f JOIN submissions s ON s.id=f.submission_id JOIN case_recipients r ON r.id=s.case_recipient_id WHERE f.id=?`, id).
-		Scan(&f.ID, &f.SubmissionID, &f.FileName, &f.ContentType, &f.Size, &f.StorageName, &f.SHA256, &carried, &f.CaseID, &f.CaseRecipientID, &f.Version)
+	var hs hidingScan
+	err := s.db.QueryRow(`SELECT f.id,f.submission_id,f.file_name,f.content_type,f.size,f.storage_name,f.sha256,f.carried,r.case_id,r.id,s.version, `+hidingSelect("f")+`
+		FROM submission_files f JOIN submissions s ON s.id=f.submission_id JOIN case_recipients r ON r.id=s.case_recipient_id
+		LEFT JOIN users hu ON hu.id = f.hidden_by WHERE f.id=?`, id).
+		Scan(&f.ID, &f.SubmissionID, &f.FileName, &f.ContentType, &f.Size, &f.StorageName, &f.SHA256, &carried, &f.CaseID, &f.CaseRecipientID, &f.Version,
+			&hs.hidden, &f.HiddenBy, &f.HiddenReasonCategory, &hs.purged, &f.HiddenByName)
 	f.Carried = carried != 0
+	hs.apply(&f.AccidentHiding)
+	maskHiddenFile(&f)
 	return f, err
 }
 

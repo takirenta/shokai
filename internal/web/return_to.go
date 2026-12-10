@@ -39,6 +39,7 @@ var returnToPaths = []*regexp.Regexp{
 	regexp.MustCompile(`^/handover/export\.csv$`),
 	regexp.MustCompile(`^/filters/[0-9]+/apply$`),
 	regexp.MustCompile(`^/admin/(users|orgs)(/new|/[0-9]+/edit)?$`),
+	regexp.MustCompile(`^/admin/(users/import|orgs/external/import)$`),
 }
 
 // safeReturnTo validates a raw next value and returns the local

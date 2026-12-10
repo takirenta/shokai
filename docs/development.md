@@ -119,7 +119,7 @@ SHOKAI_DEV_AUTH=1 ./shokai serve -seed
 ## ディレクトリ構成
 
 ```
-cmd/shokai/          エントリポイント（serve / seed / create-admin / reset-password サブコマンド）
+cmd/shokai/          エントリポイント（serve / seed / create-admin / reset-password / backup / check / version / purge-hidden）
 internal/auth/       パスワードハッシュ（Argon2id）とパスワードポリシー
 internal/model/      ドメインの型とステータス定義・日本語ラベル
 internal/store/      データ層（SQLite、マイグレーション、クエリ、シード）
@@ -143,3 +143,15 @@ make clean   # バイナリと DB を削除
 ## マイグレーションの追加
 
 `internal/store/migrations/` に `0004_xxx.sql` のような連番ファイルを追加してください。起動時に未適用分が自動で適用され、`schema_migrations` テーブルに記録されます。適用済みファイルの内容は変更しないでください。
+
+## バージョンの刻印（リリースビルド）
+
+通常のビルドは `shokai version` で正直に `dev` と表示します（Goツールチェーンが記録したコミットと dirty 印があれば併記）。リリースビルドではリンカで版を刻みます。`Commit` は任意で、gitチェックアウトの外でビルドするときだけ要ります。
+
+```sh
+CGO_ENABLED=0 go build -ldflags "-X shokai/internal/version.Version=vX.Y.Z" -o shokai ./cmd/shokai
+# 任意: -X shokai/internal/version.Commit=<完全なSHA> も同じ -ldflags の中に足す
+./shokai version
+```
+
+運用コマンド（`backup`／`check`／`purge-hidden`）の使い方は各コマンドの `-h` と `docs/install.md` を参照してください。

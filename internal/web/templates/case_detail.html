@@ -95,6 +95,14 @@
       {{else}}
       <p class="muted">添付ファイルはありません。</p>
       {{end}}
+      {{range .Data.DeletedAttachments}}
+      <p class="muted">削除済み：{{.FileName}}（{{.UploaderName}}／削除 {{jstTime .DeletedAt}}）
+        <form method="post" action="/cases/{{$c.ID}}/attachments/{{.ID}}/restore" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <button class="btn small sub" type="submit">復元する</button>
+        </form>
+      </p>
+      {{end}}
       {{if .Data.CanUpload}}
       <form method="post" action="/cases/{{$c.ID}}/attachments" enctype="multipart/form-data">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
@@ -120,7 +128,7 @@
         {{if not $c.IsForm}}<td>{{with index $.Data.LatestSubmissions $recRow.ID}}
           <strong>第{{.Version}}版</strong>{{if .Proxy}} <span class="badge">代理登録</span>{{end}}<br>{{if .Proxy}}登録者：{{end}}{{.SubmittedByName}}<br><span class="muted">{{jstTime .CreatedAt}}{{if .Proxy}}{{if .ReceivedAt}}<br>受領：{{jstTime .ReceivedAt}}（{{.ReceivedMethodLabel}}）{{else}}<br>受領記録なし（旧版）{{end}}{{end}}</span>
           {{if .Note}}<br>{{.Note}}{{end}}
-          {{range .Files}}<br><a href="/cases/{{$c.ID}}/recipients/{{$recRow.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}{{if .Carried}}／前版から引き継ぎ{{end}}</span>{{end}}
+          {{range .Files}}<br>{{if .IsHidden}}<span class="muted">{{hiddenText .AccidentHiding}}（提出ファイルID {{.ID}}／案件ID {{$c.ID}}）</span>{{else}}<a href="/cases/{{$c.ID}}/recipients/{{$recRow.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}{{if .Carried}}／前版から引き継ぎ{{end}}／提出ファイルID {{.ID}}／案件ID {{$c.ID}}</span>{{end}}{{end}}
           {{range .Links}}<br>{{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}}{{end}}
           {{else}}<span class="muted">－</span>{{end}}</td>{{end}}
         <td>
@@ -253,7 +261,7 @@
           <strong>{{.AuthorName}}</strong>
           <span class="muted">{{.CreatedAt.Format "2006-01-02 15:04"}}</span>
         </p>
-        <p class="activity-body">{{.Body}}</p>
+        <p class="activity-body">{{if .IsHidden}}{{hiddenText .AccidentHiding}}{{else}}{{.Body}}{{end}} <span class="muted">（コメントID {{.ID}}／案件ID {{$c.ID}}）</span></p>
       </div>
       {{else}}
       <p class="muted">まだ投稿はありません。</p>
@@ -278,7 +286,7 @@
           {{if eq .Kind "log"}}<span class="badge">履歴</span>{{end}}
           {{if .Scope}}<span class="badge reviewing">{{.Scope}}</span>{{end}}
         </p>
-        <p class="activity-body">{{.Text}}</p>
+        <p class="activity-body">{{.Text}}{{if .Ref}} <span class="muted">（{{.Ref}}）</span>{{end}}</p>
       </div>
       {{else}}
       <p class="muted">まだ記録はありません。</p>

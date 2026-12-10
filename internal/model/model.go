@@ -158,6 +158,14 @@ type Organization struct {
 	Active    bool
 	Path      string // e.g. 環境部／環境政策課／企画係
 	CreatedAt time.Time
+
+	// One recorded contact set (migration 0017), external
+	// counterparties only. A record, never an account: nobody logs
+	// in with it and Shokai sends nothing to the address.
+	ContactName       string // 担当者名
+	ContactDepartment string // 担当部署
+	ContactEmail      string
+	ContactPhone      string
 }
 
 func (o Organization) DisplayName() string {
@@ -217,6 +225,10 @@ type User struct {
 	PasswordHash       string
 	MustChangePassword bool
 	Disabled           bool
+	// LastLoginAt is the last successful real login (migration
+	// 0017); zero means never recorded — a new account, or one
+	// that has not logged in since the column existed.
+	LastLoginAt time.Time
 }
 
 // Session is a server-side login session (architecture doc §3.3).
@@ -623,6 +635,10 @@ type Comment struct {
 
 	AuthorName       string
 	RecipientOrgName string // joined; set for thread posts
+
+	// Accident hiding (0018). The one exception to append-only: a
+	// hidden post's Body is blanked by the store, tombstone only.
+	AccidentHiding
 }
 
 // Notification kinds (requirement N-01). The event → recipients
@@ -879,6 +895,9 @@ type SubmissionFile struct {
 	CaseID          int64
 	CaseRecipientID int64
 	Version         int
+	// Accident hiding (0018): when hidden, the store blanks
+	// FileName/ContentType/Size/StorageName/SHA256.
+	AccidentHiding
 }
 
 type SubmissionLink struct {

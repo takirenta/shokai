@@ -1,0 +1,77 @@
+{{define "content"}}
+<h1>利用者CSV取り込み</h1>
+{{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
+
+{{if eq .Data.Stage "upload"}}
+<p class="muted">まず差分だけを表示します。確認して「取り込む」を押すまで、何も変更しません。エラーが1件でもあるファイルは取り込めません（全部か、何もなしかです）。</p>
+<div class="card">
+<h2>CSVの形</h2>
+<p><code>{{.Data.Columns}}</code></p>
+<table>
+<tr><th>列</th><th>内容</th></tr>
+<tr><td>login_id</td><td>ログインID（メールアドレス）。これがキーです。登録済みならその利用者の変更、未登録なら新規作成になります。</td></tr>
+<tr><td>name</td><td>氏名。</td></tr>
+<tr><td>unit_code</td><td>所属部署の部署コード（部署・外部組織管理に表示されています）。自組織の部署だけです。外部組織にアカウントは作りません。</td></tr>
+<tr><td>role</td><td>admin／staff／viewer（管理者／利用者／閲覧者でも書けます）。</td></tr>
+<tr><td>active</td><td>1＝有効、0＝無効化。無効化は 0 の行を書いたときだけ起きます。</td></tr>
+</table>
+<p class="muted">・ファイルにない利用者は変更しません。異動した人だけのファイルでもかまいません。<br>
+・パスワードの列はありません。初期パスワードは利用者ごとにシステムが発行し、取り込み結果に一度だけ表示します（初回ログインで変更が必要です）。<br>
+・文字コードは UTF-8（BOM付きでも可）か Shift_JIS。2MB・5000行まで。見出しはこの5列ちょうどで、順番は問いません。<br>
+・所属部署が変わる利用者が関係者として登録されている案件を持つときは、差分の画面で維持するか外すかを選んでもらいます。<br>
+・組織全体で有効な管理者がいなくなるファイルは取り込めません。自分自身の役割変更・無効化もできません。</p>
+<form method="post" action="/admin/users/import/preview" enctype="multipart/form-data">
+<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+<label>CSVファイル</label><input type="file" name="file" accept=".csv" required>
+<p><button class="btn" type="submit">差分を確認する</button> <a class="btn sub" href="/admin/users">キャンセル</a></p>
+</form>
+</div>
+{{end}}
+
+{{if eq .Data.Stage "preview"}}
+<p>文字コード：{{.Data.Plan.Encoding}}／新規 {{.Data.Plan.Count "new"}}・変更 {{.Data.Plan.Count "update"}}・無効化 {{.Data.Plan.Count "deactivate"}}・変更なし {{.Data.Plan.Count "unchanged"}}・エラー {{.Data.Plan.Count "error"}}</p>
+<p class="muted">ファイルにない利用者は変更しません。関係者の案件は件数だけを表示します（件名は出しません）。</p>
+{{range .Data.Plan.FileErrors}}<p class="error">{{.}}</p>{{end}}
+<form method="post" action="/admin/users/import/apply">
+<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+<input type="hidden" name="token" value="{{.Data.Token}}">
+<table>
+<tr><th>行</th><th>区分</th><th>氏名</th><th>ログインID</th><th>所属部署</th><th>役割</th><th>差分・エラー</th></tr>
+{{range .Data.Plan.Rows}}
+<tr>
+<td>{{.Line}}</td><td>{{.ActionLabel}}</td><td>{{.Name}}</td><td>{{.LoginID}}</td>
+<td>{{if .UnitName}}{{.UnitName}}{{else}}{{.UnitCode}}{{end}}</td><td>{{.RoleLabel}}</td>
+<td>
+{{range .Changes}}<div>{{.}}</div>{{end}}
+{{range .Errors}}<div class="error">{{.}}</div>{{end}}
+{{if .NeedsWatcherChoice}}
+<div>関係者として登録されている案件が {{.WatcherCount}} 件あります。関係者は部署をまたいで案件を読めます。</div>
+<label style="font-weight:normal"><input type="radio" name="watcher_{{.Line}}" value="keep" {{if eq .WatcherAction "keep"}}checked{{end}}> 関係者の登録を維持する</label>
+<label style="font-weight:normal"><input type="radio" name="watcher_{{.Line}}" value="remove" {{if eq .WatcherAction "remove"}}checked{{end}}> 関係者の登録をすべて外す</label>
+{{end}}
+</td>
+</tr>
+{{end}}
+</table>
+{{if .Data.Token}}
+<p><button class="btn" type="submit">この差分で取り込む</button> <a class="btn sub" href="/admin/users/import">選び直す</a></p>
+{{else}}
+<p class="error">エラーがあるため取り込めません。CSVを直して選び直してください。</p>
+<p><a class="btn sub" href="/admin/users/import">選び直す</a></p>
+{{end}}
+</form>
+{{end}}
+
+{{if eq .Data.Stage "result"}}
+<p>取り込みました。新規 {{.Data.Plan.Count "new"}}・変更 {{.Data.Plan.Count "update"}}・無効化 {{.Data.Plan.Count "deactivate"}}・変更なし {{.Data.Plan.Count "unchanged"}}。ファイルになかった利用者は変更していません。</p>
+{{if .Data.Issued}}
+<h2>初期パスワード（この画面で一度だけ）</h2>
+<p class="error">初期パスワードはここにしか表示されません。保存も記録もしていません。本人へ安全な方法で渡してください。初回ログインで変更が必要になります。渡し損ねたら、ユーザー一覧から再発行してください。</p>
+<table>
+<tr><th>氏名</th><th>ログインID</th><th>所属部署</th><th>役割</th><th>初期パスワード</th></tr>
+{{range .Data.Issued}}<tr><td>{{.Name}}</td><td>{{.LoginID}}</td><td>{{.UnitName}}</td><td>{{.RoleLabel}}</td><td><code>{{.Password}}</code></td></tr>{{end}}
+</table>
+{{end}}
+<p><a class="btn" href="/admin/users">ユーザー一覧へ</a></p>
+{{end}}
+{{end}}

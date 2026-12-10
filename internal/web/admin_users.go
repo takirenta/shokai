@@ -29,10 +29,15 @@ import (
 // because the user's server-side sessions are deleted with it.
 
 // adminUsersData loads the list-page context. orgFilter 0 = all
-// organizations. errMsg, when non-empty, is shown on the page (used
-// for guard-rail refusals coming back from a POST action).
+// units; query narrows by name, login ID / email, or user ID.
+// errMsg, when non-empty, is shown on the page (used for guard-rail
+// refusals coming back from a POST action).
 func (srv *Server) adminUsersData(orgFilter int64, errMsg string) (adminUsersData, error) {
-	users, err := srv.store.ListUsersForAdmin()
+	return srv.adminUsersSearch(orgFilter, "", errMsg)
+}
+
+func (srv *Server) adminUsersSearch(orgFilter int64, query, errMsg string) (adminUsersData, error) {
+	users, err := srv.store.SearchUsersForAdmin(query, orgFilter)
 	if err != nil {
 		return adminUsersData{}, err
 	}
@@ -44,12 +49,11 @@ func (srv *Server) adminUsersData(orgFilter int64, errMsg string) (adminUsersDat
 	for _, o := range orgs {
 		orgName[o.ID] = o.DisplayName()
 	}
-	data := adminUsersData{Orgs: orgs, OrgFilter: orgFilter, Error: errMsg}
+	data := adminUsersData{Orgs: orgs, OrgFilter: orgFilter, Query: query, Error: errMsg}
 	for _, u := range users {
-		if orgFilter > 0 && u.OrgID != orgFilter {
-			continue
-		}
-		data.Users = append(data.Users, adminUserRow{User: u, OrgName: orgName[u.OrgID]})
+		data.Users = append(data.Users, adminUserRow{
+			User: u, OrgName: orgName[u.OrgID],
+			Locked: srv.limiter != nil && srv.limiter.lockedUser(u.Email)})
 	}
 	return data, nil
 }
@@ -57,12 +61,14 @@ func (srv *Server) adminUsersData(orgFilter int64, errMsg string) (adminUsersDat
 type adminUserRow struct {
 	model.User
 	OrgName string
+	Locked  bool // login limiter currently locks this login ID somewhere
 }
 
 type adminUsersData struct {
 	Users     []adminUserRow
 	Orgs      []model.Organization
 	OrgFilter int64
+	Query     string
 	Error     string
 }
 
@@ -72,7 +78,7 @@ func (srv *Server) adminListUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orgFilter, _ := strconv.ParseInt(r.URL.Query().Get("org"), 10, 64)
-	data, err := srv.adminUsersData(orgFilter, "")
+	data, err := srv.adminUsersSearch(orgFilter, strings.TrimSpace(r.URL.Query().Get("q")), "")
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "ユーザー一覧の取得に失敗しました")
 		return
@@ -244,9 +250,8 @@ func (srv *Server) adminTargetUser(w http.ResponseWriter, r *http.Request) (mode
 //
 // Guard rails:
 //   - an admin cannot disable their own account;
-//   - the last active administrator of an organization cannot be
-//     disabled (the organization would be left with nobody able to
-//     manage accounts).
+//   - the last active administrator of the whole organization
+//     (all units together) cannot be disabled.
 //
 // Disabling deletes the user's sessions, so a disabled user who is
 // currently logged in is cut off on their very next request.
@@ -268,13 +273,13 @@ func (srv *Server) adminDisableUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if target.Role == model.RoleAdmin {
-		others, err := srv.store.CountActiveAdmins(target.OrgID, target.ID)
+		others, err := srv.store.CountActiveAdmins(target.ID)
 		if err != nil {
 			fail(w, http.StatusInternalServerError, "管理者数の確認に失敗しました")
 			return
 		}
 		if others == 0 {
-			srv.renderAdminUsersError(w, r, "その組織で有効な最後の管理者は無効化できません")
+			srv.renderAdminUsersError(w, r, "組織全体で有効な最後の管理者は無効化できません")
 			return
 		}
 	}
@@ -308,6 +313,28 @@ func (srv *Server) adminEnableUser(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = srv.store.Audit(actor.ID, "auth.user_enable", "user", target.ID,
 		fmt.Sprintf("ユーザーを有効化（%s／%s）", target.Name, target.Email))
+	http.Redirect(w, r, "/admin/users", http.StatusSeeOther)
+}
+
+// adminUnlockUser handles POST /admin/users/{id}/unlock: clear the
+// in-memory login limiter for this login ID, every source address.
+// The limiter is process state (a restart clears it too), so this
+// is the "I mistyped it five times" exit, not a stored flag.
+func (srv *Server) adminUnlockUser(w http.ResponseWriter, r *http.Request) {
+	if !requireRole(w, r, model.RoleAdmin) {
+		return
+	}
+	actor := currentUser(r)
+	target, ok := srv.adminTargetUser(w, r)
+	if !ok {
+		return
+	}
+	n := 0
+	if srv.limiter != nil {
+		n = srv.limiter.unlockUser(target.Email)
+	}
+	_ = srv.store.Audit(actor.ID, "auth.login_unlock", "user", target.ID,
+		fmt.Sprintf("ログインロックを解除（%s／%s、%d件）", target.Name, target.Email, n))
 	http.Redirect(w, r, "/admin/users", http.StatusSeeOther)
 }
 
@@ -387,11 +414,10 @@ func (srv *Server) adminEditUserForm(w http.ResponseWriter, r *http.Request) {
 //
 // Guard rails (enforced server-side, refusals re-render the form):
 //   - an admin cannot change their own role;
-//   - the last active administrator of an organization cannot be
-//     demoted (role changed away from 管理者） or moved to another
-//     organization — either would leave that organization with no
-//     active administrator (extends the round-3 disable guard rail
-//     in adminDisableUser).
+//   - the last active administrator of the whole organization
+//     cannot be demoted (role changed away from 管理者）. Moving them
+//     to another unit is fine: account management is not
+//     unit-scoped, so the organization keeps its administrator.
 //
 // Role and organization are authorization inputs, so changing either
 // invalidates the user's existing sessions: they must log in again
@@ -470,18 +496,14 @@ func (srv *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		renderErr("自分自身の役割は変更できません")
 		return
 	}
-	if target.Role == model.RoleAdmin && !target.Disabled && (roleChanged || orgChanged) {
-		others, err := srv.store.CountActiveAdmins(target.OrgID, target.ID)
+	if target.Role == model.RoleAdmin && !target.Disabled && roleChanged {
+		others, err := srv.store.CountActiveAdmins(target.ID)
 		if err != nil {
 			fail(w, http.StatusInternalServerError, "管理者数の確認に失敗しました")
 			return
 		}
 		if others == 0 {
-			if roleChanged {
-				renderErr("その組織で有効な最後の管理者の役割は変更できません")
-			} else {
-				renderErr("その組織で有効な最後の管理者を別の組織へ移動できません")
-			}
+			renderErr("組織全体で有効な最後の管理者の役割は変更できません")
 			return
 		}
 	}

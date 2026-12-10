@@ -85,9 +85,10 @@ func (s *Store) ListAllAnswers() ([]model.Answer, error) {
 func (s *Store) ListAllCaseComments() ([]model.Comment, error) {
 	rows, err := s.db.Query(`
 		SELECT c.id, c.case_id, COALESCE(c.author_user_id, 0), c.body, c.created_at,
-		       COALESCE(u.name, '')
+		       COALESCE(u.name, ''), ` + hidingSelect("c") + `
 		FROM comments c
 		LEFT JOIN users u ON u.id = c.author_user_id
+		LEFT JOIN users hu ON hu.id = c.hidden_by
 		WHERE c.case_recipient_id IS NULL
 		ORDER BY c.id ASC`)
 	if err != nil {
@@ -98,10 +99,14 @@ func (s *Store) ListAllCaseComments() ([]model.Comment, error) {
 	for rows.Next() {
 		var cm model.Comment
 		var created string
-		if err := rows.Scan(&cm.ID, &cm.CaseID, &cm.AuthorID, &cm.Body, &created, &cm.AuthorName); err != nil {
+		var hs hidingScan
+		if err := rows.Scan(&cm.ID, &cm.CaseID, &cm.AuthorID, &cm.Body, &created, &cm.AuthorName,
+			&hs.hidden, &cm.HiddenBy, &cm.HiddenReasonCategory, &hs.purged, &cm.HiddenByName); err != nil {
 			return nil, err
 		}
 		cm.CreatedAt = ParseTime(created)
+		hs.apply(&cm.AccidentHiding)
+		maskHiddenComment(&cm)
 		out = append(out, cm)
 	}
 	return out, rows.Err()

@@ -8,9 +8,7 @@ import (
 	"embed"
 	"fmt"
 	"path/filepath"
-	"sort"
 	"strconv"
-	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -36,10 +34,15 @@ type Store struct {
 	// (architecture doc §2.1: DB, attachments and logs in one place,
 	// so copying the directory replicates the environment).
 	dir string
+	// path is the database file as given to Open (the admin system
+	// screen and capacity reporting name it).
+	path string
 }
 
 // Open opens (creating if needed) the SQLite database at path and runs
-// all pending migrations.
+// all pending migrations. A database carrying a migration this
+// binary does not know — newer, or unknown at a known number — is
+// refused before any migration runs (migration_state.go).
 func Open(path string) (*Store, error) {
 	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)", path)
 	db, err := sql.Open("sqlite", dsn)
@@ -50,10 +53,23 @@ func Open(path string) (*Store, error) {
 	// the LAN-scale deployment free of "database is locked" noise.
 	db.SetMaxOpenConns(1)
 	if err := db.Ping(); err != nil {
+		db.Close()
 		return nil, fmt.Errorf("ping database: %w", err)
 	}
-	s := &Store{db: db, dir: filepath.Dir(path)}
+	// Refuse an unknown schema before migrate runs — including
+	// creating schema_migrations.
+	state, err := migrationStateOf(db)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	if len(state.Unknown) > 0 {
+		db.Close()
+		return nil, unknownMigrationError(state)
+	}
+	s := &Store{db: db, dir: filepath.Dir(path), path: path}
 	if err := s.migrate(); err != nil {
+		db.Close()
 		return nil, err
 	}
 	return s, nil
@@ -61,6 +77,12 @@ func Open(path string) (*Store, error) {
 
 // DB exposes the raw handle (used by the seed command).
 func (s *Store) DB() *sql.DB { return s.db }
+
+// DBPath returns the database file path as given to Open.
+func (s *Store) DBPath() string { return s.path }
+
+// DataDir returns the data directory (the database file's directory).
+func (s *Store) DataDir() string { return s.dir }
 
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
@@ -75,17 +97,10 @@ func (s *Store) migrate() error {
 		return fmt.Errorf("create schema_migrations: %w", err)
 	}
 
-	entries, err := migrationsFS.ReadDir("migrations")
+	names, err := knownMigrations()
 	if err != nil {
-		return fmt.Errorf("read migrations: %w", err)
+		return err
 	}
-	names := make([]string, 0, len(entries))
-	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".sql") {
-			names = append(names, e.Name())
-		}
-	}
-	sort.Strings(names)
 
 	for _, name := range names {
 		var count int

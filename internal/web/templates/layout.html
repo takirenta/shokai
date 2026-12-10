@@ -101,7 +101,7 @@
     <a href="/handover" data-nav-key="h" aria-keyshortcuts="h" title="引き継ぎ (h)">引き継ぎ</a>
     <a href="/audit">監査ログ</a>
     <a href="/notifications" data-nav-key="i" aria-keyshortcuts="i" title="通知 (i)">通知{{if .UnreadNotifications}}<span class="badge returned">{{.UnreadNotifications}}</span>{{end}}</a>
-    {{if eq .CurrentUser.Role "admin"}}<a href="/admin/users">ユーザー管理</a><a href="/admin/orgs">組織管理</a>{{end}}
+    {{if eq .CurrentUser.Role "admin"}}<a href="/admin/users">ユーザー管理</a><a href="/admin/orgs">組織管理</a><a href="/admin/accidents">事故対応</a><a href="/admin/system">システム</a>{{end}}
     <button type="button" id="shortcut-help-open" aria-keyshortcuts="?" title="キーボード操作 (?)">キー操作</button>
   </nav>
   {{if .DevAuth}}

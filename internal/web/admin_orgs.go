@@ -57,6 +57,8 @@ type adminOrgFormData struct {
 	SortOrder int
 	Active    bool
 	Parents   []model.Organization
+	// One recorded contact set, external rows only (0017).
+	ContactName, ContactDepartment, ContactEmail, ContactPhone string
 }
 
 // adminNewOrgForm serves GET /admin/orgs/new.
@@ -72,6 +74,14 @@ func (srv *Server) adminNewOrgForm(w http.ResponseWriter, r *http.Request) {
 // excludeID is the organization being edited (0 on create); its own
 // current code does not count as a duplicate.
 func (srv *Server) validateOrgForm(name, code string, excludeID int64) string {
+	return srv.validateOrgFields(adminOrgFormData{Name: name, Code: code}, excludeID)
+}
+
+func (srv *Server) validateOrgFields(form adminOrgFormData, excludeID int64) string {
+	name, code := form.Name, form.Code
+	if form.Kind == model.OrgKindExternal && form.ContactEmail != "" && !strings.Contains(form.ContactEmail, "@") {
+		return "連絡先メールアドレスの形を確認してください（記録のみで、送信はしません）"
+	}
 	switch {
 	case name == "":
 		return "組織名を入力してください"
@@ -95,12 +105,12 @@ func (srv *Server) adminCreateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	form := srv.orgForm(parseOrgForm(r, adminOrgFormData{Heading: "部署・外部組織を作成", Action: "/admin/orgs"}))
-	if msg := srv.validateOrgForm(form.Name, form.Code, 0); msg != "" {
+	if msg := srv.validateOrgFields(form, 0); msg != "" {
 		form.Error = msg
 		srv.render(w, r, "admin_org_form.html", "組織を作成", form)
 		return
 	}
-	id, err := srv.store.CreateOrganizationFull(model.Organization{Name: form.Name, Code: form.Code, Kind: form.Kind, ParentID: form.ParentID, SortOrder: form.SortOrder, Active: form.Active})
+	id, err := srv.store.CreateOrganizationFull(form.organization(0))
 	if err != nil {
 		form.Error = "作成に失敗しました。コードの重複、親部署、循環を確認してください"
 		srv.render(w, r, "admin_org_form.html", "組織を作成", form)
@@ -135,7 +145,7 @@ func (srv *Server) adminEditOrgForm(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	srv.render(w, r, "admin_org_form.html", "部署・外部組織を編集", srv.orgForm(adminOrgFormData{Heading: "部署・外部組織を編集", Action: fmt.Sprintf("/admin/orgs/%d", org.ID), Name: org.Name, Code: org.Code, Kind: org.Kind, ParentID: org.ParentID, SortOrder: org.SortOrder, Active: org.Active}))
+	srv.render(w, r, "admin_org_form.html", "部署・外部組織を編集", srv.orgForm(adminOrgFormData{Heading: "部署・外部組織を編集", Action: fmt.Sprintf("/admin/orgs/%d", org.ID), Name: org.Name, Code: org.Code, Kind: org.Kind, ParentID: org.ParentID, SortOrder: org.SortOrder, Active: org.Active, ContactName: org.ContactName, ContactDepartment: org.ContactDepartment, ContactEmail: org.ContactEmail, ContactPhone: org.ContactPhone}))
 }
 
 // adminUpdateOrg handles POST /admin/orgs/{id}.
@@ -153,12 +163,12 @@ func (srv *Server) adminUpdateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	form := srv.orgForm(parseOrgForm(r, adminOrgFormData{Heading: "部署・外部組織を編集", Action: fmt.Sprintf("/admin/orgs/%d", org.ID)}))
-	if msg := srv.validateOrgForm(form.Name, form.Code, org.ID); msg != "" {
+	if msg := srv.validateOrgFields(form, org.ID); msg != "" {
 		form.Error = msg
 		srv.render(w, r, "admin_org_form.html", "組織を編集", form)
 		return
 	}
-	if err := srv.store.UpdateOrganizationFull(model.Organization{ID: org.ID, Name: form.Name, Code: form.Code, Kind: form.Kind, ParentID: form.ParentID, SortOrder: form.SortOrder, Active: form.Active}); err != nil {
+	if err := srv.store.UpdateOrganizationFull(form.organization(org.ID)); err != nil {
 		form.Error = "更新に失敗しました。コードの重複、親部署、循環、アカウントの有無を確認してください"
 		srv.render(w, r, "admin_org_form.html", "組織を編集", form)
 		return
@@ -169,6 +179,10 @@ func (srv *Server) adminUpdateOrg(w http.ResponseWriter, r *http.Request) {
 	}
 	if form.Code != org.Code {
 		changes = append(changes, fmt.Sprintf("団体コード：%s→%s", org.Code, form.Code))
+	}
+	if o := form.organization(org.ID); o.ContactName != org.ContactName || o.ContactDepartment != org.ContactDepartment ||
+		o.ContactEmail != org.ContactEmail || o.ContactPhone != org.ContactPhone {
+		changes = append(changes, "連絡先を変更")
 	}
 	detail := "組織を編集（変更なし）"
 	if len(changes) > 0 {
@@ -203,7 +217,24 @@ func parseOrgForm(r *http.Request, f adminOrgFormData) adminOrgFormData {
 	}
 	f.SortOrder, _ = strconv.Atoi(r.FormValue("sort_order"))
 	f.Active = r.FormValue("active") != "" || r.FormValue("kind") == ""
+	f.ContactName = strings.TrimSpace(r.FormValue("contact_name"))
+	f.ContactDepartment = strings.TrimSpace(r.FormValue("contact_department"))
+	f.ContactEmail = strings.TrimSpace(r.FormValue("contact_email"))
+	f.ContactPhone = strings.TrimSpace(r.FormValue("contact_phone"))
 	return f
+}
+
+// organization is the form as a store row. Contacts belong to
+// external counterparties only, so an internal unit never carries
+// one whatever the form sent.
+func (f adminOrgFormData) organization(id int64) model.Organization {
+	o := model.Organization{ID: id, Name: f.Name, Code: f.Code, Kind: f.Kind,
+		ParentID: f.ParentID, SortOrder: f.SortOrder, Active: f.Active}
+	if f.Kind == model.OrgKindExternal {
+		o.ContactName, o.ContactDepartment = f.ContactName, f.ContactDepartment
+		o.ContactEmail, o.ContactPhone = f.ContactEmail, f.ContactPhone
+	}
+	return o
 }
 
 func (srv *Server) adminImportUnits(w http.ResponseWriter, r *http.Request) {

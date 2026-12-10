@@ -15,13 +15,13 @@ import (
 
 var ErrInvalidOrganization = errors.New("invalid organization")
 
-const organizationSelect = `SELECT id, name, code, kind, COALESCE(parent_id,0), sort_order, active, path, created_at FROM organizations`
+const organizationSelect = `SELECT id, name, code, kind, COALESCE(parent_id,0), sort_order, active, path, created_at, contact_name, contact_department, contact_email, contact_phone FROM organizations`
 
 func scanOrganization(row interface{ Scan(...any) error }) (model.Organization, error) {
 	var o model.Organization
 	var active int
 	var created string
-	err := row.Scan(&o.ID, &o.Name, &o.Code, &o.Kind, &o.ParentID, &o.SortOrder, &active, &o.Path, &created)
+	err := row.Scan(&o.ID, &o.Name, &o.Code, &o.Kind, &o.ParentID, &o.SortOrder, &active, &o.Path, &created, &o.ContactName, &o.ContactDepartment, &o.ContactEmail, &o.ContactPhone)
 	o.Active = active != 0
 	o.CreatedAt = ParseTime(created)
 	if o.Path == "" {
@@ -31,7 +31,11 @@ func scanOrganization(row interface{ Scan(...any) error }) (model.Organization, 
 }
 
 func (s *Store) listOrganizationsRaw() ([]model.Organization, error) {
-	rows, err := s.db.Query(organizationSelect + ` ORDER BY sort_order, id`)
+	return listOrganizationsRaw(s.db)
+}
+
+func listOrganizationsRaw(q querier) ([]model.Organization, error) {
+	rows, err := q.Query(organizationSelect + ` ORDER BY sort_order, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -189,8 +193,8 @@ func (s *Store) CreateOrganizationFull(o model.Organization) (int64, error) {
 	if o.Active {
 		active = 1
 	}
-	res, err := s.db.Exec(`INSERT INTO organizations(name,code,kind,parent_id,sort_order,active,path) VALUES(?,?,?,?,?,?,?)`,
-		o.Name, o.Code, o.Kind, parent, o.SortOrder, active, o.Name)
+	res, err := s.db.Exec(`INSERT INTO organizations(name,code,kind,parent_id,sort_order,active,path,contact_name,contact_department,contact_email,contact_phone) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		o.Name, o.Code, o.Kind, parent, o.SortOrder, active, o.Name, o.ContactName, o.ContactDepartment, o.ContactEmail, o.ContactPhone)
 	if err != nil {
 		return 0, fmt.Errorf("create organization: %w", err)
 	}
@@ -210,8 +214,8 @@ func (s *Store) UpdateOrganizationFull(o model.Organization) error {
 	if o.Active {
 		active = 1
 	}
-	if _, err := s.db.Exec(`UPDATE organizations SET name=?,code=?,kind=?,parent_id=?,sort_order=?,active=? WHERE id=?`,
-		o.Name, o.Code, o.Kind, parent, o.SortOrder, active, o.ID); err != nil {
+	if _, err := s.db.Exec(`UPDATE organizations SET name=?,code=?,kind=?,parent_id=?,sort_order=?,active=?,contact_name=?,contact_department=?,contact_email=?,contact_phone=? WHERE id=?`,
+		o.Name, o.Code, o.Kind, parent, o.SortOrder, active, o.ContactName, o.ContactDepartment, o.ContactEmail, o.ContactPhone, o.ID); err != nil {
 		return err
 	}
 	return s.refreshOrganizationPaths()

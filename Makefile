@@ -6,11 +6,14 @@
 BINARY := shokai
 DB     := shokai.db
 ADDR   := :8080
+# Release builds may set VERSION=v0.2.0; unstamped builds report dev/VCS.
+VERSION ?=
+LDFLAGS := $(if $(VERSION),-X shokai/internal/version.Version=$(VERSION),)
 
 .PHONY: build run seed demo clean fmt vet
 
 build:
-	CGO_ENABLED=0 go build -o $(BINARY) ./cmd/shokai
+	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/shokai
 
 run: build
 	./$(BINARY) serve -addr $(ADDR) -db $(DB)

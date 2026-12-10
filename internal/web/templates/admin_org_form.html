@@ -7,5 +7,11 @@
 <label>親部署（自組織の部署のみ。階層がなければ「なし」）</label><select name="parent_id"><option value="0">なし（最上位）</option>{{$p:=.Data.ParentID}}{{range .Data.Parents}}<option value="{{.ID}}" {{if eq .ID $p}}selected{{end}}>{{.DisplayName}}{{if not .Active}}（廃止）{{end}}</option>{{end}}</select>
 <label>表示順</label><input type="number" name="sort_order" value="{{.Data.SortOrder}}">
 <label><input type="checkbox" name="active" value="1" {{if .Data.Active}}checked{{end}}> 有効（外すと廃止。過去案件には残り、新規割当には出ません）</label>
+<fieldset><legend>連絡先（外部組織のみ・1件。記録のみで、アカウントは作らず、送信もしません）</legend>
+<label>担当部署</label><input type="text" name="contact_department" value="{{.Data.ContactDepartment}}">
+<label>担当者名</label><input type="text" name="contact_name" value="{{.Data.ContactName}}">
+<label>メールアドレス</label><input type="text" name="contact_email" value="{{.Data.ContactEmail}}">
+<label>電話</label><input type="text" name="contact_phone" value="{{.Data.ContactPhone}}">
+</fieldset>
 <p><button class="btn" type="submit">保存する</button> <a class="btn sub" href="/admin/orgs">キャンセル</a></p></form></div>
 {{end}}

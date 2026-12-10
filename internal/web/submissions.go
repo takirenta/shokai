@@ -282,6 +282,10 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 				}
 				uploaded[len(files)] = true
 				files = append(files, f)
+			} else if old.IsHidden() {
+				// Accident-hidden bytes never carry into a new
+				// version, marker or no marker; a replacement
+				// upload above is the way back (accident.go).
 			} else if !setPresent || keepFiles[old.ID] {
 				carried := old
 				carried.ID, carried.SubmissionID, carried.Carried = 0, 0, true
@@ -395,7 +399,7 @@ func (srv *Server) downloadSubmissionFile(w http.ResponseWriter, r *http.Request
 		return
 	}
 	f, err := srv.store.GetSubmissionFile(fid)
-	if err != nil || f.CaseID != caseID || f.CaseRecipientID != rid {
+	if err != nil || f.CaseID != caseID || f.CaseRecipientID != rid || f.IsHidden() {
 		fail(w, 404, "提出ファイルが見つかりません")
 		return
 	}
@@ -477,6 +481,12 @@ func (srv *Server) downloadSubmissionsZIP(w http.ResponseWriter, r *http.Request
 			formatTimeCSV(latest.CreatedAt), map[bool]string{true: "代理登録", false: ""}[latest.Proxy],
 			formatTimeCSV(latest.ReceivedAt), latest.ReceivedMethodLabel())
 		for _, f := range latest.Files {
+			if f.IsHidden() {
+				// Tombstone in the manifest, no bytes, no name,
+				// no hash — and not a "missing file" failure.
+				_ = mw.Write(append(append([]string{}, base...), "ファイル（"+hiddenText(f.AccidentHiding)+"）", "", "", "", "", ""))
+				continue
+			}
 			name := fmt.Sprintf("%s/%d_%s/v%d/%d_%s", c.UID(), rec.ID, safeZIPPart(rec.OrgName), latest.Version, f.ID, safeZIPPart(f.FileName))
 			items = append(items, item{name, srv.store.AttachmentFilePath(id, f.StorageName)})
 			_ = mw.Write(append(append([]string{}, base...), "ファイル", map[bool]string{true: "引き継ぎ", false: ""}[f.Carried], f.FileName, "", f.SHA256, name))

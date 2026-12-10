@@ -31,6 +31,8 @@ type Server struct {
 	devAuth   bool
 	limiter   *loginLimiter
 	dummyHash string
+	// CSV import previews held server-side (accounts_import.go).
+	imports importPreviews
 }
 
 // New parses templates and returns a Server.
@@ -79,6 +81,11 @@ func New(st *store.Store) (*Server, error) {
 			}
 			return t.In(jst).Format("2006-01-02 15:04")
 		},
+		"contactLine": func(o model.Organization) string {
+			return store.ContactLine(o.ContactName, o.ContactDepartment, o.ContactEmail, o.ContactPhone)
+		},
+		"hiddenText": hiddenText, "hideCategoryLabel": model.HideReasonCategoryLabel,
+		"caseStatusLabel": model.CaseStatusLabel,
 		"fileSize": func(n int64) string {
 			switch {
 			case n < 1024:
@@ -97,7 +104,7 @@ func New(st *store.Store) (*Server, error) {
 		"answer.html", "submission.html", "aggregate.html", "audit.html", "password.html", "reminders.html", "handover.html",
 		"notifications.html",
 		"admin_users.html", "admin_user_new.html", "admin_user_created.html", "admin_user_edit.html",
-		"admin_orgs.html", "admin_org_form.html",
+		"admin_orgs.html", "admin_org_form.html", "admin_user_import.html", "admin_external_import.html", "admin_system.html", "admin_accidents.html",
 	}
 	tmpl := map[string]*template.Template{}
 	for _, page := range pages {
@@ -133,10 +140,7 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/dashboard", http.StatusFound)
 	})
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		fmt.Fprintln(w, "ok")
-	})
+	mux.HandleFunc("GET /healthz", srv.healthz) // system.go: asks the DB, says ok/ng only
 	mux.HandleFunc("GET /dashboard", srv.dashboard)
 	mux.HandleFunc("GET /cases", srv.listCases)
 	mux.HandleFunc("POST /filters", srv.saveFilter)
@@ -161,6 +165,7 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /cases/{id}/attachments", srv.uploadAttachment)
 	mux.HandleFunc("GET /cases/{id}/attachments/{aid}/download", srv.downloadAttachment)
 	mux.HandleFunc("POST /cases/{id}/attachments/{aid}/delete", srv.deleteAttachment)
+	mux.HandleFunc("POST /cases/{id}/attachments/{aid}/restore", srv.restoreAttachment)
 	mux.HandleFunc("POST /cases/{id}/status", srv.updateCaseStatus)
 	mux.HandleFunc("POST /cases/{id}/comments", srv.addComment)
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/comments", srv.addAssignmentComment)
@@ -196,6 +201,11 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/users/{id}/disable", srv.adminDisableUser)
 	mux.HandleFunc("POST /admin/users/{id}/enable", srv.adminEnableUser)
 	mux.HandleFunc("POST /admin/users/{id}/reset-password", srv.adminResetUserPassword)
+	mux.HandleFunc("POST /admin/users/{id}/unlock", srv.adminUnlockUser)
+	// Admin: CSV imports, preview first (handlers in accounts_import.go).
+	mux.HandleFunc("GET /admin/users/import", srv.adminUserImportForm)
+	mux.HandleFunc("POST /admin/users/import/preview", srv.adminUserImportPreview)
+	mux.HandleFunc("POST /admin/users/import/apply", srv.adminUserImportApply)
 	mux.HandleFunc("GET /admin/users/{id}/edit", srv.adminEditUserForm)
 	mux.HandleFunc("POST /admin/users/{id}", srv.adminUpdateUser)
 	// Admin: organization management (handlers in admin_orgs.go, admin role only).
@@ -203,8 +213,19 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /admin/orgs/new", srv.adminNewOrgForm)
 	mux.HandleFunc("POST /admin/orgs", srv.adminCreateOrg)
 	mux.HandleFunc("POST /admin/orgs/import", srv.adminImportUnits)
+	mux.HandleFunc("GET /admin/orgs/external/import", srv.adminExternalImportForm)
+	mux.HandleFunc("POST /admin/orgs/external/import/preview", srv.adminExternalImportPreview)
+	mux.HandleFunc("POST /admin/orgs/external/import/apply", srv.adminExternalImportApply)
 	mux.HandleFunc("GET /admin/orgs/{id}/edit", srv.adminEditOrgForm)
 	mux.HandleFunc("POST /admin/orgs/{id}", srv.adminUpdateOrg)
+	// Admin: accident exit (handlers in accident.go). Exact reported
+	// IDs and orphaned-case UIDs only; no case content is listed.
+	mux.HandleFunc("GET /admin/accidents", srv.adminAccidents)
+	mux.HandleFunc("POST /admin/accidents/lookup", srv.adminAccidentLookup)
+	mux.HandleFunc("POST /admin/accidents/hide", srv.adminAccidentHide)
+	mux.HandleFunc("POST /admin/accidents/orphaned/{id}/reassign", srv.adminReassignOrphaned)
+	// Admin: system screen (handler in system.go; read-only).
+	mux.HandleFunc("GET /admin/system", srv.adminSystem)
 	// Authentication routes (handlers in auth.go).
 	mux.HandleFunc("GET /login", srv.loginForm)
 	mux.HandleFunc("POST /login", srv.login)

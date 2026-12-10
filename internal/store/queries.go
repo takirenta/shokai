@@ -637,11 +637,12 @@ func (s *Store) AddAssignmentComment(caseID, recipientID, authorID int64, body s
 	return res.LastInsertId()
 }
 
-const commentSelect = `
+var commentSelect = `
 SELECT c.id, c.case_id, COALESCE(c.case_recipient_id, 0), COALESCE(c.author_user_id, 0),
-       c.body, c.created_at, COALESCE(u.name, ''), COALESCE(NULLIF(o.path,''), o.name, '')
+       c.body, c.created_at, COALESCE(u.name, ''), COALESCE(NULLIF(o.path,''), o.name, ''), ` + hidingSelect("c") + `
 FROM comments c
 LEFT JOIN users u ON u.id = c.author_user_id
+LEFT JOIN users hu ON hu.id = c.hidden_by
 LEFT JOIN case_recipients r ON r.id = c.case_recipient_id
 LEFT JOIN organizations o ON o.id = r.org_id`
 
@@ -650,11 +651,15 @@ func scanComments(rows *sql.Rows) ([]model.Comment, error) {
 	for rows.Next() {
 		var cm model.Comment
 		var created string
+		var hs hidingScan
 		if err := rows.Scan(&cm.ID, &cm.CaseID, &cm.RecipientID, &cm.AuthorID,
-			&cm.Body, &created, &cm.AuthorName, &cm.RecipientOrgName); err != nil {
+			&cm.Body, &created, &cm.AuthorName, &cm.RecipientOrgName,
+			&hs.hidden, &cm.HiddenBy, &cm.HiddenReasonCategory, &hs.purged, &cm.HiddenByName); err != nil {
 			return nil, err
 		}
 		cm.CreatedAt = ParseTime(created)
+		hs.apply(&cm.AccidentHiding)
+		maskHiddenComment(&cm) // accident hiding: tombstone only (accident.go)
 		out = append(out, cm)
 	}
 	return out, rows.Err()

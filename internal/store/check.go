@@ -1,0 +1,273 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// `shokai check`: is this data directory sound, asked read-only.
+//
+// The database is opened mode=ro and never migrated, so check is
+// safe to run from cron against a live server, against a backup
+// snapshot, and against a database newer than the binary (which it
+// reports instead of refusing the way Open does). What it verifies:
+//
+//   - SQLite integrity_check and foreign_key_check;
+//   - migration state (pending is a warning — serve would apply
+//     them; unknown/newer is a problem, and file checks are then
+//     skipped because the schema is not this binary's to interpret);
+//   - every referenced file exists, is a regular file, and has the
+//     recorded size; submission files also have their recorded
+//     SHA-256. Attachments recorded no hash at upload, so size is
+//     all that can be verified for them — the report counts them
+//     separately rather than implying more was checked;
+//   - files on disk no row points at (orphans). An upload in flight
+//     at this instant looks like one, since bytes are written before
+//     the row; re-running settles it.
+//   - capacity: database, WAL, attachments, disk left.
+//
+// Problems make the command exit nonzero; warnings do not.
+
+// CheckOptions tunes Check.
+type CheckOptions struct {
+	// Quick skips integrity_check and SHA-256 hashing (existence,
+	// size, orphans, foreign keys and migration state still run).
+	Quick bool
+}
+
+// CheckReport is the whole result; the CLI prints it, tests read it.
+type CheckReport struct {
+	DBPath     string
+	Migrations MigrationState
+	Problems   []string
+	Warnings   []string
+	// FilesReferenced / FilesOK count distinct referenced files;
+	// HashesVerified those whose SHA-256 was checked and matched,
+	// SizeOnly those with no recorded hash. SkippedEmpty counts rows
+	// whose bytes were deliberately purged (storage_name = '').
+	FilesReferenced int
+	FilesOK         int
+	HashesVerified  int
+	SizeOnly        int
+	SkippedEmpty    int
+	Orphans         int
+	IntegrityOK     bool
+	IntegrityRan    bool
+	Capacity        Capacity
+}
+
+// OK reports whether no problem was found.
+func (r *CheckReport) OK() bool { return len(r.Problems) == 0 }
+
+// Check examines the database at dbPath and the attachments beside
+// it, read-only.
+func Check(dbPath string, opts CheckOptions) (*CheckReport, error) {
+	db, err := openReadOnly(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return checkDB(db, dbPath, opts)
+}
+
+func checkDB(db *sql.DB, dbPath string, opts CheckOptions) (*CheckReport, error) {
+	report := &CheckReport{DBPath: dbPath}
+	dataDir := filepath.Dir(dbPath)
+	onDisk, err := scanAttachments(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("attachments を読めません: %w", err)
+	}
+	report.Capacity = capacityOf(dbPath, onDisk)
+
+	state, err := migrationStateOf(db)
+	if err != nil {
+		return nil, err
+	}
+	report.Migrations = state
+	if !state.Recorded {
+		report.Problems = append(report.Problems,
+			"schema_migrations がありません。Shokai のデータベースではないか、空のファイルです")
+	}
+	if len(state.Unknown) > 0 {
+		report.Problems = append(report.Problems, unknownMigrationError(state).Error())
+	}
+	if len(state.Pending) > 0 && state.Recorded {
+		report.Warnings = append(report.Warnings, fmt.Sprintf(
+			"未適用のマイグレーションが %d 件あります（%s）。serve の起動時に適用されます。check では適用していません",
+			len(state.Pending), strings.Join(state.Pending, ", ")))
+	}
+
+	if !opts.Quick {
+		report.IntegrityRan = true
+		rows, err := db.Query(`PRAGMA integrity_check`)
+		if err != nil {
+			report.Problems = append(report.Problems, "integrity_check を実行できません: "+err.Error())
+		} else {
+			report.IntegrityOK = true
+			for rows.Next() {
+				var line string
+				if err := rows.Scan(&line); err != nil {
+					report.Problems = append(report.Problems, "integrity_check: "+err.Error())
+					report.IntegrityOK = false
+					break
+				}
+				if line != "ok" {
+					report.IntegrityOK = false
+					report.Problems = append(report.Problems, "integrity_check: "+line)
+				}
+			}
+			rows.Close()
+		}
+	}
+	if rows, err := db.Query(`PRAGMA foreign_key_check`); err != nil {
+		report.Problems = append(report.Problems, "foreign_key_check を実行できません: "+err.Error())
+	} else {
+		for rows.Next() {
+			var table, parent string
+			var rowid sql.NullInt64
+			var fkid int64
+			if err := rows.Scan(&table, &rowid, &parent, &fkid); err != nil {
+				report.Problems = append(report.Problems, "foreign_key_check: "+err.Error())
+				break
+			}
+			report.Problems = append(report.Problems, fmt.Sprintf(
+				"外部キー違反: %s の rowid %d が指す %s の行がありません", table, rowid.Int64, parent))
+		}
+		rows.Close()
+	}
+
+	if !state.Recorded || len(state.Unknown) > 0 {
+		// The schema is not this binary's to interpret; saying the
+		// files are fine would be a guess.
+		report.Warnings = append(report.Warnings,
+			"スキーマが分からないため、ファイルの照合は行っていません")
+		return report, nil
+	}
+
+	inv, err := collectFileRefs(db)
+	if err != nil {
+		return nil, err
+	}
+	report.Problems = append(report.Problems, inv.Problems...)
+	report.SkippedEmpty = inv.SkippedEmpty
+	report.FilesReferenced = len(inv.Refs)
+	for _, ref := range inv.sorted() {
+		if checkOneFile(report, dataDir, ref, opts.Quick) {
+			report.FilesOK++
+		}
+	}
+	orphans := orphansOf(inv, onDisk)
+	report.Orphans = len(orphans)
+	for _, f := range orphans {
+		note := ""
+		if f.Note != "" {
+			note = "（" + f.Note + "）"
+		}
+		report.Problems = append(report.Problems, fmt.Sprintf(
+			"孤立ファイル: %s%s。どの行からも参照されていません（アップロード中・中断、手作業のコピーなど）。再実行しても残るなら、内容を確認してから手で移すか消してください",
+			f.Rel, note))
+	}
+	return report, nil
+}
+
+// checkOneFile verifies one referenced file, appending problems.
+// It returns whether the file passed everything that ran.
+func checkOneFile(report *CheckReport, dataDir string, ref *fileRef, quick bool) bool {
+	fi, err := statReferenced(dataDir, ref)
+	if err != nil {
+		if os.IsNotExist(err) {
+			report.Problems = append(report.Problems, fmt.Sprintf(
+				"ファイルがありません: %s（%s）", ref.Rel, ref.describe()))
+		} else {
+			report.Problems = append(report.Problems, fmt.Sprintf(
+				"ファイルを読めません: %s（%s）: %v", ref.Rel, ref.describe(), err))
+		}
+		return false
+	}
+	ok := true
+	if fi.Size() != ref.Size {
+		report.Problems = append(report.Problems, fmt.Sprintf(
+			"サイズが記録と違います: %s（%s）記録 %d バイト、実際 %d バイト",
+			ref.Rel, ref.describe(), ref.Size, fi.Size()))
+		ok = false
+	}
+	if ref.SHA256 == "" {
+		report.SizeOnly++
+		return ok
+	}
+	if quick {
+		return ok
+	}
+	sum, _, err := hashFile(filepath.Join(dataDir, filepath.FromSlash(ref.Rel)))
+	if err != nil {
+		report.Problems = append(report.Problems, fmt.Sprintf(
+			"ファイルを読めません: %s（%s）: %v", ref.Rel, ref.describe(), err))
+		return false
+	}
+	if sum != ref.SHA256 {
+		report.Problems = append(report.Problems, fmt.Sprintf(
+			"SHA-256 が記録と違います: %s（%s）。提出後に中身が変わったか、壊れています",
+			ref.Rel, ref.describe()))
+		return false
+	}
+	report.HashesVerified++
+	return ok
+}
+
+// SystemStatus is the admin screen's light summary: migration state,
+// capacity, and file existence/size/orphan counts from the live
+// database. No integrity_check and no hashing — a page load must not
+// read every byte Shokai holds; the screen points at `shokai check`
+// for the full pass.
+type SystemStatus struct {
+	Migrations      MigrationState
+	Capacity        Capacity
+	FilesReferenced int
+	FilesMissing    int
+	FilesWrongSize  int
+	Orphans         int
+	SkippedEmpty    int
+}
+
+// SystemStatus reads the light summary.
+func (s *Store) SystemStatus() (SystemStatus, error) {
+	var st SystemStatus
+	state, err := migrationStateOf(s.db)
+	if err != nil {
+		return st, err
+	}
+	st.Migrations = state
+	onDisk, err := scanAttachments(s.dir)
+	if err != nil {
+		return st, err
+	}
+	st.Capacity = capacityOf(s.path, onDisk)
+	inv, err := collectFileRefs(s.db)
+	if err != nil {
+		return st, err
+	}
+	st.FilesReferenced = len(inv.Refs)
+	st.SkippedEmpty = inv.SkippedEmpty
+	st.Orphans = len(orphansOf(inv, onDisk))
+	for _, ref := range inv.Refs {
+		fi, err := statReferenced(s.dir, ref)
+		if err != nil {
+			st.FilesMissing++
+		} else if fi.Size() != ref.Size {
+			st.FilesWrongSize++
+		}
+	}
+	return st, nil
+}
+
+// Ping asks the database one trivial question — the health
+// endpoint's whole check. A real query, not driver Ping alone, so a
+// handle whose file has gone away underneath it does not answer ok.
+func (s *Store) Ping(ctx context.Context) error {
+	var migrations int
+	return s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations)
+}

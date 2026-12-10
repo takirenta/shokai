@@ -11,10 +11,21 @@
 //	                     create the first administrator (initial password must be changed at first login)
 //	shokai reset-password -email ID [-password PW] [-db shokai.db]
 //	                     admin reissue of a password (must be changed at next login)
+//	shokai backup        -to DIR [-db shokai.db]
+//	                     add one timestamped snapshot (database + files) to
+//	                     the backup root DIR; safe while the server runs
+//	shokai check         [-db shokai.db] [-quick]
+//	                     read-only integrity/file/capacity check; exits
+//	                     nonzero on problems
+//	shokai version       print this binary's version
+//	shokai purge-hidden  [-db shokai.db] -confirm PURGE-HIDDEN
+//	                     physically remove hidden file bytes/comment bodies
 //
-// The server is a single binary; all state lives in one SQLite file,
-// so phase-1 deployment is: copy the binary to a machine on the
-// office LAN, run it, done.
+// The server is a single binary; all state lives in one SQLite file
+// plus the attachments directory beside it, so phase-1 deployment
+// is: copy the binary to a machine on the office LAN, run it, done.
+// Scheduling backups and checks is cron's or Task Scheduler's job,
+// not built in.
 package main
 
 import (
@@ -28,6 +39,7 @@ import (
 	"shokai/internal/auth"
 	"shokai/internal/model"
 	"shokai/internal/store"
+	"shokai/internal/version"
 	"shokai/internal/web"
 )
 
@@ -54,6 +66,25 @@ func main() {
 				log.Fatalf("reset-password: %v", err)
 			}
 			return
+		case "backup", "check", "version", "purge-hidden":
+			// Operations commands (ops.go).
+			run := map[string]func([]string) error{
+				"backup": runBackup, "check": runCheck, "version": runVersion, "purge-hidden": runPurgeHidden,
+			}[os.Args[1]]
+			if err := run(os.Args[2:]); err != nil {
+				log.Fatalf("%s: %v", os.Args[1], err)
+			}
+			return
+		case "help", "-h", "--help", "-help":
+			fmt.Print(usageText)
+			return
+		default:
+			// A bare word that is not a command is a typo, not a
+			// request to start the server with it ignored.
+			if !strings.HasPrefix(os.Args[1], "-") && os.Args[1] != "serve" {
+				fmt.Fprintf(os.Stderr, "不明なコマンドです: %s\n\n%s", os.Args[1], usageText)
+				os.Exit(2)
+			}
 		}
 	}
 
@@ -72,6 +103,22 @@ func main() {
 		log.Fatalf("serve: %v", err)
 	}
 }
+
+// usageText is `shokai help`. Each command's -h has its flags.
+const usageText = `使い方: shokai <コマンド> [フラグ]
+
+  serve           サーバーを起動する（省略時の既定）  [-addr :8080] [-db shokai.db] [-seed]
+  seed            空のデータベースにデモデータを入れる  [-db shokai.db] [-demo government|company]
+  create-admin    管理者を作成する  -email ID -name 名前 [-db shokai.db]
+  reset-password  パスワードを再発行する  -email ID [-db shokai.db]
+  backup          バックアップのスナップショットを1つ追加する  -to <バックアップ先> [-db shokai.db]
+  check           データベースとファイルを読み取り専用で検査する  [-db shokai.db] [-quick]
+  version         このバイナリのバージョンを表示する
+  purge-hidden    非表示にした中身を確認付きで物理削除する  [-db shokai.db] -confirm PURGE-HIDDEN
+  help            この一覧を表示する
+
+各コマンドの詳しい使い方は shokai <コマンド> -h で見られます。
+`
 
 func runSeed(dbPath, demo string) error {
 	// Reject a mistyped demo before Open creates a database file.
@@ -259,6 +306,6 @@ func runServe(addr, dbPath string, seed bool) error {
 	if err != nil {
 		return err
 	}
-	log.Printf("Shokai を起動しました: http://localhost%s （DB: %s）", addr, dbPath)
+	log.Printf("Shokai %s を起動しました: http://localhost%s （DB: %s）", version.String(), addr, dbPath)
 	return http.ListenAndServe(addr, srv.Handler())
 }

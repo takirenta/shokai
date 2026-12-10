@@ -1,0 +1,73 @@
+{{define "content"}}
+<h1>事故対応</h1>
+<p class="muted">管理者はアカウントの管理者で、全案件の閲覧者ではありません。この画面では案件の件名・ファイル名・本文は表示しません。項目を見られる人から報告されたIDで操作してください。</p>
+{{if .Data.Notice}}<p class="card">{{.Data.Notice}}</p>{{end}}
+{{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
+
+<h2>提出ファイル・コメント・質疑の非表示</h2>
+<div class="card">
+<p class="muted">個人情報や機密情報を含む誤提出・誤投稿を非表示にします。項目の横に表示されている「提出ファイルID」または「コメントID」と案件IDを、報告されたとおりに入力してください。非表示にすると画面・ダウンロード・ZIP・CSV・JSONからは、理由分類・管理者・日時だけの墓標が見えます。元に戻す操作はありません。物理削除はサーバコマンドでのみ行えます。</p>
+<form method="post" action="/admin/accidents/lookup">
+<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+<label>種別</label>
+<select name="item_type">
+<option value="submission_file">提出ファイル</option>
+<option value="comment">コメント・質疑投稿</option>
+</select>
+<label>項目ID</label>
+<input type="number" name="item_id" min="1" required>
+<label>案件ID</label>
+<input type="number" name="case_id" min="1" required>
+<p><button class="btn small" type="submit">確認する</button></p>
+</form>
+{{with .Data.Item}}
+<hr>
+<p><strong>{{if eq .Type "submission_file"}}提出ファイル{{else if .Thread}}質疑スレッド投稿{{else}}案件コメント{{end}} ID {{.ID}}</strong>／案件ID {{.CaseID}}{{if .Version}}／第{{.Version}}版{{end}}／作成 {{jstTime .CreatedAt}}</p>
+{{if .IsHidden}}
+<p>{{hiddenText .AccidentHiding}}</p>
+{{else}}
+{{if eq .Type "submission_file"}}<p class="muted">この案件で同一内容の提出ファイルは {{.AffectedRows}} 行あります（前版から引き継いだ分・同一内容の再提出を含む）。すべて同時に非表示になります。</p>{{end}}
+<form method="post" action="/admin/accidents/hide">
+<input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+<input type="hidden" name="item_type" value="{{.Type}}">
+<input type="hidden" name="item_id" value="{{.ID}}">
+<input type="hidden" name="case_id" value="{{.CaseID}}">
+<label>理由分類（必須。自由記述はありません）</label>
+<select name="reason_category" required>
+<option value="">選んでください</option>
+{{range $.Data.Categories}}<option value="{{.}}">{{hideCategoryLabel .}}</option>{{end}}
+</select>
+<p><button class="btn small" type="submit">非表示にする</button></p>
+</form>
+{{end}}
+{{end}}
+</div>
+
+<h2>取りまとめ部署に有効な担当者がいない案件</h2>
+<p class="muted">件名は表示しません。移管先の担当者を選ぶと、その部署へ案件が移り、担当者になります。担当先・関係者は変わりません。移管は案件の履歴に残ります。</p>
+<table>
+<tr><th>UID</th><th>種類</th><th>ステータス</th><th>期限</th><th>取りまとめ部署</th><th>担当先数</th><th>移管</th></tr>
+{{range .Data.Orphaned}}
+<tr>
+<td><span class="uid">{{.UID}}</span></td>
+<td>{{kindLabel .Kind}}</td>
+<td>{{caseStatusLabel .Direction .Status}}</td>
+<td>{{.Deadline}}{{if .InternalDeadline}}<br><span class="muted">組織内 {{.InternalDeadline}}</span>{{end}}</td>
+<td>{{.OwnerOrgName}}</td>
+<td>{{.RecipientTotal}}</td>
+<td>
+<form method="post" action="/admin/accidents/orphaned/{{.ID}}/reassign" class="inline-form">
+<input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+<select name="target_user_id" required>
+<option value="">移管先の担当者</option>
+{{range $.Data.Candidates}}<option value="{{.UserID}}">{{.OrgName}}／{{.Name}}</option>{{end}}
+</select>
+<button class="btn small sub" type="submit">移管する</button>
+</form>
+</td>
+</tr>
+{{else}}
+<tr><td colspan="7">該当する案件はありません。</td></tr>
+{{end}}
+</table>
+{{end}}

@@ -215,6 +215,26 @@ func toAttachmentJSON(a model.Attachment) attachmentJSON {
 	}
 }
 
+// hidingJSON is the accident-hiding tombstone (0018), present only
+// on hidden rows. The store has already blanked the content fields
+// of such a row, so an export carries category, administrator and
+// times — never the filename, hash, storage name or body, and
+// never a free-text reason (none exists).
+type hidingJSON struct {
+	HiddenAt             string `json:"hidden_at,omitempty"`
+	HiddenBy             int64  `json:"hidden_by_user_id,omitempty"`
+	HiddenByName         string `json:"hidden_by_name,omitempty"`
+	HiddenReasonCategory string `json:"hidden_reason_category,omitempty"`
+	PurgedAt             string `json:"purged_at,omitempty"`
+}
+
+func toHidingJSON(h model.AccidentHiding) hidingJSON {
+	if !h.IsHidden() {
+		return hidingJSON{}
+	}
+	return hidingJSON{formatTimeJSON(h.HiddenAt), h.HiddenBy, h.HiddenByName, h.HiddenReasonCategory, formatTimeJSON(h.PurgedAt)}
+}
+
 type submissionFileJSON struct {
 	ID          int64  `json:"id"`
 	FileName    string `json:"file_name"`
@@ -223,6 +243,7 @@ type submissionFileJSON struct {
 	StorageName string `json:"storage_name"`
 	SHA256      string `json:"sha256"`
 	Carried     bool   `json:"carried_from_previous_version"`
+	hidingJSON
 }
 type submissionLinkJSON struct {
 	ID             int64  `json:"id"`
@@ -249,7 +270,7 @@ type submissionJSON struct {
 func toSubmissionJSON(v model.Submission) submissionJSON {
 	out := submissionJSON{ID: v.ID, CaseRecipientID: v.CaseRecipientID, Version: v.Version, SubmittedBy: v.SubmittedBy, SubmittedByName: v.SubmittedByName, Note: v.Note, Proxy: v.Proxy, ReceivedAt: formatTimeJSON(v.ReceivedAt), ReceivedMethod: v.ReceivedMethod, CreatedAt: formatTimeJSON(v.CreatedAt), Files: []submissionFileJSON{}, Links: []submissionLinkJSON{}}
 	for _, f := range v.Files {
-		out.Files = append(out.Files, submissionFileJSON{f.ID, f.FileName, f.ContentType, f.Size, f.StorageName, f.SHA256, f.Carried})
+		out.Files = append(out.Files, submissionFileJSON{f.ID, f.FileName, f.ContentType, f.Size, f.StorageName, f.SHA256, f.Carried, toHidingJSON(f.AccidentHiding)})
 	}
 	for _, l := range v.Links {
 		out.Links = append(out.Links, submissionLinkJSON{l.ID, l.Location, l.Label, false, l.Carried})
@@ -274,6 +295,7 @@ type commentJSON struct {
 	AuthorName string `json:"author_name"`
 	Body       string `json:"body"`
 	CreatedAt  string `json:"created_at"`
+	hidingJSON
 }
 
 type auditJSON struct {
@@ -376,7 +398,7 @@ func toAnswerJSONForViewer(a model.Answer, recipientOrg map[int64]int64, viewerO
 
 func toCommentJSON(c model.Comment) commentJSON {
 	return commentJSON{ID: c.ID, CaseID: c.CaseID, AuthorID: c.AuthorID, AuthorName: c.AuthorName,
-		Body: c.Body, CreatedAt: formatTimeJSON(c.CreatedAt)}
+		Body: c.Body, CreatedAt: formatTimeJSON(c.CreatedAt), hidingJSON: toHidingJSON(c.AccidentHiding)}
 }
 
 func toAuditJSON(e model.AuditEntry) auditJSON {
@@ -860,6 +882,10 @@ func (srv *Server) exportCaseAnswersCSV(w http.ResponseWriter, r *http.Request) 
 			for _, v := range subs {
 				base := []string{c.UID(), c.KindLabel(), c.ResponseMethodLabel(), rec.OrgName, model.RecipientStatusLabel(rec.Status), fmt.Sprint(v.Version), v.SubmittedByName, formatTimeCSV(v.CreatedAt), map[bool]string{true: "代理登録", false: ""}[v.Proxy], v.Note}
 				for _, f := range v.Files {
+					if f.IsHidden() {
+						rows = append(rows, append(append([]string{}, base...), "ファイル（"+hiddenText(f.AccidentHiding)+"）", "", "", "", "", rec.StatusReason, formatTimeCSV(v.ReceivedAt), v.ReceivedMethodLabel(), ""))
+						continue
+					}
 					rows = append(rows, append(append([]string{}, base...), "ファイル", f.FileName, "", fmt.Sprint(f.Size), f.SHA256, rec.StatusReason, formatTimeCSV(v.ReceivedAt), v.ReceivedMethodLabel(), map[bool]string{true: "引き継ぎ", false: ""}[f.Carried]))
 				}
 				for _, l := range v.Links {
