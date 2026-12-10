@@ -12,7 +12,7 @@
   </tr>
   {{range .Data.Targets}}
   <tr>
-    <td><a href="/cases/{{.CaseID}}">{{.CaseTitle}}</a></td>
+    <td><a data-kbd-item href="/cases/{{.CaseID}}">{{.CaseTitle}}</a></td>
     <td>{{.Recipient.OrgName}}</td>
     <td><span class="badge {{.Recipient.Status}}">{{recipientLabel .Recipient.Status}}</span></td>
     <td>{{.Deadline}}</td>

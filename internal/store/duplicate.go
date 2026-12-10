@@ -27,6 +27,9 @@ func (s *Store) DuplicateCase(srcID, ownerUserID int64) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	for i := range questions {
+		questions[i].PreviousQuestionID = 0
+	} // ordinary copy is unlinked
 	recipients, err := s.ListRecipients(srcID)
 	if err != nil {
 		return 0, err

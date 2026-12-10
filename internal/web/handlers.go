@@ -303,6 +303,7 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		DocNumber:      strings.TrimSpace(r.FormValue("doc_number")),
 		SentDate:       sentDate,
 		ApproverUserID: approverID,
+		IsPeriodic:     r.FormValue("is_periodic") != "",
 	})
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "案件の作成に失敗しました")
@@ -333,6 +334,12 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 // recipients; answers, comments, threads, reminders, watchers,
 // history and attachments start empty (store.DuplicateCase).
 func (srv *Server) duplicateCase(w http.ResponseWriter, r *http.Request) {
+	srv.duplicateCaseMode(w, r, false)
+}
+func (srv *Server) nextEdition(w http.ResponseWriter, r *http.Request) {
+	srv.duplicateCaseMode(w, r, true)
+}
+func (srv *Server) duplicateCaseMode(w http.ResponseWriter, r *http.Request, next bool) {
 	if !requireRole(w, r, model.RoleAdmin, model.RoleSender) {
 		return
 	}
@@ -374,18 +381,31 @@ func (srv *Server) duplicateCase(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	newID, err := srv.store.DuplicateCase(id, user.ID)
+	var newID int64
+	if next {
+		newID, err = srv.store.CreateNextEdition(id, user.ID)
+	} else {
+		newID, err = srv.store.DuplicateCase(id, user.ID)
+	}
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "案件の複写に失敗しました")
+		if next {
+			fail(w, http.StatusBadRequest, "次回分を作成できません。既に次回分が登録されている可能性があります")
+		} else {
+			fail(w, http.StatusInternalServerError, "案件の複写に失敗しました")
+		}
 		return
 	}
 	// The duplication is recorded on BOTH cases' histories: the
 	// source shows where it was copied to, the copy shows where it
 	// came from.
+	what := "複写"
+	if next {
+		what = "定期照会の次回分"
+	}
 	_ = srv.store.Audit(user.ID, "case.duplicated", "case", id,
-		fmt.Sprintf("案件を複写し、新規案件 #%d を作成", newID))
+		fmt.Sprintf("%sとして新規案件 #%d を作成", what, newID))
 	_ = srv.store.Audit(user.ID, "case.duplicated", "case", newID,
-		fmt.Sprintf("案件 #%d「%s」の複写として作成", id, c.Title))
+		fmt.Sprintf("案件 #%d「%s」の%sとして作成", id, c.Title, what))
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", newID), http.StatusSeeOther)
 }
 
@@ -457,7 +477,12 @@ type caseDetailData struct {
 	ExtensionRequests []model.ExtensionRequest
 	// PendingExtension marks recipient rows with an undecided
 	// extension request (the filing form is hidden meanwhile).
-	PendingExtension map[int64]bool
+	PendingExtension  map[int64]bool
+	Previous          *model.Case
+	Next              *model.Case
+	Editions          []model.Case
+	LinkCandidates    []model.Case
+	CanManagePeriodic bool
 }
 
 func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
@@ -508,6 +533,13 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	data.CanDuplicate = duplicable(user, c, nil, data.MyRecipient != nil)
+	data.Previous, _ = srv.store.PreviousVisible(c, user.OrgID, user.ID)
+	data.Next, _ = srv.store.NextVisible(c, user.OrgID, user.ID)
+	data.Editions, _ = srv.store.VisibleEditions(c, user.OrgID, user.ID)
+	data.CanManagePeriodic = hasRole(user, model.RoleAdmin, model.RoleSender, model.RoleResponder) && caseOwnedByOrg(c, recipients, user.OrgID)
+	if data.CanManagePeriodic && c.PreviousCaseID == 0 {
+		data.LinkCandidates, _ = srv.store.LinkCandidates(c, user.OrgID)
+	}
 
 	// Editing and deadline management (C-02, D-05). The edit
 	// screen belongs to the owning organization in a pre-issuance
@@ -811,8 +843,10 @@ type answerData struct {
 	// only when a submit was rejected and the form is re-rendered
 	// with the posted values. FormError is the summary line shown
 	// above the form in that case.
-	Errors    map[int64]string
-	FormError string
+	Errors          map[int64]string
+	FormError       string
+	Previous        *model.Case
+	PreviousAnswers map[int64]string
 }
 
 // answerEditable reports whether a recipient in the given status
@@ -880,6 +914,7 @@ func (srv *Server) loadAnswerContext(w http.ResponseWriter, r *http.Request) (an
 		Drafts:         map[int64]bool{},
 		Editable:       answerEditable(rec.Status),
 	}
+	data.Previous, data.PreviousAnswers, _ = srv.store.PreviousSubmittedAnswers(c, user.OrgID, user.ID)
 	for _, a := range rows {
 		data.Submitted[a.QuestionID] = a.Value
 		data.Answers[a.QuestionID] = a.Value
@@ -1086,7 +1121,12 @@ type aggregateData struct {
 	NumericCounts map[int64]int
 	// AnswerCounts[questionID] = number of non-empty submitted
 	// answers, for every question type.
-	AnswerCounts map[int64]int
+	AnswerCounts      map[int64]int
+	Previous          *model.Case
+	PrevMatched       map[int64]bool
+	PrevSelectCounts  map[int64]map[string]int
+	PrevNumericSums   map[int64]float64
+	PrevNumericCounts map[int64]int
 }
 
 func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
@@ -1176,6 +1216,43 @@ func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 			}
 			data.NumericSums[q.ID] = sum
 			data.NumericCounts[q.ID] = n
+		}
+	}
+	data.PrevMatched = map[int64]bool{}
+	data.PrevSelectCounts = map[int64]map[string]int{}
+	data.PrevNumericSums = map[int64]float64{}
+	data.PrevNumericCounts = map[int64]int{}
+	if prev, _ := srv.store.PreviousVisible(c, user.OrgID, user.ID); prev != nil {
+		data.Previous = prev
+		prevQ, _ := srv.store.ListQuestions(prev.ID)
+		prevA, _ := srv.store.CaseAnswers(prev.ID) // submitted only
+		matches := store.MatchQuestions(questions, prevQ)
+		for _, q := range questions {
+			pq, ok := matches[q.ID]
+			if !ok {
+				continue
+			}
+			data.PrevMatched[q.ID] = true
+			counts := map[string]int{}
+			for _, a := range prevA {
+				if a.QuestionID != pq.ID || a.Value == "" {
+					continue
+				}
+				switch q.Type {
+				case model.QuestionSelect:
+					counts[a.Value]++
+				case model.QuestionSelectMulti:
+					for _, t := range splitMultiValue(a.Value) {
+						counts[t]++
+					}
+				case model.QuestionNumber, model.QuestionAmount:
+					if f, e := strconv.ParseFloat(a.Value, 64); e == nil {
+						data.PrevNumericSums[q.ID] += f
+						data.PrevNumericCounts[q.ID]++
+					}
+				}
+			}
+			data.PrevSelectCounts[q.ID] = counts
 		}
 	}
 	srv.render(w, r, "aggregate.html", "集計："+c.Title, data)

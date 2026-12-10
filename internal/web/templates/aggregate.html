@@ -1,7 +1,8 @@
 {{define "content"}}
 {{$d := .Data}}
 <h1>集計：{{$d.Case.Title}}</h1>
-<p><a href="/cases/{{$d.Case.ID}}">← 案件詳細に戻る</a></p>
+<p><a href="/cases/{{$d.Case.ID}}">← 案件詳細に戻る</a>
+{{if $d.Previous}} ／ <a data-shortcut="p" aria-keyshortcuts="p" href="/cases/{{$d.Previous.ID}}/aggregate">前回分の集計（{{$d.Previous.Title}}）</a>{{end}}</p>
 
 <h2>回答一覧</h2>
 <table>
@@ -30,14 +31,15 @@
   <p><strong>{{$q.Position}}. {{$q.Label}}</strong> <span class="muted">（{{questionLabel $q.Type}}）</span></p>
   {{if or (eq $q.Type "select") (eq $q.Type "select_multi")}}
   <table>
-    <tr><th>選択肢</th><th>件数</th></tr>
+    <tr><th>選択肢</th><th>今回</th>{{if index $.Data.PrevMatched $q.ID}}<th>前回</th>{{end}}</tr>
     {{range $opt := splitLines $q.Options}}
-    <tr><td>{{$opt}}</td><td>{{index (index $.Data.SelectCounts $q.ID) $opt}} 件</td></tr>
+    <tr><td>{{$opt}}</td><td>{{index (index $.Data.SelectCounts $q.ID) $opt}} 件</td>{{if index $.Data.PrevMatched $q.ID}}<td>{{index (index $.Data.PrevSelectCounts $q.ID) $opt}} 件</td>{{end}}</tr>
     {{end}}
   </table>
   {{else if or (eq $q.Type "number") (eq $q.Type "amount")}}
   <p>合計：{{numFmt (index $.Data.NumericSums $q.ID)}}{{if eq $q.Type "amount"}} 円{{else if $q.Unit}} {{$q.Unit}}{{end}}
-     ／ 回答数：{{index $.Data.NumericCounts $q.ID}} 件</p>
+     ／ 回答数：{{index $.Data.NumericCounts $q.ID}} 件
+     {{if index $.Data.PrevMatched $q.ID}}<br>前回合計：{{numFmt (index $.Data.PrevNumericSums $q.ID)}}{{if eq $q.Type "amount"}} 円{{else if $q.Unit}} {{$q.Unit}}{{end}} ／ 回答数：{{index $.Data.PrevNumericCounts $q.ID}} 件{{end}}</p>
   {{else}}
   <p>回答数：{{index $.Data.AnswerCounts $q.ID}} 件（回答内容は上記の回答一覧をご覧ください）</p>
   {{end}}

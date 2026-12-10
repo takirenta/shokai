@@ -142,6 +142,11 @@ type Case struct {
 	// only: the approval flow itself remains the status model
 	// （決裁中）, see migration 0010.
 
+	// Annual / periodic editions (migration 0012). 0 = unlinked.
+	PreviousCaseID int64
+	SeriesID       int64
+	IsPeriodic     bool
+
 	// Joined / computed fields, filled by store queries.
 	SenderOrgName  string
 	OwnerName      string
@@ -276,6 +281,9 @@ type Question struct {
 	DecimalPlaces int    // 小数桁数 (number only); -1 = unconstrained
 	MinValue      string // 入力値の下限 (number / amount); "" = none
 	MaxValue      string // 入力値の上限 (number / amount); "" = none
+	// PreviousQuestionID is the copied-from question in the previous
+	// periodic edition; 0 when there is no durable link.
+	PreviousQuestionID int64
 }
 
 // OptionsList returns the defined options of a select /

@@ -23,11 +23,11 @@
     {{if .CaseID}}
     <p class="muted">案件：{{.CaseTitle}}
       {{if .IsRead}}
-      <a href="/cases/{{.CaseID}}">案件を開く</a>
+      <a data-kbd-item href="/cases/{{.CaseID}}">案件を開く</a>
       {{else}}
       <form method="post" action="/notifications/{{.ID}}/open" class="inline-form">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <button class="btn small" type="submit">案件を開く</button>
+        <button data-kbd-item class="btn small" type="submit">案件を開く</button>
       </form>
       {{end}}
     </p>

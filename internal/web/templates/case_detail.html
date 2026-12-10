@@ -249,7 +249,7 @@
         <p><button class="btn small" type="submit">変更する</button></p>
       </form>
       {{if .Data.CanEdit}}
-      <p><a class="btn sub" href="/cases/{{$c.ID}}/edit">案件を編集する</a></p>
+      <p><a data-shortcut="e" aria-keyshortcuts="e" class="btn sub" href="/cases/{{$c.ID}}/edit">案件を編集する</a></p>
       <p class="muted">発出前のみ編集できます（件名・根拠・文書番号・調査項目・宛先など）。</p>
       {{end}}
       {{if .Data.CanChangeDeadline}}
@@ -268,9 +268,37 @@
       </form>
       <p class="muted">調査項目と宛先を引き継いだ下書きが新規に作成されます（回答・履歴は引き継ぎません）。</p>
       {{end}}
-      <p><a class="btn sub" href="/cases/{{$c.ID}}/aggregate">集計を見る</a></p>
+      <p><a data-shortcut="a" aria-keyshortcuts="a" class="btn sub" href="/cases/{{$c.ID}}/aggregate">集計を見る</a></p>
       <p><a class="btn sub" href="/cases/{{$c.ID}}/export/answers.csv">回答CSVを出力</a></p>
       <p><a class="btn sub" href="/cases/{{$c.ID}}/export/package.json">案件パッケージJSON</a></p>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0">定期照会・過去の回</h2>
+      {{if .Data.Previous}}<p>前回分：<a data-shortcut="p" aria-keyshortcuts="p [" href="/cases/{{.Data.Previous.ID}}">{{.Data.Previous.Title}}</a>
+      <a data-shortcut="[" hidden href="/cases/{{.Data.Previous.ID}}">前回分</a></p>{{end}}
+      {{if .Data.Next}}<p>次回分：<a data-shortcut="]" aria-keyshortcuts="]" href="/cases/{{.Data.Next.ID}}">{{.Data.Next.Title}}</a></p>{{end}}
+      {{if or $c.IsPeriodic .Data.Previous .Data.Next}}
+      <table><tr><th>回</th><th>期限・発出日</th><th>状態</th><th>進捗</th></tr>
+      {{range .Data.Editions}}<tr><td>{{if eq .ID $c.ID}}<strong>{{.Title}}</strong>{{else}}<a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a>{{end}}</td>
+      <td>{{if .Deadline}}{{.Deadline}}{{else if .SentDate}}{{.SentDate}}{{else}}{{.CreatedAt.Format "2006-01-02"}}{{end}}</td>
+      <td>{{caseLabel .}}</td><td>{{.RecipientDone}}/{{.RecipientTotal}}</td></tr>{{end}}</table>
+      {{else}}<p class="muted">定期照会として結び付けられていません。</p>{{end}}
+      {{if and .Data.CanDuplicate (not .Data.Next)}}
+      <form method="post" action="/cases/{{$c.ID}}/next-edition"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+      <p><button class="btn" type="submit">次回分を作成</button></p></form>
+      <p class="muted">件名の年と回答期限を1年進め、調査項目・宛先・根拠・承認者を引き継ぎます。回答・コメント・質疑・添付・履歴は引き継ぎません。</p>{{end}}
+      {{if .Data.CanManagePeriodic}}
+      <form method="post" action="/cases/{{$c.ID}}/periodic"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+      <label style="font-weight:normal"><input type="checkbox" name="is_periodic" value="1" {{if $c.IsPeriodic}}checked{{end}}> 毎年行う定期照会</label>
+      <p><button class="btn small sub" type="submit">印を保存</button></p></form>
+      {{if and (not $c.PreviousCaseID) .Data.LinkCandidates}}
+      <form method="post" action="/cases/{{$c.ID}}/link-previous"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+      <label>既にある案件を前回分として結び付ける</label>
+      <select name="previous_case_id">{{range .Data.LinkCandidates}}<option value="{{.ID}}">{{.Title}}（{{if .Deadline}}{{.Deadline}}{{else if .SentDate}}{{.SentDate}}{{else}}{{.CreatedAt.Format "2006-01-02"}}{{end}}）</option>{{end}}</select>
+      <p class="muted">区分・発出元が同じで、自組織が関係する案件だけが候補です。</p>
+      <p><button class="btn small sub" type="submit">前回分として結び付ける</button></p></form>{{end}}
+      {{end}}
     </div>
 
     <div class="card">

@@ -9,8 +9,8 @@ import (
 )
 
 // Dashboard (S-02, as concretized by J-06): the post-login landing
-// page. Its parts are fixed — 自分の担当案件 / 承認待ち / 期限が近い・
-// 超過した案件 / 発照会の進捗要約 — with no free arrangement or
+// page. Its parts are fixed — そろそろ定期照会 / 自分の担当案件 / 承認待ち /
+// 期限が近い・超過した案件 / 発照会の進捗要約 — with no free arrangement or
 // additional widgets. Every part is fed by visibility-scoped store
 // queries (dashboard.go in the store package), and every part links
 // into the correspondingly filtered case list.
@@ -24,7 +24,12 @@ type deadlineItem struct {
 	Overdue bool // when true, -Days is the number of days overdue
 }
 
+type periodicItem struct {
+	store.PeriodicDue
+	CanCreate bool
+}
 type dashboardData struct {
+	Periodic    []periodicItem
 	MyCases     []model.Case
 	Pending     []store.PendingCase
 	Deadlines   []deadlineItem
@@ -62,6 +67,12 @@ func (srv *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	due, err := srv.store.ListPeriodicDue(user.OrgID, todayDate)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "定期照会の取得に失敗しました")
+		return
+	}
+	recipientOf, _ := srv.store.RecipientCaseIDs(user.OrgID)
 	data := dashboardData{
 		MyCases:     my,
 		Pending:     pending,
@@ -71,6 +82,9 @@ func (srv *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		ReviewURL:   caseListURL(store.CaseFilter{Review: true}),
 		OverdueURL:  caseListURL(store.CaseFilter{Deadline: "overdue"}),
 		SoonURL:     caseListURL(store.CaseFilter{Deadline: "soon"}),
+	}
+	for _, d := range due {
+		data.Periodic = append(data.Periodic, periodicItem{d, duplicable(user, d.Case, recipientOf, false)})
 	}
 	for _, c := range deadlineCases {
 		d, err := time.Parse("2006-01-02", c.Deadline)

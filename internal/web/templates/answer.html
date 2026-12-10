@@ -10,7 +10,12 @@
 
 {{if $d.FormError}}<p class="error">{{$d.FormError}}</p>{{end}}
 
-<form method="post" action="/cases/{{$d.Case.ID}}/recipients/{{$d.Recipient.ID}}/answer">
+{{if and $d.Previous $d.PreviousAnswers}}<div class="card"><p>前回分「<a href="/cases/{{$d.Previous.ID}}">{{$d.Previous.Title}}</a>」で自組織が提出した回答を各項目の下に表示しています。</p>
+{{if $d.Editable}}<form method="post" action="/cases/{{$d.Case.ID}}/recipients/{{$d.Recipient.ID}}/answer/copy-previous">
+<input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+{{if $d.Drafts}}<label style="font-weight:normal"><input type="checkbox" name="overwrite" value="1"> 対応する項目の既存の下書きを前回回答で上書きする</label>{{end}}
+<p><button class="btn sub" type="submit">前回回答を下書きにコピー</button></p></form>{{end}}</div>{{end}}
+<form data-primary-form method="post" action="/cases/{{$d.Case.ID}}/recipients/{{$d.Recipient.ID}}/answer">
   <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
   <div class="card">
     {{range $g := .Data.QuestionGroups}}
@@ -44,6 +49,7 @@
       <input type="text" name="q_{{.ID}}" value="{{$val}}" maxlength="1000" {{if .Example}}placeholder="{{.Example}}"{{end}} {{if not $d.Editable}}disabled{{end}}>
     {{end}}
     {{if and .Example (or (eq .Type "select") (eq .Type "select_multi") (eq .Type "date"))}}<p class="muted" style="margin:2px 0 6px">記入例：{{.Example}}</p>{{end}}
+    {{with index $d.PreviousAnswers .ID}}<div class="prev-answer"><strong>前回回答</strong><br>{{.}}</div>{{end}}
     {{with index $d.Errors .ID}}<p class="error">{{.}}</p>{{end}}
     {{end}}
     {{else}}
@@ -52,8 +58,8 @@
   </div>
   {{if $d.Editable}}
   <p>
-    <button class="btn sub" type="submit" name="action" value="draft">下書き保存</button>
-    <button class="btn" type="submit" name="action" value="submit">回答を提出する</button>
+    <button data-draft-save aria-keyshortcuts="Control+s" class="btn sub" type="submit" name="action" value="draft">下書き保存</button>
+    <button data-primary-submit class="btn" type="submit" name="action" value="submit">回答を提出する</button>
     <a class="btn sub" href="/cases/{{$d.Case.ID}}">案件に戻る</a>
   </p>
   <p class="muted">下書き保存するとステータスは「作成中」になり、内容は自組織だけが閲覧できます。提出すると、この機関のステータスは「回答済」になり、回答が発出元に公開されます。</p>

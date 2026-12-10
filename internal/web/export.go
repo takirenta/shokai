@@ -30,7 +30,7 @@ import (
 
 // exportFormatVersion is the version of the JSON export formats
 // produced by this file. Bump it when the shape changes.
-const exportFormatVersion = 1
+const exportFormatVersion = 2
 
 // jst is used for human-facing CSV timestamps. Japan has no DST, so
 // a fixed zone is exact and avoids a tzdata dependency.
@@ -96,6 +96,11 @@ type caseJSON struct {
 	SentDate       string `json:"sent_date"`
 	ApproverUserID int64  `json:"approver_user_id"`
 	ApproverName   string `json:"approver_name"`
+	// Periodic linkage. IDs are zeroed by callers when the linked
+	// case is not visible to the exporter.
+	PreviousCaseID int64 `json:"previous_case_id"`
+	SeriesID       int64 `json:"series_id"`
+	IsPeriodic     bool  `json:"is_periodic"`
 }
 
 type recipientJSON struct {
@@ -210,9 +215,20 @@ func toCaseJSON(c model.Case) caseJSON {
 		CreatedAt: formatTimeJSON(c.CreatedAt), UpdatedAt: formatTimeJSON(c.UpdatedAt),
 		Basis: c.Basis, DocNumber: c.DocNumber, SentDate: c.SentDate,
 		ApproverUserID: c.ApproverUserID, ApproverName: c.ApproverName,
+		PreviousCaseID: c.PreviousCaseID, SeriesID: c.SeriesID, IsPeriodic: c.IsPeriodic,
 	}
 }
 
+func caseJSONVisible(c model.Case, visible map[int64]bool) caseJSON {
+	out := toCaseJSON(c)
+	if !visible[c.PreviousCaseID] {
+		out.PreviousCaseID = 0
+	}
+	if !visible[c.SeriesID] {
+		out.SeriesID = 0
+	}
+	return out
+}
 func toRecipientJSON(r model.Recipient) recipientJSON {
 	return recipientJSON{
 		ID: r.ID, CaseID: r.CaseID, OrgID: r.OrgID, OrgName: r.OrgName,
@@ -357,12 +373,15 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	visibleCases := make(map[int64]bool, len(cases))
+	for _, c := range cases {
+		visibleCases[c.ID] = true
+	}
 	involvedOrgs := map[int64]bool{user.OrgID: true}
 	out.Cases = make([]caseJSON, 0, len(cases))
 	for _, c := range cases {
 		visibleCases[c.ID] = true
 		involvedOrgs[c.SenderOrgID] = true
-		out.Cases = append(out.Cases, toCaseJSON(c))
+		out.Cases = append(out.Cases, caseJSONVisible(c, visibleCases))
 	}
 
 	recipients, err := srv.store.ListAllRecipients()
@@ -535,11 +554,19 @@ func (srv *Server) exportCasePackageJSON(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	visible := map[int64]bool{c.ID: true}
+	for _, id := range []int64{c.PreviousCaseID, c.SeriesID} {
+		if id > 0 {
+			if ok, _ := srv.store.CaseVisibleTo(id, currentUser(r).OrgID, currentUser(r).ID); ok {
+				visible[id] = true
+			}
+		}
+	}
 	pkg := casePackage{
 		Format:      "shokai-case-package",
 		Version:     exportFormatVersion,
 		ExportedAt:  time.Now().UTC().Format(time.RFC3339),
-		Case:        toCaseJSON(c),
+		Case:        caseJSONVisible(c, visible),
 		Questions:   make([]questionJSON, 0, len(questions)),
 		Recipients:  make([]recipientJSON, 0, len(recipients)),
 		Answers:     make([]answerJSON, 0, len(answers)),
@@ -596,10 +623,15 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "案件一覧の取得に失敗しました")
 		return
 	}
+	allVisible, _ := srv.store.ListCases("", user.OrgID, user.ID)
+	visible := map[int64]bool{}
+	for _, c := range allVisible {
+		visible[c.ID] = true
+	}
 	rows := [][]string{
 		{"案件ID", "区分", "件名", "説明", "発出元組織", "担当者", "回答期限", "ステータス",
 			"宛先数", "回答済・完了数", "作成日時", "更新日時",
-			"文書番号", "根拠", "発出日", "承認者"},
+			"文書番号", "根拠", "発出日", "承認者", "定期照会", "前回案件ID", "シリーズID"},
 	}
 	for _, c := range cases {
 		rows = append(rows, []string{
@@ -619,11 +651,20 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 			c.Basis,
 			c.SentDate,
 			c.ApproverName,
+			map[bool]string{true: "定期", false: ""}[c.IsPeriodic],
+			visibleID(c.PreviousCaseID, visible), visibleID(c.SeriesID, visible),
 		})
 	}
 	_ = srv.store.Audit(user.ID, "export.cases_csv", "export", 0,
 		fmt.Sprintf("案件一覧CSVをエクスポート（%d件）", len(cases)))
 	writeCSVDownload(w, r, "shokai-cases.csv", rows)
+}
+
+func visibleID(id int64, visible map[int64]bool) string {
+	if visible[id] {
+		return fmt.Sprint(id)
+	}
+	return ""
 }
 
 // --- Per-case answers CSV ----------------------------------------------------

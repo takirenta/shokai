@@ -66,7 +66,8 @@ SELECT c.id, c.direction, c.title, c.description, c.sender_org_id,
        (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id),
        (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status IN ('answered', 'done')),
        c.basis, c.doc_number, COALESCE(c.sent_date, ''),
-       COALESCE(c.approver_user_id, 0), COALESCE(au.name, '')
+       COALESCE(c.approver_user_id, 0), COALESCE(au.name, ''),
+       COALESCE(c.previous_case_id, 0), COALESCE(c.series_id, 0), c.is_periodic
 FROM cases c
 LEFT JOIN organizations o ON o.id = c.sender_org_id
 LEFT JOIN users u ON u.id = c.owner_user_id
@@ -75,10 +76,13 @@ LEFT JOIN users au ON au.id = c.approver_user_id`
 func scanCase(row interface{ Scan(...any) error }) (model.Case, error) {
 	var c model.Case
 	var created, updated string
+	var periodic int
 	err := row.Scan(&c.ID, &c.Direction, &c.Title, &c.Description, &c.SenderOrgID,
 		&c.OwnerUserID, &c.Deadline, &c.Status, &created, &updated,
 		&c.SenderOrgName, &c.OwnerName, &c.RecipientTotal, &c.RecipientDone,
-		&c.Basis, &c.DocNumber, &c.SentDate, &c.ApproverUserID, &c.ApproverName)
+		&c.Basis, &c.DocNumber, &c.SentDate, &c.ApproverUserID, &c.ApproverName,
+		&c.PreviousCaseID, &c.SeriesID, &periodic)
+	c.IsPeriodic = periodic != 0
 	c.CreatedAt = ParseTime(created)
 	c.UpdatedAt = ParseTime(updated)
 	return c, err
@@ -139,6 +143,10 @@ type NewCase struct {
 	DocNumber      string
 	SentDate       string
 	ApproverUserID int64
+
+	PreviousCaseID int64
+	SeriesID       int64
+	IsPeriodic     bool
 }
 
 // CreateCase inserts a case with its questions and recipient rows in
@@ -166,11 +174,22 @@ func (s *Store) CreateCase(nc NewCase) (int64, error) {
 	if nc.ApproverUserID > 0 {
 		approver = nc.ApproverUserID
 	}
+	var previous, series any
+	if nc.PreviousCaseID > 0 {
+		previous = nc.PreviousCaseID
+	}
+	if nc.SeriesID > 0 {
+		series = nc.SeriesID
+	}
+	periodic := 0
+	if nc.IsPeriodic {
+		periodic = 1
+	}
 	res, err := tx.Exec(`INSERT INTO cases (direction, title, description, sender_org_id, owner_user_id, deadline, status,
-			basis, doc_number, sent_date, approver_user_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			basis, doc_number, sent_date, approver_user_id, previous_case_id, series_id, is_periodic)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		nc.Direction, nc.Title, nc.Description, nc.SenderOrgID, owner, deadline, nc.Status,
-		nc.Basis, nc.DocNumber, sentDate, approver)
+		nc.Basis, nc.DocNumber, sentDate, approver, previous, series, periodic)
 	if err != nil {
 		return 0, fmt.Errorf("insert case: %w", err)
 	}
@@ -183,11 +202,15 @@ func (s *Store) CreateCase(nc NewCase) (int64, error) {
 		if q.Required {
 			required = 1
 		}
+		var prevQ any
+		if q.PreviousQuestionID > 0 {
+			prevQ = q.PreviousQuestionID
+		}
 		if _, err := tx.Exec(`INSERT INTO questions (case_id, position, label, type, options, required,
-				section, help_text, example, unit, decimal_places, min_value, max_value)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				section, help_text, example, unit, decimal_places, min_value, max_value, previous_question_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			caseID, i+1, q.Label, q.Type, q.Options, required,
-			q.Section, q.HelpText, q.Example, q.Unit, q.DecimalPlaces, q.MinValue, q.MaxValue); err != nil {
+			q.Section, q.HelpText, q.Example, q.Unit, q.DecimalPlaces, q.MinValue, q.MaxValue, prevQ); err != nil {
 			return 0, fmt.Errorf("insert question: %w", err)
 		}
 	}
@@ -273,14 +296,15 @@ func (s *Store) UpdateRecipientStatus(recipientID int64, status string) error {
 // Q-02/Q-03 definition settings (migration 0011).
 const questionSelect = `
 SELECT id, case_id, position, label, type, options, required,
-       section, help_text, example, unit, decimal_places, min_value, max_value
+       section, help_text, example, unit, decimal_places, min_value, max_value,
+       COALESCE(previous_question_id, 0)
 FROM questions`
 
 func scanQuestion(row interface{ Scan(...any) error }) (model.Question, error) {
 	var q model.Question
 	var required int
 	err := row.Scan(&q.ID, &q.CaseID, &q.Position, &q.Label, &q.Type, &q.Options, &required,
-		&q.Section, &q.HelpText, &q.Example, &q.Unit, &q.DecimalPlaces, &q.MinValue, &q.MaxValue)
+		&q.Section, &q.HelpText, &q.Example, &q.Unit, &q.DecimalPlaces, &q.MinValue, &q.MaxValue, &q.PreviousQuestionID)
 	q.Required = required != 0
 	return q, err
 }

@@ -289,6 +289,7 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 		SentDate:       r.FormValue("sent_date"),
 		OwnerUserID:    ownerID,
 		ApproverUserID: approverID,
+		IsPeriodic:     r.FormValue("is_periodic") != "",
 	}
 
 	// --- apply ---------------------------------------------------

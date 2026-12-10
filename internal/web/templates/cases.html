@@ -3,7 +3,7 @@
 <p class="tabs">
   <a href="/dashboard">ダッシュボード</a>
   <a href="/board">ボード表示</a>
-  <a class="btn" href="/cases/new">＋ 案件を作成</a>
+  {{if or (eq .CurrentUser.Role "admin") (eq .CurrentUser.Role "sender")}}<a class="btn" href="/cases/new">＋ 案件を作成</a>{{end}}
 </p>
 
 <form method="get" action="/cases" class="card">
@@ -15,7 +15,7 @@
     <option value="incoming" {{if eq .Data.Filter.Direction "incoming"}}selected{{end}}>受照会</option>
   </select>
   <label>件名キーワード</label>
-  <input type="text" name="q" value="{{.Data.Filter.Query}}">
+  <input type="text" name="q" data-case-search aria-keyshortcuts="/ Control+k" value="{{.Data.Filter.Query}}">
   <label>ステータス</label>
   <select name="status">
     <option value="" {{if eq .Data.Filter.Status ""}}selected{{end}}>すべて</option>
@@ -94,7 +94,7 @@
   {{range .Data.Cases}}
   <tr>
     <td><span class="badge">{{directionLabel .Direction}}</span></td>
-    <td><a href="/cases/{{.ID}}">{{.Title}}</a></td>
+    <td><a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a>{{if .IsPeriodic}} <span class="badge">定期</span>{{end}}</td>
     <td>{{if .DocNumber}}{{.DocNumber}}{{else}}－{{end}}</td>
     <td>{{.SenderOrgName}}</td>
     <td>{{if .Deadline}}{{.Deadline}}{{else}}－{{end}}</td>

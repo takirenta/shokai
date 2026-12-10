@@ -3,7 +3,7 @@ package store
 import "shokai/internal/model"
 
 // Dashboard queries (S-02, as concretized by J-06). The dashboard
-// has exactly four fixed parts; every query goes through the same
+// has fixed parts (periodic due items are in periodic.go); every query goes through the same
 // U-03 / C-09 visibility scope as the case list (visibility.go), so
 // the dashboard never surfaces a case the user could not open from
 // the list.

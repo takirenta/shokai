@@ -1,7 +1,7 @@
 {{define "content"}}
 <h1>案件を作成</h1>
 {{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
-<form method="post" action="/cases">
+<form data-primary-form method="post" action="/cases">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <div class="card">
     <label>区分</label>
@@ -36,6 +36,7 @@
       {{range .Data.OrgUsers}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
     </select>
 
+    <label style="font-weight:normal"><input type="checkbox" name="is_periodic" value="1"> 毎年行う定期照会</label>
     <label>回答期限</label>
     <input type="date" name="deadline">
 
