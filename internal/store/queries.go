@@ -48,7 +48,7 @@ SELECT c.id, c.direction, c.kind, COALESCE(c.owner_org_id,0), c.title, c.descrip
        (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status IN ('answered', 'done')),
        c.basis, c.doc_number, COALESCE(c.sent_date, ''),
        COALESCE(c.approver_user_id, 0), COALESCE(au.name, ''),
-       COALESCE(c.previous_case_id, 0), COALESCE(c.series_id, 0), c.is_periodic, c.response_method
+       COALESCE(c.previous_case_id, 0), COALESCE(c.series_id, 0), c.is_periodic, c.response_method, c.cadence, c.deadline_anchor_day, c.internal_deadline_anchor_day
 FROM cases c
 LEFT JOIN organizations o ON o.id = c.sender_org_id
 LEFT JOIN organizations oo ON oo.id = c.owner_org_id
@@ -63,7 +63,7 @@ func scanCase(row interface{ Scan(...any) error }) (model.Case, error) {
 		&c.OwnerUserID, &c.Deadline, &c.InternalDeadline, &c.Status, &created, &updated,
 		&c.SenderOrgName, &c.SenderOrgKind, &c.OwnerOrgName, &c.OwnerName, &c.RecipientTotal, &c.RecipientDone,
 		&c.Basis, &c.DocNumber, &c.SentDate, &c.ApproverUserID, &c.ApproverName,
-		&c.PreviousCaseID, &c.SeriesID, &periodic, &c.ResponseMethod)
+		&c.PreviousCaseID, &c.SeriesID, &periodic, &c.ResponseMethod, &c.Cadence, &c.DeadlineAnchorDay, &c.InternalDeadlineAnchorDay)
 	c.IsPeriodic = periodic != 0
 	c.CreatedAt = ParseTime(created)
 	c.UpdatedAt = ParseTime(updated)
@@ -131,8 +131,13 @@ type NewCase struct {
 
 	PreviousCaseID int64
 	SeriesID       int64
-	IsPeriodic     bool
-	ResponseMethod string
+	IsPeriodic     bool // legacy flag: true with no Cadence means annual
+	Cadence        string
+	// Anchor days carried from the previous edition; 0 derives
+	// them from the dates themselves.
+	DeadlineAnchorDay         int
+	InternalDeadlineAnchorDay int
+	ResponseMethod            string
 }
 
 // CreateCase inserts a case with its questions and recipient rows in
@@ -162,6 +167,17 @@ func (s *Store) CreateCase(nc NewCase) (int64, error) {
 	}
 	if nc.OwnerOrgID == 0 {
 		nc.OwnerOrgID = nc.SenderOrgID
+	}
+	cadence, err := normalizeCadence(nc.Cadence, nc.IsPeriodic)
+	if err != nil {
+		return 0, err
+	}
+	nc.Cadence = cadence
+	if nc.DeadlineAnchorDay == 0 {
+		nc.DeadlineAnchorDay = dateAnchorDay(nc.Deadline)
+	}
+	if nc.InternalDeadlineAnchorDay == 0 {
+		nc.InternalDeadlineAnchorDay = dateAnchorDay(nc.InternalDeadline)
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -197,14 +213,14 @@ func (s *Store) CreateCase(nc NewCase) (int64, error) {
 		series = nc.SeriesID
 	}
 	periodic := 0
-	if nc.IsPeriodic {
+	if nc.Cadence != "" {
 		periodic = 1
 	}
 	res, err := tx.Exec(`INSERT INTO cases (direction, kind, owner_org_id, title, description, sender_org_id, owner_user_id, deadline, internal_deadline, status,
-			basis, doc_number, sent_date, approver_user_id, previous_case_id, series_id, is_periodic, response_method)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			basis, doc_number, sent_date, approver_user_id, previous_case_id, series_id, is_periodic, response_method, cadence, deadline_anchor_day, internal_deadline_anchor_day)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		nc.Direction, nc.Kind, nc.OwnerOrgID, nc.Title, nc.Description, nc.SenderOrgID, owner, deadline, internalDeadline, nc.Status,
-		nc.Basis, nc.DocNumber, sentDate, approver, previous, series, periodic, nc.ResponseMethod)
+		nc.Basis, nc.DocNumber, sentDate, approver, previous, series, periodic, nc.ResponseMethod, nc.Cadence, nc.DeadlineAnchorDay, nc.InternalDeadlineAnchorDay)
 	if err != nil {
 		return 0, fmt.Errorf("insert case: %w", err)
 	}

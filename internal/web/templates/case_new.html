@@ -82,7 +82,14 @@
       </select>
       <p class="muted">承認手続きは既存の仕組みで行ってください。Shokaiは承認の経路や順序を持たず、名前を記録するだけです。</p>
 
-      <label style="font-weight:normal"><input type="checkbox" name="is_periodic" value="1"> 毎年行う定期照会</label>
+      <label>定期照会</label>
+      <select name="cadence">
+        <option value="">単発</option>
+        <option value="monthly">月次</option>
+        <option value="quarterly">四半期</option>
+        <option value="annual">年次</option>
+      </select>
+      <p class="muted">次回分は自動では作られません。時期が近づくとダッシュボードに表示され、担当者が作成します。</p>
     </details>
 
     {{if ne .Data.Kind "external_incoming"}}<label style="font-weight:normal"><input type="checkbox" name="as_draft" value="1"> 下書きとして保存する（まだ発出しません）</label>{{end}}

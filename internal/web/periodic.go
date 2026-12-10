@@ -38,7 +38,7 @@ func (srv *Server) linkPrevious(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	prev, _ := strconv.ParseInt(r.FormValue("previous_case_id"), 10, 64)
 	if err := srv.store.LinkPreviousEdition(c.ID, prev, currentUser(r).OrgID); err != nil {
-		fail(w, 400, "前回分として結び付けられません。区分・発出元が同じ、自組織が関係する案件だけを選べます")
+		fail(w, 400, "前回分として結び付けられません。区分・発出元が同じで定期区分の合う、自組織が関係する案件だけを選べます")
 		return
 	}
 	_ = srv.store.Audit(currentUser(r).ID, "case.periodic_link", "case", c.ID, fmt.Sprintf("案件 #%d を前回分として結び付け", prev))
@@ -50,12 +50,16 @@ func (srv *Server) setPeriodic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = r.ParseForm()
-	v := r.FormValue("is_periodic") != ""
-	if err := srv.store.SetPeriodic(c.ID, v); err != nil {
-		fail(w, 500, "保存に失敗しました")
+	v := r.FormValue("cadence")
+	if err := srv.store.SetCadence(c.ID, v); err != nil {
+		fail(w, 400, "定期区分を保存できません。過去の回と結び付いた案件は単発に戻せません")
 		return
 	}
-	_ = srv.store.Audit(currentUser(r).ID, "case.periodic", "case", c.ID, map[bool]string{true: "定期照会の印を付けた", false: "定期照会の印を外した"}[v])
+	label := model.CadenceLabel(v)
+	if label == "" {
+		label = "単発"
+	}
+	_ = srv.store.Audit(currentUser(r).ID, "case.periodic", "case", c.ID, "定期区分を「"+label+"」にした")
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", c.ID), 303)
 }
 func (srv *Server) copyPreviousAnswer(w http.ResponseWriter, r *http.Request) {

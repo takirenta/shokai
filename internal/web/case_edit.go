@@ -322,7 +322,12 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 		SentDate:       r.FormValue("sent_date"),
 		OwnerUserID:    ownerID,
 		ApproverUserID: approverID,
-		IsPeriodic:     r.FormValue("is_periodic") != "", ResponseMethod: responseMethod, InternalDeadline: r.FormValue("internal_deadline"),
+		Cadence:        r.FormValue("cadence"), ResponseMethod: responseMethod, InternalDeadline: r.FormValue("internal_deadline"),
+	}
+
+	if err := srv.store.CheckCadenceChange(c, basics.Cadence); err != nil {
+		fail(w, http.StatusBadRequest, "定期区分が正しくありません。過去の回と結び付いた案件は単発に戻せません")
+		return
 	}
 
 	// --- apply ---------------------------------------------------
@@ -462,6 +467,13 @@ func caseBasicsDiff(srv *Server, old model.Case, b store.CaseBasics) []string {
 	}
 	if old.OwnerUserID != b.OwnerUserID {
 		out = append(out, fmt.Sprintf("担当者：%s → %s", userNameOrNone(srv, old.OwnerUserID), userNameOrNone(srv, b.OwnerUserID)))
+	}
+	if old.EffectiveCadence() != b.Cadence {
+		label := model.CadenceLabel(b.Cadence)
+		if label == "" {
+			label = "単発"
+		}
+		out = append(out, "定期区分："+label)
 	}
 	if old.ApproverUserID != b.ApproverUserID {
 		out = append(out, fmt.Sprintf("承認者（記録のみ）：%s → %s", userNameOrNone(srv, old.ApproverUserID), userNameOrNone(srv, b.ApproverUserID)))

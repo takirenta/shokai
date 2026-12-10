@@ -125,7 +125,7 @@ func TestMigrateV011Database(t *testing.T) {
 	}
 	defer st.Close()
 	c, err := st.GetCase(1)
-	if err != nil || c.Title != "old" || c.IsPeriodic {
+	if err != nil || c.Title != "old" || c.IsPeriodic || c.Cadence != "" {
 		t.Fatal(c, err)
 	}
 	st.Close()

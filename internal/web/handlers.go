@@ -353,6 +353,10 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if !model.ValidCadence(r.FormValue("cadence")) {
+		fail(w, http.StatusBadRequest, "不正な定期区分です")
+		return
+	}
 	caseID, err := srv.store.CreateCase(store.NewCase{
 		Direction: direction, Kind: kind, OwnerOrgID: user.OrgID,
 		Title:       title,
@@ -368,7 +372,7 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		DocNumber:      strings.TrimSpace(r.FormValue("doc_number")),
 		SentDate:       sentDate,
 		ApproverUserID: approverID,
-		IsPeriodic:     r.FormValue("is_periodic") != "", ResponseMethod: responseMethod,
+		Cadence:        r.FormValue("cadence"), ResponseMethod: responseMethod,
 	})
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "案件の作成に失敗しました")

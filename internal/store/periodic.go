@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"regexp"
 	"sort"
@@ -14,53 +15,259 @@ import (
 var (
 	ErrNextEditionExists  = errors.New("next edition already exists")
 	ErrInvalidEditionLink = errors.New("invalid edition link")
+	ErrInvalidCadence     = errors.New("invalid cadence")
+	ErrCadenceLocked      = errors.New("a linked series cannot become one-off")
 )
 
-// AdvanceDateOneYear advances YYYY-MM-DD by one year. Feb 29 becomes
-// Feb 28 in a non-leap year (not Mar 1). Invalid/empty input is kept.
-func AdvanceDateOneYear(s string) string {
+// cadenceMonths is the step of one edition. Unknown/one-off is 0.
+func cadenceMonths(cadence string) int {
+	switch cadence {
+	case model.CadenceMonthly:
+		return 1
+	case model.CadenceQuarterly:
+		return 3
+	case model.CadenceAnnual:
+		return 12
+	}
+	return 0
+}
+
+// normalizeCadence resolves a caller that only set the legacy
+// periodic flag (annual, the old model) and rejects unknown values.
+func normalizeCadence(cadence string, periodic bool) (string, error) {
+	if !model.ValidCadence(cadence) {
+		return "", ErrInvalidCadence
+	}
+	if cadence == "" && periodic {
+		return model.CadenceAnnual, nil
+	}
+	return cadence, nil
+}
+
+// dateAnchorDay is the day-of-month of a YYYY-MM-DD date, 0 if none.
+func dateAnchorDay(s string) int {
+	t, err := time.Parse("2006-01-02", s)
+	if err != nil {
+		return 0
+	}
+	return t.Day()
+}
+
+// advanceDateMonths moves YYYY-MM-DD by whole months, clamping to
+// the target month's last day. anchor is the day the deadline was
+// originally set for (0 = the date's own day): Jan 31 monthly
+// becomes Feb 28, and with the anchor kept, Mar 31 — a month-end
+// report stays month-end instead of drifting to the 28th.
+// Invalid/empty input is kept as is.
+func advanceDateMonths(s string, months, anchor int) string {
 	t, err := time.Parse("2006-01-02", s)
 	if err != nil {
 		return s
 	}
-	y, m, d := t.Year()+1, t.Month(), t.Day()
-	for d > 28 && time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Month() != m {
-		d--
+	if anchor < 1 || anchor > 31 {
+		anchor = t.Day()
 	}
-	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	first := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, months, 0)
+	last := first.AddDate(0, 1, -1).Day()
+	day := anchor
+	if day > last {
+		day = last
+	}
+	return time.Date(first.Year(), first.Month(), day, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
 }
+
+// AdvanceDateByCadence advances a date one edition of the cadence.
+func AdvanceDateByCadence(s, cadence string, anchor int) string {
+	if n := cadenceMonths(cadence); n > 0 {
+		return advanceDateMonths(s, n, anchor)
+	}
+	return s
+}
+
+// AdvanceDateOneYear advances YYYY-MM-DD by one year. Feb 29 becomes
+// Feb 28 in a non-leap year (not Mar 1). Invalid/empty input is kept.
+func AdvanceDateOneYear(s string) string { return advanceDateMonths(s, 12, 0) }
 
 var (
 	eraYearRe  = regexp.MustCompile(`(令和|平成|昭和)(元|[0-9]+|[０-９]+)(年度|年)`)
 	westYearRe = regexp.MustCompile(`([0-9]{4}|[０-９]{4})(年度|年)`)
+
+	// Clear month markers need a year: a bare 12月分 does not say
+	// which year follows, and 2026年度12月 is a fiscal-year month
+	// whose successor depends on the fiscal calendar, so neither
+	// is touched.
+	eraMonthRe  = regexp.MustCompile(`(令和|平成|昭和)(元|[0-9０-９]+)年([0-9０-９]{1,2})月`)
+	westMonthRe = regexp.MustCompile(`([0-9０-９]{4})年([0-9０-９]{1,2})月`)
+
+	// Clear quarter markers likewise need a year.
+	eraQuarterRe  = regexp.MustCompile(`(令和|平成|昭和)(元|[0-9０-９]+)(年度|年)(第([1-4１-４])四半期| ?[Qq]([1-4１-４]))`)
+	westQuarterRe = regexp.MustCompile(`([0-9０-９]{4})(年度|年)(第([1-4１-４])四半期| ?[Qq]([1-4１-４]))`)
+	westQRe       = regexp.MustCompile(`([0-9０-９]{4})( ?[Qq])([1-4１-４])`)
 )
 
-func bumpDigits(s string) string {
-	full := strings.ContainsAny(s, "０１２３４５６７８９")
-	ascii := strings.NewReplacer("０", "0", "１", "1", "２", "2", "３", "3", "４", "4", "５", "5", "６", "6", "７", "7", "８", "8", "９", "9").Replace(s)
-	n, _ := strconv.Atoi(ascii)
-	out := strconv.Itoa(n + 1)
-	if full {
-		out = strings.NewReplacer("0", "０", "1", "１", "2", "２", "3", "３", "4", "４", "5", "５", "6", "６", "7", "７", "8", "８", "9", "９").Replace(out)
+var toASCII = strings.NewReplacer("０", "0", "１", "1", "２", "2", "３", "3", "４", "4", "５", "5", "６", "6", "７", "7", "８", "8", "９", "9")
+var toFull = strings.NewReplacer("0", "０", "1", "１", "2", "２", "3", "３", "4", "４", "5", "５", "6", "６", "7", "７", "8", "８", "9", "９")
+
+func parseDigits(s string) int {
+	n, _ := strconv.Atoi(toASCII.Replace(s))
+	return n
+}
+
+// formatLike renders n in the digit style (and zero padding) of the
+// marker it replaces: 09 stays two digits, ９ stays full-width.
+func formatLike(n int, template string) string {
+	out := strconv.Itoa(n)
+	if strings.HasPrefix(toASCII.Replace(template), "0") {
+		for len(out) < len([]rune(template)) {
+			out = "0" + out
+		}
+	}
+	if strings.ContainsAny(template, "０１２３４５６７８９") {
+		out = toFull.Replace(out)
 	}
 	return out
 }
 
+func bumpDigits(s string) string { return formatLike(parseDigits(s)+1, s) }
+
+// bumpEraYear advances an era year token; 元 becomes 2.
+func bumpEraYear(s string) string {
+	if s == "元" {
+		return "2"
+	}
+	return bumpDigits(s)
+}
+
 // AdvanceTitleYear advances only clear year markers: 令和8年度,
-// 令和元年, 2026年度, 2026年 (and full-width digits). Other numbers,
-// such as 第8回 or document numbers, are untouched.
+// 令和元年, 2026年度, 2026年, 2026Q3 (and full-width digits). Other
+// numbers, such as 第8回 or document numbers, are untouched.
 func AdvanceTitleYear(s string) string {
 	s = eraYearRe.ReplaceAllStringFunc(s, func(m string) string {
 		g := eraYearRe.FindStringSubmatch(m)
-		if g[2] == "元" {
-			return g[1] + "2" + g[3]
-		}
-		return g[1] + bumpDigits(g[2]) + g[3]
+		return g[1] + bumpEraYear(g[2]) + g[3]
 	})
-	return westYearRe.ReplaceAllStringFunc(s, func(m string) string {
+	s = westYearRe.ReplaceAllStringFunc(s, func(m string) string {
 		g := westYearRe.FindStringSubmatch(m)
 		return bumpDigits(g[1]) + g[2]
 	})
+	return westQRe.ReplaceAllStringFunc(s, func(m string) string {
+		g := westQRe.FindStringSubmatch(m)
+		return bumpDigits(g[1]) + g[2] + g[3]
+	})
+}
+
+// advanceTitleMonths advances clear year+month markers by months:
+// 2026年12月分 -> 2027年1月分, 令和8年12月 -> 令和9年1月. It reports
+// whether any valid marker was found.
+func advanceTitleMonths(s string, months int) (string, bool) {
+	found := false
+	shift := func(year, month string, era bool) (string, string, bool) {
+		m := parseDigits(month)
+		if m < 1 || m > 12 {
+			return year, month, false
+		}
+		total := m - 1 + months
+		years, m := total/12, total%12+1
+		for ; years > 0; years-- {
+			if era {
+				year = bumpEraYear(year)
+			} else {
+				year = bumpDigits(year)
+			}
+		}
+		return year, formatLike(m, month), true
+	}
+	s = eraMonthRe.ReplaceAllStringFunc(s, func(m string) string {
+		g := eraMonthRe.FindStringSubmatch(m)
+		y, mo, ok := shift(g[2], g[3], true)
+		if !ok {
+			return m
+		}
+		found = true
+		return g[1] + y + "年" + mo + "月"
+	})
+	s = westMonthRe.ReplaceAllStringFunc(s, func(m string) string {
+		g := westMonthRe.FindStringSubmatch(m)
+		y, mo, ok := shift(g[1], g[2], false)
+		if !ok {
+			return m
+		}
+		found = true
+		return y + "年" + mo + "月"
+	})
+	return s, found
+}
+
+// advanceTitleQuarter advances clear quarter markers one quarter:
+// 2026年度第3四半期 -> 第4四半期, 第4四半期 -> 翌年度第1四半期,
+// 2026年Q3 / 2026Q3 likewise.
+func advanceTitleQuarter(s string) (string, bool) {
+	found := false
+	// next returns the year token and quarter digit after one step.
+	next := func(year, q string, era bool) (string, string) {
+		n := parseDigits(q) + 1
+		if n > 4 {
+			n = 1
+			if era {
+				year = bumpEraYear(year)
+			} else {
+				year = bumpDigits(year)
+			}
+		}
+		return year, formatLike(n, q)
+	}
+	rebuild := func(g []string, year string, era bool) string {
+		// g[3] is 年度/年, g[4] the whole quarter part, g[5]/g[6]
+		// the digit of 第N四半期 / QN.
+		if g[5] != "" {
+			y, q := next(year, g[5], era)
+			return y + g[3] + "第" + q + "四半期"
+		}
+		y, q := next(year, g[6], era)
+		return y + g[3] + strings.TrimSuffix(g[4], g[6]) + q
+	}
+	s = eraQuarterRe.ReplaceAllStringFunc(s, func(m string) string {
+		g := eraQuarterRe.FindStringSubmatch(m)
+		found = true
+		return g[1] + rebuild(g, g[2], true)
+	})
+	s = westQuarterRe.ReplaceAllStringFunc(s, func(m string) string {
+		g := westQuarterRe.FindStringSubmatch(m)
+		// Shift groups to the era shape rebuild expects.
+		found = true
+		return rebuild([]string{g[0], "", g[1], g[2], g[3], g[4], g[5]}, g[1], false)
+	})
+	if found {
+		return s, true
+	}
+	s = westQRe.ReplaceAllStringFunc(s, func(m string) string {
+		g := westQRe.FindStringSubmatch(m)
+		found = true
+		y, q := next(g[1], g[3], false)
+		return y + g[2] + q
+	})
+	return s, found
+}
+
+// AdvanceTitle advances a case title one edition of the cadence,
+// touching only clear markers for that rhythm. A monthly title with
+// no year+month, or a quarterly one with neither a quarter nor a
+// year+month, is left alone for a person to retitle.
+func AdvanceTitle(s, cadence string) string {
+	switch cadence {
+	case model.CadenceMonthly:
+		out, _ := advanceTitleMonths(s, 1)
+		return out
+	case model.CadenceQuarterly:
+		if out, ok := advanceTitleQuarter(s); ok {
+			return out
+		}
+		out, _ := advanceTitleMonths(s, 3)
+		return out
+	case model.CadenceAnnual:
+		return AdvanceTitleYear(s)
+	}
+	return s
 }
 
 func (s *Store) nextCaseID(id int64) (int64, error) {
@@ -69,10 +276,13 @@ func (s *Store) nextCaseID(id int64) (int64, error) {
 	return n, err
 }
 
-// CreateNextEdition is DuplicateCase plus durable annual linkage:
-// title year and deadline advance one year, questions remember their
-// source, and both cases are marked periodic. Answers, comments,
-// threads, reminders, watchers, attachments and history are not copied.
+// CreateNextEdition is DuplicateCase plus durable periodic linkage:
+// clear title markers and both deadlines advance one edition of the
+// cadence (a one-off case becomes annual, the old behaviour),
+// questions remember their source, and both cases carry the cadence.
+// Answers, submissions, comments, threads, reminders, watchers,
+// attachments and history are not copied. A person always creates
+// the next edition; nothing is scheduled or sent.
 func (s *Store) CreateNextEdition(srcID, ownerUserID int64) (int64, error) {
 	src, err := s.GetCase(srcID)
 	if err != nil {
@@ -103,17 +313,21 @@ func (s *Store) CreateNextEdition(srcID, ownerUserID int64) (int64, error) {
 	if series == 0 {
 		series = src.ID
 	}
-	if _, err = s.db.Exec(`UPDATE cases SET series_id=?, is_periodic=1, updated_at=? WHERE id=?`, series, Now(), srcID); err != nil {
+	cadence := src.EffectiveCadence()
+	if cadence == "" {
+		cadence = model.CadenceAnnual
+	}
+	if _, err = s.db.Exec(`UPDATE cases SET series_id=?, is_periodic=1, cadence=?, updated_at=? WHERE id=?`, series, cadence, Now(), srcID); err != nil {
 		return 0, err
 	}
 	status := model.CaseDraft
 	if src.Direction == model.DirectionIncoming {
 		status = model.CaseNotStarted
 	}
-	return s.CreateCase(NewCase{Direction: src.Direction, Kind: src.Kind, OwnerOrgID: src.OwnerOrgID, Title: AdvanceTitleYear(src.Title), Description: src.Description,
-		SenderOrgID: src.SenderOrgID, OwnerUserID: ownerUserID, Deadline: AdvanceDateOneYear(src.Deadline), InternalDeadline: AdvanceDateOneYear(src.InternalDeadline), Status: status,
+	return s.CreateCase(NewCase{Direction: src.Direction, Kind: src.Kind, OwnerOrgID: src.OwnerOrgID, Title: AdvanceTitle(src.Title, cadence), Description: src.Description,
+		SenderOrgID: src.SenderOrgID, OwnerUserID: ownerUserID, Deadline: AdvanceDateByCadence(src.Deadline, cadence, src.DeadlineAnchorDay), InternalDeadline: AdvanceDateByCadence(src.InternalDeadline, cadence, src.InternalDeadlineAnchorDay), Status: status,
 		Questions: qs, RecipientOrg: orgs, ResponseMethod: src.ResponseMethod, Basis: src.Basis, ApproverUserID: src.ApproverUserID,
-		PreviousCaseID: srcID, SeriesID: series, IsPeriodic: true})
+		PreviousCaseID: srcID, SeriesID: series, Cadence: cadence, DeadlineAnchorDay: src.DeadlineAnchorDay, InternalDeadlineAnchorDay: src.InternalDeadlineAnchorDay})
 }
 
 // VisibleEditions returns only editions the user may read. Invisible
@@ -177,14 +391,15 @@ func (s *Store) NextVisible(c model.Case, orgID, userID int64) (*model.Case, err
 }
 
 // LinkCandidates: same direction and sender, organization involved
-// (watcher-only access is not enough), no next edition, not this series.
+// (watcher-only access is not enough), no next edition, not this series,
+// and a compatible cadence.
 func (s *Store) LinkCandidates(c model.Case, orgID int64) ([]model.Case, error) {
 	rows, err := s.db.Query(caseSelect+` WHERE `+involvedCaseCondition+`
 	 AND c.id<>? AND c.direction=? AND c.kind=? AND c.sender_org_id=? AND COALESCE(c.owner_org_id,0)=?
 	 AND NOT EXISTS(SELECT 1 FROM cases n WHERE n.previous_case_id=c.id)
-	 AND (?=0 OR COALESCE(c.series_id,0)<>?)
+	 AND (?=0 OR COALESCE(c.series_id,0)<>?) AND (?='' OR c.cadence='' OR c.cadence=?)
 	 ORDER BY COALESCE(NULLIF(c.deadline,''),NULLIF(c.sent_date,''),c.created_at) DESC, c.id DESC LIMIT 100`,
-		orgID, orgID, c.ID, c.Direction, c.Kind, c.SenderOrgID, c.OwnerOrgID, c.SeriesID, c.SeriesID)
+		orgID, orgID, c.ID, c.Direction, c.Kind, c.SenderOrgID, c.OwnerOrgID, c.SeriesID, c.SeriesID, c.Cadence, c.Cadence)
 	if err != nil {
 		return nil, err
 	}
@@ -195,10 +410,17 @@ func (s *Store) LinkCandidates(c model.Case, orgID int64) ([]model.Case, error) 
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, x)
+		if cadencesCompatible(c.Cadence, x.Cadence) {
+			out = append(out, x)
+		}
 	}
 	return out, rows.Err()
 }
+
+// cadencesCompatible: a one-off case can join any series (it adopts
+// the series cadence), but a monthly series never silently absorbs
+// a quarterly case.
+func cadencesCompatible(a, b string) bool { return a == "" || b == "" || a == b }
 
 func (s *Store) LinkPreviousEdition(currentID, previousID, orgID int64) error {
 	cur, err := s.GetCaseInvolved(currentID, orgID)
@@ -209,7 +431,7 @@ func (s *Store) LinkPreviousEdition(currentID, previousID, orgID int64) error {
 	if err != nil {
 		return ErrInvalidEditionLink
 	}
-	if cur.ID == prev.ID || cur.PreviousCaseID != 0 || cur.Direction != prev.Direction || cur.Kind != prev.Kind || cur.SenderOrgID != prev.SenderOrgID || cur.OwnerOrgID != prev.OwnerOrgID {
+	if cur.ID == prev.ID || cur.PreviousCaseID != 0 || cur.Direction != prev.Direction || cur.Kind != prev.Kind || cur.SenderOrgID != prev.SenderOrgID || cur.OwnerOrgID != prev.OwnerOrgID || !cadencesCompatible(cur.Cadence, prev.Cadence) {
 		return ErrInvalidEditionLink
 	}
 	if cur.SeriesID != 0 && cur.SeriesID == prev.SeriesID {
@@ -235,31 +457,80 @@ func (s *Store) LinkPreviousEdition(currentID, previousID, orgID int64) error {
 	if series == 0 {
 		series = prev.ID
 	}
+	cadence := prev.Cadence
+	if cadence == "" {
+		cadence = cur.Cadence
+	}
+	if cadence == "" {
+		cadence = model.CadenceAnnual // linking two one-offs: the old default
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec(`UPDATE cases SET series_id=?,is_periodic=1 WHERE id=?`, series, prev.ID); err != nil {
+	if _, err = tx.Exec(`UPDATE cases SET series_id=?,is_periodic=1,cadence=? WHERE series_id=? OR id=?`, series, cadence, series, prev.ID); err != nil {
 		return err
 	}
 	if cur.SeriesID != 0 {
-		if _, err = tx.Exec(`UPDATE cases SET series_id=?,is_periodic=1 WHERE series_id=?`, series, cur.SeriesID); err != nil {
+		if _, err = tx.Exec(`UPDATE cases SET series_id=?,is_periodic=1,cadence=? WHERE series_id=?`, series, cadence, cur.SeriesID); err != nil {
 			return err
 		}
 	}
-	if _, err = tx.Exec(`UPDATE cases SET previous_case_id=?,series_id=?,is_periodic=1,updated_at=? WHERE id=? AND previous_case_id IS NULL`, prev.ID, series, Now(), cur.ID); err != nil {
+	if _, err = tx.Exec(`UPDATE cases SET previous_case_id=?,series_id=?,is_periodic=1,cadence=?,updated_at=? WHERE id=? AND previous_case_id IS NULL`, prev.ID, series, cadence, Now(), cur.ID); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
-func (s *Store) SetPeriodic(id int64, v bool) error {
-	n := 0
-	if v {
-		n = 1
+
+// CheckCadenceChange validates a cadence edit before anything is
+// saved: unknown values are rejected, and a case already linked
+// into a series cannot become one-off (the chain would lie).
+// Changing the rhythm of a linked case is allowed and applies to
+// the whole series.
+func (s *Store) CheckCadenceChange(c model.Case, cadence string) error {
+	if !model.ValidCadence(cadence) {
+		return ErrInvalidCadence
 	}
-	_, err := s.db.Exec(`UPDATE cases SET is_periodic=?,updated_at=? WHERE id=?`, n, Now(), id)
+	if cadence != "" {
+		return nil
+	}
+	next, err := s.nextCaseID(c.ID)
+	if err != nil {
+		return err
+	}
+	if c.SeriesID != 0 || c.PreviousCaseID != 0 || next != 0 {
+		return ErrCadenceLocked
+	}
+	return nil
+}
+
+// applyCadence writes cadence (and the legacy flag) to the case, or
+// to its whole series when it has one.
+func applyCadence(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, c model.Case, cadence string) error {
+	periodic := 0
+	if cadence != "" {
+		periodic = 1
+	}
+	if c.SeriesID != 0 {
+		_, err := db.Exec(`UPDATE cases SET cadence=?,is_periodic=?,updated_at=? WHERE series_id=?`, cadence, periodic, Now(), c.SeriesID)
+		return err
+	}
+	_, err := db.Exec(`UPDATE cases SET cadence=?,is_periodic=?,updated_at=? WHERE id=?`, cadence, periodic, Now(), c.ID)
 	return err
+}
+
+func (s *Store) SetCadence(id int64, cadence string) error {
+	c, err := s.GetCase(id)
+	if err != nil {
+		return err
+	}
+	if err := s.CheckCadenceChange(c, cadence); err != nil {
+		return err
+	}
+	return applyCadence(s.db, c, cadence)
 }
 
 // MatchQuestions maps current question ID -> previous question.
@@ -360,23 +631,47 @@ func periodicBasis(c model.Case) (string, string) {
 	return c.CreatedAt.In(time.FixedZone("JST", 9*60*60)).Format("2006-01-02"), "作成日"
 }
 
-// PeriodicDueWindow: anniversary of deadline, else sent date, else
-// creation date; shown from 45 days before through 30 days after.
-// Missed years roll to the next anniversary rather than nagging forever.
+// periodicWindow is how far around the next edition's date the
+// dashboard prompt shows: a monthly report must not nag 45 days
+// ahead (that is before the previous one is even due).
+func periodicWindow(cadence string) (before, after int) {
+	switch cadence {
+	case model.CadenceMonthly:
+		return 10, 10
+	case model.CadenceQuarterly:
+		return 21, 21
+	}
+	return 45, 30
+}
+
+// PeriodicDueWindow: the next edition's date from the deadline,
+// else sent date, else creation date, stepped by the cadence and
+// shown only inside that cadence's window (monthly 10 days either
+// side, quarterly 21, annual 45 before to 30 after). Missed
+// editions roll to the next date rather than nagging forever.
+// Anniversary keeps its old field name for the dashboard template.
 func PeriodicDueWindow(c model.Case, today time.Time) (PeriodicDue, bool) {
+	cadence := c.EffectiveCadence()
+	if cadence == "" {
+		cadence = model.CadenceAnnual
+	}
+	before, after := periodicWindow(cadence)
 	base, label := periodicBasis(c)
 	b, err := time.Parse("2006-01-02", base)
 	if err != nil {
 		return PeriodicDue{}, false
 	}
+	anchor := b.Day()
+	if label == "回答期限" && c.DeadlineAnchorDay != 0 {
+		anchor = c.DeadlineAnchorDay
+	}
 	today = time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)
 	ann := b
-	for !ann.After(b) || ann.Before(today.AddDate(0, 0, -30)) {
-		s := AdvanceDateOneYear(ann.Format("2006-01-02"))
-		ann, _ = time.Parse("2006-01-02", s)
+	for !ann.After(b) || ann.Before(today.AddDate(0, 0, -after)) {
+		ann, _ = time.Parse("2006-01-02", AdvanceDateByCadence(ann.Format("2006-01-02"), cadence, anchor))
 	}
 	days := int(ann.Sub(today).Hours() / 24)
-	if days < -30 || days > 45 {
+	if days < -after || days > before {
 		return PeriodicDue{}, false
 	}
 	return PeriodicDue{Case: c, Basis: label, BasisDate: base, Anniversary: ann.Format("2006-01-02"), Days: days}, true

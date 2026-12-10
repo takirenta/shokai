@@ -1,7 +1,7 @@
 {{define "content"}}
 {{$c := .Data.Case}}
 <h1>{{$c.Title}}</h1>
-<p><span class="uid">{{$c.UID}}</span>{{if $c.IsPeriodic}} <span class="badge">定期</span>{{end}}</p>
+<p><span class="uid">{{$c.UID}}</span>{{if $c.IsPeriodic}} <span class="badge">定期・{{$c.CadenceLabel}}</span>{{end}}</p>
 
 <div class="issue">
   <div class="issue-main">
@@ -348,16 +348,23 @@
       {{if and .Data.CanDuplicate (not .Data.Next)}}
       <form method="post" action="/cases/{{$c.ID}}/next-edition"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
       <p><button class="btn" type="submit">次回分を作成</button></p></form>
-      <p class="muted">件名の年と回答期限を1年進め、調査項目・宛先・根拠・承認者（記録のみ）を引き継ぎます。回答・コメント・質疑・添付・履歴は引き継ぎません。</p>{{end}}
+      <p class="muted">{{if $c.CadenceLabel}}定期区分（{{$c.CadenceLabel}}）の分だけ、件名のはっきりした年月・四半期と期限を進めます。{{else}}単発案件から作ると年次になり、件名の年と期限を1年進めます。{{end}}調査項目・宛先・根拠・承認者（記録のみ）を引き継ぎ、回答・提出物・コメント・質疑・添付・履歴は引き継ぎません。</p>{{end}}
       {{if .Data.CanManagePeriodic}}
       <form method="post" action="/cases/{{$c.ID}}/periodic"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-      <label style="font-weight:normal"><input type="checkbox" name="is_periodic" value="1" {{if $c.IsPeriodic}}checked{{end}}> 毎年行う定期照会</label>
-      <p><button class="btn small sub" type="submit">印を保存</button></p></form>
+      <label>定期照会</label>
+      <select name="cadence">
+        <option value="" {{if not $c.EffectiveCadence}}selected{{end}}>単発</option>
+        <option value="monthly" {{if eq $c.EffectiveCadence "monthly"}}selected{{end}}>月次</option>
+        <option value="quarterly" {{if eq $c.EffectiveCadence "quarterly"}}selected{{end}}>四半期</option>
+        <option value="annual" {{if eq $c.EffectiveCadence "annual"}}selected{{end}}>年次</option>
+      </select>
+      <p class="muted">過去の回と結び付いた案件は単発に戻せません。周期を変えるとシリーズ全体に適用されます。</p>
+      <p><button class="btn small sub" type="submit">定期区分を保存</button></p></form>
       {{if and (not $c.PreviousCaseID) .Data.LinkCandidates}}
       <form method="post" action="/cases/{{$c.ID}}/link-previous"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
       <label>既にある案件を前回分として結び付ける</label>
       <select name="previous_case_id">{{range .Data.LinkCandidates}}<option value="{{.ID}}">{{.UID}} {{.Title}}（{{if .Deadline}}{{.Deadline}}{{else if .SentDate}}{{.SentDate}}{{else}}{{.CreatedAt.Format "2006-01-02"}}{{end}}）</option>{{end}}</select>
-      <p class="muted">区分・発出元が同じで、自組織が関係する案件だけが候補です。</p>
+      <p class="muted">区分・発出元が同じで定期区分の合う、自組織が関係する案件だけが候補です。</p>
       <p><button class="btn small sub" type="submit">前回分として結び付ける</button></p></form>{{end}}
       {{end}}
     </div>

@@ -119,7 +119,7 @@ func (s *Store) seedGovernment() (bool, error) {
 	yamada := users["yamada@aozora-city.example.com"]
 	case1, err := s.CreateCase(NewCase{Kind: model.CaseKindInternal, Title: "令和8年度 組織内食品ロス削減取組状況調査",
 		Description: "添付の様式で関係部署の昨年度実績と今年度計画を回収します。ファイル提出が標準で、共有フォルダの保存先リンクも使えます。", SenderOrgID: owner, OwnerOrgID: owner,
-		OwnerUserID: yamada, Deadline: seedDate(14), Status: model.CaseSent, ResponseMethod: model.ResponseFile, IsPeriodic: true,
+		OwnerUserID: yamada, Deadline: seedDate(14), Status: model.CaseSent, ResponseMethod: model.ResponseFile, Cadence: model.CadenceAnnual,
 		RecipientOrg: []int64{ids["waste"], ids["food"], ids["personnel"]}})
 	if err != nil {
 		return false, fmt.Errorf("seed internal: %w", err)
@@ -154,7 +154,7 @@ func (s *Store) seedGovernment() (bool, error) {
 	}
 	case3, err := s.CreateCase(NewCase{Kind: model.CaseKindExternalOutgoing, Title: "令和8年度 市町村食品ロス削減取組状況調査（記録）",
 		Description: "市町村へ文書・メールで照会。相手はログインせず、返ってきたファイルを担当者が代理登録します。",
-		SenderOrgID: owner, OwnerOrgID: owner, OwnerUserID: yamada, Deadline: seedDate(21), Status: model.CaseSent, ResponseMethod: model.ResponseFile, IsPeriodic: true,
+		SenderOrgID: owner, OwnerOrgID: owner, OwnerUserID: yamada, Deadline: seedDate(21), Status: model.CaseSent, ResponseMethod: model.ResponseFile, Cadence: model.CadenceAnnual,
 		RecipientOrg: []int64{ids["aozora-city"], ids["kitakyushu-city"], ids["midori-city"]}})
 	if err != nil {
 		return false, err
@@ -291,7 +291,7 @@ func (s *Store) seedCompany() (bool, error) {
 		Title:       fmt.Sprintf("%d年度 情報セキュリティ点検（支店・工場）", year),
 		Description: "本社 経営企画部から支店・工場へ、毎年の情報セキュリティ点検を依頼します。添付の様式に記入してファイルで提出してください。共有フォルダで作成した場合は保存先リンクでも構いません。実在しないデモ案件です。",
 		SenderOrgID: owner, OwnerOrgID: owner, OwnerUserID: aoki, Deadline: seedDate(14),
-		Status: model.CaseSent, ResponseMethod: model.ResponseFile, IsPeriodic: true, RecipientOrg: sites})
+		Status: model.CaseSent, ResponseMethod: model.ResponseFile, Cadence: model.CadenceAnnual, RecipientOrg: sites})
 	if err != nil {
 		return false, fmt.Errorf("seed company security: %w", err)
 	}
@@ -313,15 +313,42 @@ func (s *Store) seedCompany() (bool, error) {
 	}
 	// 北関東工場 stays unsubmitted, so the missing-site view has content.
 
-	// (a') A monthly report is an ordinary case, not periodic
-	// automation: the periodic model is annual only, so next month
-	// starts by duplicating this case.
-	monthly, err := s.CreateCase(NewCase{Kind: model.CaseKindInternal, Title: "支店・工場 月次業務報告（今月分）",
-		Description: "今月分の月次業務報告を添付の様式で回収します。定期照会は年1回だけを扱うため、翌月分はこの案件を複写して期限を直して使います。実在しないデモ案件です。",
-		SenderOrgID: owner, OwnerOrgID: owner, OwnerUserID: aoki, Deadline: seedDate(7),
-		Status: model.CaseSent, ResponseMethod: model.ResponseFile, RecipientOrg: sites})
+	// (a') A real monthly series: last month closed with submissions,
+	// this month created as its next edition, so the previous
+	// submission is one click away. Nobody scheduled it — the seed
+	// plays the person who pressed 次回分を作成.
+	currentDeadline := seedDate(7)
+	previousDeadline := advanceDateMonths(currentDeadline, -1, 0)
+	previousMonth, _ := time.Parse("2006-01-02", previousDeadline)
+	monthlyPrev, err := s.CreateCase(NewCase{Kind: model.CaseKindInternal,
+		Title:       fmt.Sprintf("%d年%d月分 支店・工場 月次業務報告", previousMonth.Year(), int(previousMonth.Month())),
+		Description: "月次業務報告を添付の様式で回収します。実在しないデモ案件です。",
+		SenderOrgID: owner, OwnerOrgID: owner, OwnerUserID: aoki, Deadline: previousDeadline,
+		DeadlineAnchorDay: dateAnchorDay(currentDeadline),
+		Status:            model.CaseSent, ResponseMethod: model.ResponseFile, Cadence: model.CadenceMonthly, RecipientOrg: sites})
+	if err != nil {
+		return false, fmt.Errorf("seed company monthly previous: %w", err)
+	}
+	if err := assignSiteUsers(monthlyPrev); err != nil {
+		return false, err
+	}
+	if err := submitFile(monthlyPrev, "factory", users["factory"], "前月のデモ提出", false, "北関東工場_月次業務報告.csv",
+		"項目,今月実績,前月との差,コメント\n生産量,1150,+20,デモ数値\n"); err != nil {
+		return false, err
+	}
+	if err := submitFile(monthlyPrev, "east", users["east"], "前月のデモ提出", false, "東日本支店_月次業務報告.csv",
+		"項目,今月実績,前月との差,コメント\n受注件数,86,+3,デモ数値\n"); err != nil {
+		return false, err
+	}
+	if err := s.UpdateCaseStatus(monthlyPrev, model.CaseClosed); err != nil {
+		return false, err
+	}
+	monthly, err := s.CreateNextEdition(monthlyPrev, aoki)
 	if err != nil {
 		return false, fmt.Errorf("seed company monthly: %w", err)
+	}
+	if err := s.IssueCase(monthly); err != nil {
+		return false, err
 	}
 	if err := assignSiteUsers(monthly); err != nil {
 		return false, err
@@ -359,7 +386,7 @@ func (s *Store) seedCompany() (bool, error) {
 		Title:       fmt.Sprintf("%d年度 子会社・仕入先 連絡先・体制確認調査（記録）", year),
 		Description: "子会社・仕入先へメールで照会。相手はログインせず、返ってきたファイルを担当者が代理登録します。実在しないデモ案件です。",
 		SenderOrgID: owner, OwnerOrgID: owner, OwnerUserID: aoki, Deadline: seedDate(21),
-		Status: model.CaseSent, ResponseMethod: model.ResponseFile, IsPeriodic: true,
+		Status: model.CaseSent, ResponseMethod: model.ResponseFile, Cadence: model.CadenceAnnual,
 		RecipientOrg: []int64{ids["subsidiary"], ids["supplier"]}})
 	if err != nil {
 		return false, fmt.Errorf("seed company external: %w", err)
@@ -371,12 +398,14 @@ func (s *Store) seedCompany() (bool, error) {
 
 	// (d) Direct form input stays the exception: a few fixed numbers
 	// worth totalling on screen. No emissions calculation is implied.
-	form, err := s.CreateCase(NewCase{Kind: model.CaseKindInternal, Title: "拠点別 電力使用量の定型数値確認",
-		Description: "項目が少ない定型数値のため画面入力を使う例です。請求書等で確認した今月の電力使用量を入れてください。排出量の計算はしません。実在しないデモ案件です。",
+	quarterDeadline, _ := time.Parse("2006-01-02", seedDate(12))
+	form, err := s.CreateCase(NewCase{Kind: model.CaseKindInternal,
+		Title:       fmt.Sprintf("%d年Q%d 拠点別 電力使用量の定型数値確認", quarterDeadline.Year(), (int(quarterDeadline.Month())-1)/3+1),
+		Description: "四半期ごとの定型数値のため画面入力を使う例です。請求書等で確認した今期の電力使用量を入れてください。排出量の計算はしません。実在しないデモ案件です。",
 		SenderOrgID: owner, OwnerOrgID: owner, OwnerUserID: aoki, Deadline: seedDate(12),
-		Status: model.CaseSent, ResponseMethod: model.ResponseForm,
+		Status: model.CaseSent, ResponseMethod: model.ResponseForm, Cadence: model.CadenceQuarterly,
 		Questions: []model.Question{
-			{Label: "今月の電力使用量", Type: model.QuestionNumber, Unit: "kWh", Required: true, DecimalPlaces: 0, MinValue: "0"},
+			{Label: "今期の電力使用量", Type: model.QuestionNumber, Unit: "kWh", Required: true, DecimalPlaces: 0, MinValue: "0"},
 			{Label: "備考", Type: model.QuestionFree},
 		},
 		RecipientOrg: sites})

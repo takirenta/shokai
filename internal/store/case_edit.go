@@ -60,7 +60,8 @@ type CaseBasics struct {
 	SentDate         string // 発出日； "" clears it
 	OwnerUserID      int64  // 担当者； 0 clears it
 	ApproverUserID   int64  // 承認者 (C-02); 0 clears it
-	IsPeriodic       bool
+	IsPeriodic       bool   // legacy flag: true with no Cadence means annual
+	Cadence          string
 	InternalDeadline string
 	ResponseMethod   string
 }
@@ -80,15 +81,30 @@ func (s *Store) UpdateCaseBasics(caseID int64, b CaseBasics) error {
 	if b.ApproverUserID > 0 {
 		approver = b.ApproverUserID
 	}
-	periodic := 0
-	if b.IsPeriodic {
-		periodic = 1
+	c, err := s.GetCase(caseID)
+	if err != nil {
+		return err
 	}
-	_, err := s.db.Exec(`UPDATE cases SET title = ?, description = ?, basis = ?, doc_number = ?,
-			sent_date = ?, internal_deadline = ?, owner_user_id = ?, approver_user_id = ?, is_periodic = ?, response_method = ?, updated_at = ?
+	cadence, err := normalizeCadence(b.Cadence, b.IsPeriodic)
+	if err != nil {
+		return err
+	}
+	if err := s.CheckCadenceChange(c, cadence); err != nil {
+		return err
+	}
+	// A person moving the internal deadline resets its anchor; an
+	// untouched one keeps the day the series was set for.
+	anchor := c.InternalDeadlineAnchorDay
+	if b.InternalDeadline != c.InternalDeadline {
+		anchor = dateAnchorDay(b.InternalDeadline)
+	}
+	if _, err := s.db.Exec(`UPDATE cases SET title = ?, description = ?, basis = ?, doc_number = ?,
+			sent_date = ?, internal_deadline = ?, internal_deadline_anchor_day = ?, owner_user_id = ?, approver_user_id = ?, response_method = ?, updated_at = ?
 		WHERE id = ?`,
-		b.Title, b.Description, b.Basis, b.DocNumber, sentDate, internalDeadline, owner, approver, periodic, b.ResponseMethod, Now(), caseID)
-	return err
+		b.Title, b.Description, b.Basis, b.DocNumber, sentDate, internalDeadline, anchor, owner, approver, b.ResponseMethod, Now(), caseID); err != nil {
+		return err
+	}
+	return applyCadence(s.db, c, cadence)
 }
 
 // StampSentDate sets the case's 発出日 to date when it is still
@@ -245,8 +261,8 @@ func applyDeadlineChange(tx *sql.Tx, caseID int64, newDeadline string, changedBy
 	if newDeadline != "" {
 		nd = newDeadline
 	}
-	if _, err := tx.Exec(`UPDATE cases SET deadline = ?, updated_at = ? WHERE id = ?`,
-		nd, Now(), caseID); err != nil {
+	if _, err := tx.Exec(`UPDATE cases SET deadline = ?, deadline_anchor_day = ?, updated_at = ? WHERE id = ?`,
+		nd, dateAnchorDay(newDeadline), Now(), caseID); err != nil {
 		return "", err
 	}
 	var changer, ext any

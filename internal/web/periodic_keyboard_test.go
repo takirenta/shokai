@@ -62,3 +62,31 @@ func TestExportUIDMasksInvisibleSeries(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestCadenceInUIAndExports(t *testing.T) {
+	f := newWebFixture(t)
+	if err := f.store.SetCadence(f.visibleCaseID, model.CadenceMonthly); err != nil {
+		t.Fatal(err)
+	}
+	c := f.login(t, f.adminEmail)
+	_, body := get(t, c, f.base+"/cases/new")
+	for _, s := range []string{`name="cadence"`, `value="monthly"`, `value="quarterly"`, `value="annual"`, "単発"} {
+		if !strings.Contains(body, s) {
+			t.Errorf("new case missing %s", s)
+		}
+	}
+	_, body = get(t, c, f.base+"/cases/"+itoa(f.visibleCaseID))
+	if !strings.Contains(body, "定期・月次") || !strings.Contains(body, `value="monthly" selected`) {
+		t.Fatal("detail missing monthly cadence")
+	}
+	_, body = get(t, c, f.base+"/export/all.json")
+	for _, s := range []string{`"version": 5`, `"cadence": "monthly"`, `"cadence_label": "月次"`} {
+		if !strings.Contains(body, s) {
+			t.Errorf("JSON missing %s", s)
+		}
+	}
+	_, body = get(t, c, f.base+"/export/cases.csv")
+	if !strings.Contains(body, "定期区分") || !strings.Contains(body, "月次") {
+		t.Fatal("CSV missing cadence")
+	}
+}

@@ -96,7 +96,7 @@
   <tr>
     <td><span class="badge">{{.KindLabel}}</span> <span class="badge">{{.ResponseMethodLabel}}</span></td>
     <td><span class="uid">{{.UID}}</span></td>
-    <td><a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a>{{if .IsPeriodic}} <span class="badge">定期</span>{{end}}</td>
+    <td><a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a>{{if .IsPeriodic}} <span class="badge">定期・{{.CadenceLabel}}</span>{{end}}</td>
     <td>{{if .DocNumber}}{{.DocNumber}}{{else}}－{{end}}</td>
     <td>{{.SenderOrgName}}<br><span class="muted">取りまとめ：{{.OwnerOrgName}}</span></td>
     <td>{{if .InternalDeadline}}組織内 {{.InternalDeadline}}<br>{{end}}{{if .Deadline}}{{.Deadline}}{{else}}－{{end}}</td>

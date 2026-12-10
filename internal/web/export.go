@@ -31,7 +31,7 @@ import (
 
 // exportFormatVersion is the version of the JSON export formats
 // produced by this file. Bump it when the shape changes.
-const exportFormatVersion = 4
+const exportFormatVersion = 5
 
 // jst is used for human-facing CSV timestamps. Japan has no DST, so
 // a fixed zone is exact and avoids a tzdata dependency.
@@ -113,9 +113,11 @@ type caseJSON struct {
 	ApproverName   string `json:"approver_name"`
 	// Periodic linkage. IDs are zeroed by callers when the linked
 	// case is not visible to the exporter.
-	PreviousCaseID int64 `json:"previous_case_id"`
-	SeriesID       int64 `json:"series_id"`
-	IsPeriodic     bool  `json:"is_periodic"`
+	PreviousCaseID int64  `json:"previous_case_id"`
+	SeriesID       int64  `json:"series_id"`
+	IsPeriodic     bool   `json:"is_periodic"`
+	Cadence        string `json:"cadence"` // "", monthly, quarterly, annual
+	CadenceLabel   string `json:"cadence_label"`
 }
 
 type recipientJSON struct {
@@ -281,7 +283,7 @@ func toCaseJSON(c model.Case) caseJSON {
 		CreatedAt: formatTimeJSON(c.CreatedAt), UpdatedAt: formatTimeJSON(c.UpdatedAt),
 		Basis: c.Basis, DocNumber: c.DocNumber, SentDate: c.SentDate,
 		ApproverUserID: c.ApproverUserID, ApproverName: c.ApproverName,
-		PreviousCaseID: c.PreviousCaseID, SeriesID: c.SeriesID, IsPeriodic: c.IsPeriodic,
+		PreviousCaseID: c.PreviousCaseID, SeriesID: c.SeriesID, IsPeriodic: c.IsPeriodic, Cadence: c.EffectiveCadence(), CadenceLabel: c.CadenceLabel(),
 	}
 }
 
@@ -746,7 +748,7 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 	rows := [][]string{
 		{"案件ID", "UID", "種類", "回答方法", "件名", "説明", "発出元", "取りまとめ部署", "担当者", "内部期限", "回答・提出期限", "ステータス",
 			"宛先数", "回答済・完了数", "作成日時", "更新日時",
-			"文書・依頼番号", "根拠・参考", "発出日", "承認者（記録）", "定期照会", "前回案件ID", "シリーズID"},
+			"文書・依頼番号", "根拠・参考", "発出日", "承認者（記録）", "定期区分", "前回案件ID", "シリーズID"},
 	}
 	for _, c := range cases {
 		rows = append(rows, []string{
@@ -765,7 +767,7 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 			c.Basis,
 			c.SentDate,
 			c.ApproverName,
-			map[bool]string{true: "定期", false: ""}[c.IsPeriodic],
+			c.CadenceLabel(),
 			visibleID(c.PreviousCaseID, visible), visibleID(c.SeriesID, visible),
 		})
 	}

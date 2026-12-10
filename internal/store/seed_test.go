@@ -96,8 +96,8 @@ func TestSeedCompany(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListCases(owner): %v", err)
 	}
-	if len(cases) != 5 {
-		t.Fatalf("owner sees %d cases, want 5", len(cases))
+	if len(cases) != 6 {
+		t.Fatalf("owner sees %d cases, want 6", len(cases))
 	}
 	for _, c := range cases {
 		if c.OwnerOrgID != orgs["planning"].ID || c.OwnerUserID != owner.ID {
@@ -150,10 +150,17 @@ func TestSeedCompany(t *testing.T) {
 		t.Errorf("factory has a submission but is meant to be the missing site")
 	}
 
-	// The monthly report is an ordinary case: periodic is annual only.
+	// The monthly report is a real monthly series: this month is
+	// the next edition of a closed last month with submissions.
 	monthly := seedCaseByTitle(t, cases, "月次業務報告")
-	if monthly.Kind != model.CaseKindInternal || monthly.ResponseMethod != model.ResponseFile || monthly.IsPeriodic {
-		t.Errorf("monthly case = kind %s method %s periodic %v", monthly.Kind, monthly.ResponseMethod, monthly.IsPeriodic)
+	if monthly.Kind != model.CaseKindInternal || monthly.ResponseMethod != model.ResponseFile ||
+		monthly.Cadence != model.CadenceMonthly || monthly.PreviousCaseID == 0 || monthly.Status != model.CaseSent {
+		t.Errorf("monthly case = %+v", monthly)
+	}
+	if prev, err := st.GetCase(monthly.PreviousCaseID); err != nil || prev.Cadence != model.CadenceMonthly || prev.Status != model.CaseClosed {
+		t.Errorf("monthly previous = %+v, %v", prev, err)
+	} else if subs, _ := st.ListSubmissionsForCase(prev.ID); len(subs) != 2 {
+		t.Errorf("monthly previous submissions = %d, want 2", len(subs))
 	}
 	if atts, _ := st.ListAttachments(monthly.ID); len(atts) != 1 {
 		t.Errorf("monthly template attachments = %+v", atts)
@@ -200,7 +207,7 @@ func TestSeedCompany(t *testing.T) {
 
 	// The one small form case.
 	form := seedCaseByTitle(t, cases, "電力使用量")
-	if form.Kind != model.CaseKindInternal || form.ResponseMethod != model.ResponseForm || form.IsPeriodic {
+	if form.Kind != model.CaseKindInternal || form.ResponseMethod != model.ResponseForm || form.Cadence != model.CadenceQuarterly {
 		t.Errorf("form case = kind %s method %s periodic %v", form.Kind, form.ResponseMethod, form.IsPeriodic)
 	}
 	if qs, _ := st.ListQuestions(form.ID); len(qs) != 2 || qs[0].Unit != "kWh" {

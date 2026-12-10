@@ -30,7 +30,32 @@ const (
 
 	ResponseFile = "file" // ファイル・リンク提出（標準）
 	ResponseForm = "form" // 画面入力（定型・自動集計向け）
+
+	// Periodic cadences. "" is a one-off case. The UID deliberately
+	// does not encode the cadence: SHK-P42-000123 says "an edition
+	// of series 42" whatever the rhythm, and a series whose cadence
+	// is corrected keeps its identifiers.
+	CadenceMonthly   = "monthly"   // 月次
+	CadenceQuarterly = "quarterly" // 四半期
+	CadenceAnnual    = "annual"    // 年次
 )
+
+func CadenceLabel(cadence string) string {
+	switch cadence {
+	case CadenceMonthly:
+		return "月次"
+	case CadenceQuarterly:
+		return "四半期"
+	case CadenceAnnual:
+		return "年次"
+	}
+	return ""
+}
+
+// ValidCadence reports whether cadence is one-off or a known rhythm.
+func ValidCadence(cadence string) bool {
+	return cadence == "" || cadence == CadenceMonthly || cadence == CadenceQuarterly || cadence == CadenceAnnual
+}
 
 func CaseKindLabel(kind string) string {
 	switch kind {
@@ -201,10 +226,16 @@ type Case struct {
 	// systems; Shokai holds no approval route, and the status
 	// 承認手続き中 merely records that it is under way.
 
-	// Annual / periodic editions (migration 0012). 0 = unlinked.
-	PreviousCaseID int64
-	SeriesID       int64
-	IsPeriodic     bool
+	// Periodic editions (migrations 0012, 0015). 0 = unlinked.
+	// Cadence is "" for a one-off case; IsPeriodic is kept in sync
+	// with it. The anchor days stop a clamped month-end deadline
+	// (Jan 31 -> Feb 28) from drifting (the next edition is Mar 31).
+	PreviousCaseID            int64
+	SeriesID                  int64
+	IsPeriodic                bool
+	Cadence                   string
+	DeadlineAnchorDay         int
+	InternalDeadlineAnchorDay int
 
 	// Joined / computed fields, filled by store queries.
 	SenderOrgName  string
@@ -217,8 +248,8 @@ type Case struct {
 }
 
 // IsPeriodicCase reports whether the case is periodic for display
-// purposes: explicitly marked annual, or structurally linked into
-// an edition series even if the flag was later turned off.
+// purposes: given a cadence, or structurally linked into an
+// edition series even if the flag was later turned off.
 func (c Case) KindLabel() string { return CaseKindLabel(c.Kind) }
 
 func ResponseMethodLabel(m string) string {
@@ -239,8 +270,23 @@ func (c Case) EffectiveDeadline() string {
 }
 
 func (c Case) IsPeriodicCase() bool {
-	return c.IsPeriodic || c.SeriesID != 0 || c.PreviousCaseID != 0
+	return c.Cadence != "" || c.IsPeriodic || c.SeriesID != 0 || c.PreviousCaseID != 0
 }
+
+// EffectiveCadence is the rhythm next-edition and dashboard logic
+// should use: the stored cadence, or annual for a periodic case
+// that somehow has none (the pre-0015 model was annual only).
+func (c Case) EffectiveCadence() string {
+	if c.Cadence != "" {
+		return c.Cadence
+	}
+	if c.IsPeriodicCase() {
+		return CadenceAnnual
+	}
+	return ""
+}
+
+func (c Case) CadenceLabel() string { return CadenceLabel(c.EffectiveCadence()) }
 
 // UID is the derived human-readable case identifier. One-off cases
 // are SHK-000123; periodic cases are SHK-P42-000123, where P42 is
