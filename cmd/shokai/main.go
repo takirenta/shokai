@@ -146,13 +146,17 @@ func runCreateAdmin(args []string) error {
 		if err != nil {
 			return err
 		}
-		if len(orgs) == 0 {
+		for _, o := range orgs {
+			if o.Kind == model.OrgKindInternal && o.Active {
+				orgID = o.ID
+				break
+			}
+		}
+		if orgID == 0 {
 			orgID, err = st.CreateOrganization("自組織", "self")
 			if err != nil {
 				return err
 			}
-		} else {
-			orgID = orgs[0].ID
 		}
 	}
 	hash, err := auth.HashPassword(pw)

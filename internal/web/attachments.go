@@ -93,7 +93,7 @@ func hasDangerousMagic(head []byte) bool {
 // uploadAttachment handles POST /cases/{id}/attachments
 // (multipart/form-data, file field "file").
 func (srv *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
-	if !requireRole(w, r, model.RoleAdmin, model.RoleSender, model.RoleResponder) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
 	caseID, err := pathID(r, "id")

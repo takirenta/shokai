@@ -136,7 +136,8 @@ func (s *Store) OrgWorkerIDs(orgID int64) ([]int64, error) {
 	rows, err := s.db.Query(`
 		SELECT id FROM users
 		WHERE org_id = ? AND disabled = 0
-		  AND role IN ('admin', 'sender', 'responder', 'member')
+		  AND role IN ('admin','staff','sender','responder','member')
+		  AND EXISTS (SELECT 1 FROM organizations o WHERE o.id=users.org_id AND o.kind='internal')
 		ORDER BY id`, orgID)
 	if err != nil {
 		return nil, err
@@ -158,6 +159,7 @@ func (s *Store) OrgWorkerIDs(orgID int64) ([]int64, error) {
 func (s *Store) WatcherIDs(caseID int64) ([]int64, error) {
 	rows, err := s.db.Query(`
 		SELECT w.user_id FROM case_watchers w
+		JOIN organizations wo ON wo.id=(SELECT org_id FROM users WHERE id=w.user_id) AND wo.kind='internal'
 		JOIN users u ON u.id = w.user_id
 		WHERE w.case_id = ? AND u.disabled = 0
 		ORDER BY w.user_id`, caseID)

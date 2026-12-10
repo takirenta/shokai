@@ -6,8 +6,8 @@ import "shokai/internal/model"
 // watchers （関係者， C-09).
 //
 // Read visibility: a user may see a case when
-//   - their organization is involved in it — the case's sender
-//     organization is the user's organization, or the user's
+//   - their organization is involved in it — the case's sender or
+//     consolidating unit is the user's exact unit, or the user's
 //     organization is one of the case's recipients —, or
 //   - the user is registered as a watcher （関係者） of the case.
 //     Watchers are people, not organizations, and may belong to an
@@ -42,7 +42,7 @@ import "shokai/internal/model"
 // user's organization is one of its recipients.
 // Arguments: orgID, orgID.
 const involvedCaseCondition = `(
-	c.sender_org_id = ?
+	? IN (c.sender_org_id, c.owner_org_id)
 	OR EXISTS (
 		SELECT 1 FROM case_recipients vr
 		WHERE vr.case_id = c.id AND vr.org_id = ?
@@ -53,7 +53,7 @@ const involvedCaseCondition = `(
 // involvedCaseCondition, or the user watches the case (C-09).
 // Arguments: orgID, orgID, userID.
 const visibleCaseCondition = `(
-	c.sender_org_id = ?
+	? IN (c.sender_org_id, c.owner_org_id)
 	OR EXISTS (
 		SELECT 1 FROM case_recipients vr
 		WHERE vr.case_id = c.id AND vr.org_id = ?
@@ -91,3 +91,7 @@ func (s *Store) GetCaseInvolved(id, orgID int64) (model.Case, error) {
 	return scanCase(s.db.QueryRow(caseSelect+` WHERE c.id = ? AND `+involvedCaseCondition,
 		id, orgID, orgID))
 }
+
+// Parent units deliberately gain no implicit access: a 部 does not
+// see every 課 case merely through the hierarchy. Add a watcher when
+// broader visibility is intended.

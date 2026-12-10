@@ -114,6 +114,7 @@ const terminalCaseStatuses = `('closed', 'answered')`
 // the filter so stored queries stay deterministic for the caller.
 type CaseFilter struct {
 	Direction   string
+	Kind        string
 	Query       string
 	Status      string
 	OwnerUserID int64
@@ -133,14 +134,11 @@ type CaseFilter struct {
 //
 // Arguments: orgID, orgID.
 const pendingApprovalCondition = `(
-	(c.direction = 'outgoing' AND c.sender_org_id = ? AND EXISTS (
+	(c.owner_org_id = ? AND EXISTS (
 		SELECT 1 FROM case_recipients pr
 		WHERE pr.case_id = c.id AND pr.status IN ('answered', 'reviewing')
 	))
-	OR (c.direction = 'incoming' AND c.status = 'in_review' AND EXISTS (
-		SELECT 1 FROM case_recipients pr
-		WHERE pr.case_id = c.id AND pr.org_id = ?
-	))
+	OR (c.direction = 'incoming' AND c.status = 'in_review' AND c.owner_org_id = ?)
 )`
 
 // SearchCases returns the cases visible to the user (the U-03 /
@@ -153,6 +151,10 @@ func (s *Store) SearchCases(f CaseFilter, orgID, userID int64) ([]model.Case, er
 		q += ` AND c.direction = ?`
 		args = append(args, f.Direction)
 	}
+	if f.Kind != "" {
+		q += ` AND c.kind = ?`
+		args = append(args, f.Kind)
+	}
 	if f.Status != "" {
 		q += ` AND c.status = ?`
 		args = append(args, f.Status)
@@ -163,11 +165,11 @@ func (s *Store) SearchCases(f CaseFilter, orgID, userID int64) ([]model.Case, er
 	}
 	switch f.Deadline {
 	case "overdue":
-		q += ` AND COALESCE(c.deadline, '') <> '' AND c.deadline < ?
+		q += ` AND (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) <> '' AND (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) < ?
 			AND c.status NOT IN ` + terminalCaseStatuses
 		args = append(args, f.Today)
 	case "soon":
-		q += ` AND COALESCE(c.deadline, '') <> '' AND c.deadline >= ? AND c.deadline <= ?
+		q += ` AND (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) <> '' AND (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) >= ? AND (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) <= ?
 			AND c.status NOT IN ` + terminalCaseStatuses
 		args = append(args, f.Today, f.SoonLimit)
 	}

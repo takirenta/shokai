@@ -56,12 +56,12 @@
       {{end}}
     </div>
 
-    <h2>宛先ごとの回答状況</h2>
+    <h2>担当先ごとの状況</h2>{{if eq $c.Kind "external_outgoing"}}<p class="muted">外部機関はログインしません。電話・メールの質疑は下の職員コメントに記録し、返ってきた回答は代理入力します。</p>{{end}}
     <table>
-      <tr><th>宛先機関</th><th>担当者</th><th>ステータス</th><th>回答日時</th><th>催促</th><th>操作</th></tr>
+      <tr><th>担当部署・外部機関</th><th>担当者</th><th>ステータス</th><th>回答日時</th><th>催促</th><th>操作</th></tr>
       {{range .Data.Recipients}}
       <tr>
-        <td>{{.OrgName}}</td>
+        <td>{{.OrgName}}{{if not .OrgActive}} <span class="badge returned">廃止</span>{{end}}</td>
         <td>{{.AssignedUserName}}</td>
         <td><span class="badge {{.Status}}">{{recipientLabel .Status}}</span></td>
         <td>{{if .RespondedAt}}{{.RespondedAt}}{{else}}－{{end}}</td>
@@ -69,9 +69,11 @@
           {{if .ReminderCount}}<span class="badge returned">催促 {{.ReminderCount}} 回</span><br><span class="muted">最終 {{.LastRemindedAt}}</span>{{else}}－{{end}}
         </td>
         <td>
-          {{if eq .OrgID $.CurrentUser.OrgID}}
+          {{if and (eq $c.Kind "external_outgoing") $.Data.CanManageCase}}<a class="btn small" href="/cases/{{$c.ID}}/recipients/{{.ID}}/answer">回答を代理入力</a>{{end}}
+          {{if and $.Data.CanManageCase (eq .OrgKind "internal")}}{{$rec:=.}}<form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/assign" class="inline-form"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><select name="assigned_user_id"><option value="0">担当者未指定</option>{{range $.Data.InternalUsers}}{{if eq .OrgID $rec.OrgID}}<option value="{{.ID}}" {{if eq .ID $rec.AssignedUserID}}selected{{end}}>{{.Name}}</option>{{end}}{{end}}</select><button class="btn small sub" type="submit">担当者を設定</button></form>{{end}}
+          {{if and (ne $c.Kind "external_outgoing") (eq .OrgID $.CurrentUser.OrgID)}}
           <a class="btn small" href="/cases/{{$c.ID}}/recipients/{{.ID}}/answer">回答を入力</a>
-          {{if and $c.Deadline (not (index $.Data.PendingExtension .ID))}}
+          {{if and (eq $c.Kind "internal") $c.Deadline (not (index $.Data.PendingExtension .ID))}}
           <form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/extension" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
             <input type="date" name="requested_deadline" required>
@@ -83,7 +85,7 @@
           {{if index $.Data.PendingExtension .ID}}
           <span class="badge reviewing">延長依頼中</span>
           {{end}}
-          {{if and (eq $c.Direction "outgoing") (eq $c.SenderOrgID $.CurrentUser.OrgID)}}
+          {{if $.Data.CanManageCase}}
           <form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/status" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
             <select name="status">
@@ -129,7 +131,7 @@
           {{if .RequestedByName}}<br><span class="muted">依頼者：{{.RequestedByName}}</span>{{end}}
           {{if .DecidedByName}}<br><span class="muted">決定者：{{.DecidedByName}}{{if .DecisionNote}}／メモ：{{.DecisionNote}}{{end}}</span>{{end}}
         </p>
-        {{if and (eq .Status "requested") (eq $c.SenderOrgID $.CurrentUser.OrgID)}}
+        {{if and (eq .Status "requested") $.Data.CanManageCase}}
         <form method="post" action="/cases/{{$c.ID}}/extensions/{{.ID}}/decision" class="inline-form">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
           <input type="text" name="note" placeholder="メモ（任意）" style="width:160px">
@@ -160,7 +162,7 @@
 
     {{if .Data.Threads}}
     <h2>宛先別質疑スレッド</h2>
-    <p class="muted">宛先ごとの質疑（疑義照会）の往復です。各スレッドは発出元とその宛先機関だけが閲覧・投稿できます。</p>
+    <p class="muted">宛先ごとの質疑（疑義照会）の往復です。各スレッドは取りまとめ部署とその担当部署だけが閲覧・投稿できます。</p>
     {{range .Data.Threads}}
     <div class="card">
       <h3 style="margin-top:0">{{.Recipient.OrgName}} との質疑</h3>
@@ -202,7 +204,7 @@
       {{end}}
       <form method="post" action="/cases/{{$c.ID}}/comments">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <label>コメントを追加（{{$.CurrentUser.Name}} として投稿）</label>
+        <label>{{if eq $c.Kind "external_outgoing"}}職員メモ（電話・メールの質疑など）を追加{{else}}コメントを追加{{end}}（{{$.CurrentUser.Name}} として投稿）</label>
         <textarea name="body" style="min-height:64px"></textarea>
         <p><button class="btn" type="submit">投稿する</button></p>
       </form>
@@ -214,15 +216,16 @@
       <h2 style="margin-top:0">詳細</h2>
       <table>
         <tr><th>UID</th><td><span class="uid">{{$c.UID}}</span></td></tr>
-        <tr><th>区分</th><td>{{directionLabel $c.Direction}}</td></tr>
+        <tr><th>種類</th><td>{{$c.KindLabel}}</td></tr>
         <tr><th>ステータス</th><td><span class="badge">{{caseLabel $c}}</span></td></tr>
         <tr><th>発出元</th><td>{{$c.SenderOrgName}}</td></tr>
-        <tr><th>担当</th><td>{{if $c.OwnerName}}{{$c.OwnerName}}{{else}}－{{end}}</td></tr>
+        <tr><th>取りまとめ部署</th><td>{{$c.OwnerOrgName}}</td></tr>
+        <tr><th>担当者</th><td>{{if $c.OwnerName}}{{$c.OwnerName}}{{else}}－{{end}}</td></tr>
         <tr><th>承認者</th><td>{{if $c.ApproverName}}{{$c.ApproverName}}{{else}}－{{end}}</td></tr>
         <tr><th>文書番号</th><td>{{if $c.DocNumber}}{{$c.DocNumber}}{{else}}－{{end}}</td></tr>
         <tr><th>根拠</th><td>{{if $c.Basis}}{{$c.Basis}}{{else}}－{{end}}</td></tr>
         <tr><th>発出日</th><td>{{if $c.SentDate}}{{$c.SentDate}}{{else}}－{{end}}</td></tr>
-        <tr><th>回答期限</th><td>{{if $c.Deadline}}{{$c.Deadline}}{{else}}－{{end}}</td></tr>
+        {{if $c.InternalDeadline}}<tr><th>庁内期限</th><td>{{$c.InternalDeadline}}</td></tr>{{end}}<tr><th>{{if eq $c.Kind "external_incoming"}}外部への提出期限{{else}}回答期限{{end}}</th><td>{{if $c.Deadline}}{{$c.Deadline}}{{else}}－{{end}}</td></tr>
         <tr><th>進捗</th><td>
           {{if $c.RecipientTotal}}
           <div class="progress"><div style="width: {{progress $c}}%"></div></div>
@@ -233,7 +236,7 @@
         <tr><th>更新</th><td>{{$c.UpdatedAt.Format "2006-01-02 15:04"}}</td></tr>
       </table>
 
-      <form method="post" action="/cases/{{$c.ID}}/status">
+      {{if .Data.CanManageCase}}<form method="post" action="/cases/{{$c.ID}}/status">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <label>ステータス変更</label>
         <select name="status">
@@ -242,14 +245,14 @@
           <option value="sent">発出済</option>
           <option value="closed">締切・完了</option>
           {{else}}
-          <option value="not_started">未着手</option>
-          <option value="in_progress">作成中</option>
+          <option value="not_started">受付</option>
+          <option value="in_progress">庁内集約・作成中</option>
           <option value="in_review">決裁中</option>
-          <option value="answered">回答済</option>
+          <option value="answered">提出済</option>
           {{end}}
         </select>
         <p><button class="btn small" type="submit">変更する</button></p>
-      </form>
+      </form>{{end}}
       {{if .Data.CanEdit}}
       <p><a data-shortcut="e" aria-keyshortcuts="e" class="btn sub" href="/cases/{{$c.ID}}/edit">案件を編集する</a></p>
       <p class="muted">発出前のみ編集できます（件名・根拠・文書番号・調査項目・宛先など）。</p>

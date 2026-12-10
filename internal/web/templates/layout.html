@@ -78,8 +78,8 @@
     <a href="/dashboard" data-nav-key="d" aria-keyshortcuts="d" title="ダッシュボード (d)">ダッシュボード</a>
     <a href="/cases" data-nav-key="l" aria-keyshortcuts="l" title="案件一覧 (l)">案件一覧</a>
     <a href="/board" data-nav-key="b" aria-keyshortcuts="b" title="ボード (b)">ボード</a>
-    {{if or (eq .CurrentUser.Role "admin") (eq .CurrentUser.Role "sender")}}<a href="/cases/new" data-nav-key="n" aria-keyshortcuts="n" title="案件を作成 (n)">案件を作成</a>{{end}}
-    {{if or (eq .CurrentUser.Role "admin") (eq .CurrentUser.Role "sender")}}<a href="/reminders" data-nav-key="r" aria-keyshortcuts="r" title="催促対象 (r)">催促対象</a>{{end}}
+    {{if canWork .CurrentUser}}<a href="/cases/new" data-nav-key="n" aria-keyshortcuts="n" title="案件を作成 (n)">案件を作成</a>{{end}}
+    {{if canWork .CurrentUser}}<a href="/reminders" data-nav-key="r" aria-keyshortcuts="r" title="催促対象 (r)">催促対象</a>{{end}}
     <a href="/audit">監査ログ</a>
     <a href="/notifications" data-nav-key="i" aria-keyshortcuts="i" title="通知 (i)">通知{{if .UnreadNotifications}}<span class="badge returned">{{.UnreadNotifications}}</span>{{end}}</a>
     {{if eq .CurrentUser.Role "admin"}}<a href="/admin/users">ユーザー管理</a><a href="/admin/orgs">組織管理</a>{{end}}

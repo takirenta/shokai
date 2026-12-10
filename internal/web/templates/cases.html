@@ -3,16 +3,17 @@
 <p class="tabs">
   <a href="/dashboard">ダッシュボード</a>
   <a href="/board">ボード表示</a>
-  {{if or (eq .CurrentUser.Role "admin") (eq .CurrentUser.Role "sender")}}<a class="btn" href="/cases/new">＋ 案件を作成</a>{{end}}
+  {{if canWork .CurrentUser}}<a class="btn" href="/cases/new">＋ 案件を作成</a>{{end}}
 </p>
 
 <form method="get" action="/cases" class="card">
   <strong>絞り込み</strong>
   <label>区分</label>
-  <select name="direction">
-    <option value="" {{if eq .Data.Filter.Direction ""}}selected{{end}}>すべて</option>
-    <option value="outgoing" {{if eq .Data.Filter.Direction "outgoing"}}selected{{end}}>発照会</option>
-    <option value="incoming" {{if eq .Data.Filter.Direction "incoming"}}selected{{end}}>受照会</option>
+  <select name="kind">
+    <option value="">すべて</option>
+    <option value="internal" {{if eq .Data.Filter.Kind "internal"}}selected{{end}}>庁内照会</option>
+    <option value="external_incoming" {{if eq .Data.Filter.Kind "external_incoming"}}selected{{end}}>外部からの受照会</option>
+    <option value="external_outgoing" {{if eq .Data.Filter.Kind "external_outgoing"}}selected{{end}}>外部への発照会（記録）</option>
   </select>
   <label>件名・UIDキーワード</label>
   <input type="text" name="q" data-case-search aria-keyshortcuts="/ Control+k" value="{{.Data.Filter.Query}}">
@@ -54,7 +55,7 @@
     {{range .Data.SavedFilters}}
     <li>
       <a href="/filters/{{.ID}}/apply">{{.Name}}</a>
-      {{if .Shared}}<span class="badge">組織共有</span>{{else}}<span class="badge">個人用</span>{{end}}
+      {{if .Shared}}<span class="badge">部署共有</span>{{else}}<span class="badge">個人用</span>{{end}}
       <span class="muted">{{.OwnerName}}</span>
       {{if eq .UserID $.Data.CurrentUserID}}
       <form class="inline-form" method="post" action="/filters/{{.ID}}/delete">
@@ -67,7 +68,7 @@
   </ul>
   <form method="post" action="/filters">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-    <input type="hidden" name="direction" value="{{.Data.Filter.Direction}}">
+    <input type="hidden" name="kind" value="{{.Data.Filter.Kind}}">
     <input type="hidden" name="q" value="{{.Data.Filter.Query}}">
     <input type="hidden" name="status" value="{{.Data.Filter.Status}}">
     <input type="hidden" name="owner" value="{{if .Data.Filter.OwnerUserID}}{{.Data.Filter.OwnerUserID}}{{end}}">
@@ -75,7 +76,7 @@
     {{if .Data.Filter.Review}}<input type="hidden" name="review" value="1">{{end}}
     <label>現在の条件を保存</label>
     <input type="text" name="name" placeholder="フィルタ名（例：今週期限の未回答）">
-    <label><input type="checkbox" name="shared" value="1"> 組織内で共有する</label>
+    <label><input type="checkbox" name="shared" value="1"> 部署内で共有する</label>
     <p><button class="btn sub" type="submit">この条件を保存</button></p>
   </form>
 </div>
@@ -93,12 +94,12 @@
   </tr>
   {{range .Data.Cases}}
   <tr>
-    <td><span class="badge">{{directionLabel .Direction}}</span></td>
+    <td><span class="badge">{{.KindLabel}}</span></td>
     <td><span class="uid">{{.UID}}</span></td>
     <td><a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a>{{if .IsPeriodic}} <span class="badge">定期</span>{{end}}</td>
     <td>{{if .DocNumber}}{{.DocNumber}}{{else}}－{{end}}</td>
-    <td>{{.SenderOrgName}}</td>
-    <td>{{if .Deadline}}{{.Deadline}}{{else}}－{{end}}</td>
+    <td>{{.SenderOrgName}}<br><span class="muted">取りまとめ：{{.OwnerOrgName}}</span></td>
+    <td>{{if .InternalDeadline}}庁内 {{.InternalDeadline}}<br>{{end}}{{if .Deadline}}{{.Deadline}}{{else}}－{{end}}</td>
     <td><span class="badge">{{caseLabel .Case}}</span></td>
     <td>
       {{if .RecipientTotal}}

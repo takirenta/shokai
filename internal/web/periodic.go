@@ -9,7 +9,7 @@ import (
 
 func (srv *Server) loadPeriodicManaged(w http.ResponseWriter, r *http.Request) (model.Case, bool) {
 	var none model.Case
-	if !requireRole(w, r, model.RoleAdmin, model.RoleSender, model.RoleResponder) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return none, false
 	}
 	id, err := pathID(r, "id")
@@ -59,7 +59,7 @@ func (srv *Server) setPeriodic(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", c.ID), 303)
 }
 func (srv *Server) copyPreviousAnswer(w http.ResponseWriter, r *http.Request) {
-	if !requireRole(w, r, model.RoleAdmin, model.RoleSender, model.RoleResponder) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
 	data, ok := srv.loadAnswerContext(w, r)

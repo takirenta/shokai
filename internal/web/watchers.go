@@ -22,7 +22,7 @@ import (
 
 // canManageWatchers reports whether u may add/remove watchers of c.
 func canManageWatchers(u model.User, c model.Case) bool {
-	return u.OrgID == c.SenderOrgID || (c.OwnerUserID > 0 && u.ID == c.OwnerUserID)
+	return hasRole(u, model.RoleAdmin, model.RoleStaff) && (caseOwnedByOrg(c, nil, u.OrgID) || (c.OwnerUserID > 0 && u.ID == c.OwnerUserID))
 }
 
 // loadWatchableCase resolves the case for a watcher-management

@@ -17,34 +17,6 @@ type PendingCase struct {
 	Pending int
 }
 
-// dashboardCaseSelect mirrors caseSelect (queries.go) with one
-// extra trailing column: the count of recipients in 回答済
-// (answered) / 確認中 (reviewing). Keep the shared prefix in sync
-// with caseSelect.
-const dashboardCaseSelect = `
-SELECT c.id, c.direction, c.title, c.description, c.sender_org_id,
-       COALESCE(c.owner_user_id, 0), COALESCE(c.deadline, ''), c.status,
-       c.created_at, c.updated_at,
-       COALESCE(o.name, ''), COALESCE(u.name, ''),
-       (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id),
-       (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status IN ('answered', 'done')),
-       (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status IN ('answered', 'reviewing'))
-FROM cases c
-LEFT JOIN organizations o ON o.id = c.sender_org_id
-LEFT JOIN users u ON u.id = c.owner_user_id`
-
-func scanPendingCase(row interface{ Scan(...any) error }) (PendingCase, error) {
-	var pc PendingCase
-	var created, updated string
-	err := row.Scan(&pc.Case.ID, &pc.Case.Direction, &pc.Case.Title, &pc.Case.Description,
-		&pc.Case.SenderOrgID, &pc.Case.OwnerUserID, &pc.Case.Deadline, &pc.Case.Status,
-		&created, &updated, &pc.Case.SenderOrgName, &pc.Case.OwnerName,
-		&pc.Case.RecipientTotal, &pc.Case.RecipientDone, &pc.Pending)
-	pc.Case.CreatedAt = ParseTime(created)
-	pc.Case.UpdatedAt = ParseTime(updated)
-	return pc, err
-}
-
 // ListMyCases returns visible cases the user is in charge of: cases
 // they own (owner_user_id) and cases where one of their
 // organization's recipient rows is assigned to them. Ordered by
@@ -83,7 +55,7 @@ func (s *Store) ListMyCases(orgID, userID int64) ([]model.Case, error) {
 //
 // Ordered by deadline (no-deadline last), then newest first.
 func (s *Store) ListPendingApprovals(orgID, userID int64) ([]PendingCase, error) {
-	rows, err := s.db.Query(dashboardCaseSelect+`
+	rows, err := s.db.Query(caseSelect+`
 		WHERE `+visibleCaseCondition+`
 		  AND `+pendingApprovalCondition+`
 		ORDER BY (COALESCE(c.deadline, '') = '') ASC, c.deadline ASC, c.id DESC
@@ -94,13 +66,22 @@ func (s *Store) ListPendingApprovals(orgID, userID int64) ([]PendingCase, error)
 	defer rows.Close()
 	var out []PendingCase
 	for rows.Next() {
-		pc, err := scanPendingCase(rows)
+		c, err := scanCase(rows)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, pc)
+		out = append(out, PendingCase{Case: c})
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close() // one SQLite connection: finish rows before count queries
+	for i := range out {
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM case_recipients WHERE case_id=? AND status IN ('answered','reviewing')`, out[i].Case.ID).Scan(&out[i].Pending); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // ListDeadlineCases returns visible, still-open cases whose
@@ -112,9 +93,9 @@ func (s *Store) ListPendingApprovals(orgID, userID int64) ([]PendingCase, error)
 func (s *Store) ListDeadlineCases(orgID, userID int64, soonLimit string) ([]model.Case, error) {
 	rows, err := s.db.Query(caseSelect+`
 		WHERE `+visibleCaseCondition+`
-		  AND COALESCE(c.deadline, '') <> '' AND c.deadline <= ?
+		  AND (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) <> '' AND (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) <= ?
 		  AND c.status NOT IN `+terminalCaseStatuses+`
-		ORDER BY c.deadline ASC, c.id DESC
+		ORDER BY (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) ASC, c.id DESC
 		LIMIT 20`, orgID, orgID, userID, soonLimit)
 	if err != nil {
 		return nil, err
@@ -137,7 +118,7 @@ func (s *Store) ListDeadlineCases(orgID, userID int64, soonLimit string) ([]mode
 // involved in these cases, so they are inside the visibility scope.
 func (s *Store) ListSentProgress(orgID int64) ([]model.Case, error) {
 	rows, err := s.db.Query(caseSelect+`
-		WHERE c.direction = 'outgoing' AND c.sender_org_id = ?
+		WHERE c.owner_org_id = ?
 		ORDER BY c.id DESC
 		LIMIT 20`, orgID)
 	if err != nil {

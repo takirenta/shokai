@@ -48,6 +48,9 @@ func caseFilterFromValues(v url.Values) store.CaseFilter {
 	if dir := v.Get("direction"); dir == model.DirectionOutgoing || dir == model.DirectionIncoming {
 		f.Direction = dir
 	}
+	if k := v.Get("kind"); k == model.CaseKindInternal || k == model.CaseKindExternalIncoming || k == model.CaseKindExternalOutgoing {
+		f.Kind = k
+	}
 	f.Query = strings.TrimSpace(v.Get("q"))
 	if st := v.Get("status"); st != "" {
 		// Whitelist against both directions' workflows.
@@ -74,6 +77,9 @@ func caseFilterValues(f store.CaseFilter) url.Values {
 	v := url.Values{}
 	if f.Direction != "" {
 		v.Set("direction", f.Direction)
+	}
+	if f.Kind != "" {
+		v.Set("kind", f.Kind)
 	}
 	if f.Query != "" {
 		v.Set("q", f.Query)

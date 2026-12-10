@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/csv"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -31,20 +32,31 @@ func (srv *Server) adminListOrgs(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "組織一覧の取得に失敗しました")
 		return
 	}
-	srv.render(w, r, "admin_orgs.html", "組織管理", adminOrgsData{Orgs: orgs})
+	data := adminOrgsData{Orgs: orgs}
+	for _, o := range orgs {
+		if o.Kind == model.OrgKindExternal {
+			data.External = append(data.External, o)
+		} else {
+			data.Internal = append(data.Internal, o)
+		}
+	}
+	srv.render(w, r, "admin_orgs.html", "部署・外部機関管理", data)
 }
 
-type adminOrgsData struct {
-	Orgs []store.OrganizationSummary
-}
+type adminOrgsData struct{ Orgs, Internal, External []store.OrganizationSummary }
 
 // adminOrgFormData backs the shared create/edit form template.
 type adminOrgFormData struct {
-	Heading string
-	Action  string // form POST URL
-	Error   string
-	Name    string
-	Code    string
+	Heading   string
+	Action    string // form POST URL
+	Error     string
+	Name      string
+	Code      string
+	Kind      string
+	ParentID  int64
+	SortOrder int
+	Active    bool
+	Parents   []model.Organization
 }
 
 // adminNewOrgForm serves GET /admin/orgs/new.
@@ -52,10 +64,8 @@ func (srv *Server) adminNewOrgForm(w http.ResponseWriter, r *http.Request) {
 	if !requireRole(w, r, model.RoleAdmin) {
 		return
 	}
-	srv.render(w, r, "admin_org_form.html", "組織を作成", adminOrgFormData{
-		Heading: "組織を作成",
-		Action:  "/admin/orgs",
-	})
+	kind := r.URL.Query().Get("kind")
+	srv.render(w, r, "admin_org_form.html", "部署・外部機関を作成", srv.orgForm(adminOrgFormData{Heading: "部署・外部機関を作成", Action: "/admin/orgs", Kind: kind, Active: true}))
 }
 
 // validateOrgForm applies the create/edit shared validation.
@@ -66,10 +76,10 @@ func (srv *Server) validateOrgForm(name, code string, excludeID int64) string {
 	case name == "":
 		return "組織名を入力してください"
 	case code == "":
-		return "団体コードを入力してください"
+		return "コードを入力してください"
 	}
 	if other, err := srv.store.GetOrganizationByCode(code); err == nil && other.ID != excludeID {
-		return "この団体コードは既に使われています"
+		return "このコードは既に使われています"
 	}
 	return ""
 }
@@ -84,20 +94,15 @@ func (srv *Server) adminCreateOrg(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "フォームの解析に失敗しました")
 		return
 	}
-	form := adminOrgFormData{
-		Heading: "組織を作成",
-		Action:  "/admin/orgs",
-		Name:    strings.TrimSpace(r.FormValue("name")),
-		Code:    strings.TrimSpace(r.FormValue("code")),
-	}
+	form := srv.orgForm(parseOrgForm(r, adminOrgFormData{Heading: "部署・外部機関を作成", Action: "/admin/orgs"}))
 	if msg := srv.validateOrgForm(form.Name, form.Code, 0); msg != "" {
 		form.Error = msg
 		srv.render(w, r, "admin_org_form.html", "組織を作成", form)
 		return
 	}
-	id, err := srv.store.CreateOrganization(form.Name, form.Code)
+	id, err := srv.store.CreateOrganizationFull(model.Organization{Name: form.Name, Code: form.Code, Kind: form.Kind, ParentID: form.ParentID, SortOrder: form.SortOrder, Active: form.Active})
 	if err != nil {
-		form.Error = "組織の作成に失敗しました（この団体コードは既に使われている可能性があります）"
+		form.Error = "作成に失敗しました。コードの重複、親部署、循環を確認してください"
 		srv.render(w, r, "admin_org_form.html", "組織を作成", form)
 		return
 	}
@@ -130,12 +135,7 @@ func (srv *Server) adminEditOrgForm(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	srv.render(w, r, "admin_org_form.html", "組織を編集", adminOrgFormData{
-		Heading: "組織を編集",
-		Action:  fmt.Sprintf("/admin/orgs/%d", org.ID),
-		Name:    org.Name,
-		Code:    org.Code,
-	})
+	srv.render(w, r, "admin_org_form.html", "部署・外部機関を編集", srv.orgForm(adminOrgFormData{Heading: "部署・外部機関を編集", Action: fmt.Sprintf("/admin/orgs/%d", org.ID), Name: org.Name, Code: org.Code, Kind: org.Kind, ParentID: org.ParentID, SortOrder: org.SortOrder, Active: org.Active}))
 }
 
 // adminUpdateOrg handles POST /admin/orgs/{id}.
@@ -152,19 +152,14 @@ func (srv *Server) adminUpdateOrg(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "フォームの解析に失敗しました")
 		return
 	}
-	form := adminOrgFormData{
-		Heading: "組織を編集",
-		Action:  fmt.Sprintf("/admin/orgs/%d", org.ID),
-		Name:    strings.TrimSpace(r.FormValue("name")),
-		Code:    strings.TrimSpace(r.FormValue("code")),
-	}
+	form := srv.orgForm(parseOrgForm(r, adminOrgFormData{Heading: "部署・外部機関を編集", Action: fmt.Sprintf("/admin/orgs/%d", org.ID)}))
 	if msg := srv.validateOrgForm(form.Name, form.Code, org.ID); msg != "" {
 		form.Error = msg
 		srv.render(w, r, "admin_org_form.html", "組織を編集", form)
 		return
 	}
-	if err := srv.store.UpdateOrganization(org.ID, form.Name, form.Code); err != nil {
-		form.Error = "組織の更新に失敗しました（この団体コードは既に使われている可能性があります）"
+	if err := srv.store.UpdateOrganizationFull(model.Organization{ID: org.ID, Name: form.Name, Code: form.Code, Kind: form.Kind, ParentID: form.ParentID, SortOrder: form.SortOrder, Active: form.Active}); err != nil {
+		form.Error = "更新に失敗しました。コードの重複、親部署、循環、アカウントの有無を確認してください"
 		srv.render(w, r, "admin_org_form.html", "組織を編集", form)
 		return
 	}
@@ -181,4 +176,73 @@ func (srv *Server) adminUpdateOrg(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = srv.store.Audit(actor.ID, "admin.org_update", "organization", org.ID, detail)
 	http.Redirect(w, r, "/admin/orgs", http.StatusSeeOther)
+}
+
+func (srv *Server) orgForm(f adminOrgFormData) adminOrgFormData {
+	orgs, _ := srv.store.ListOrganizations()
+	for _, o := range orgs {
+		if o.Kind == model.OrgKindInternal {
+			f.Parents = append(f.Parents, o)
+		}
+	}
+	if f.Kind == "" {
+		f.Kind = model.OrgKindInternal
+	}
+	return f
+}
+func parseOrgForm(r *http.Request, f adminOrgFormData) adminOrgFormData {
+	f.Name = strings.TrimSpace(r.FormValue("name"))
+	f.Code = strings.TrimSpace(r.FormValue("code"))
+	f.Kind = r.FormValue("kind")
+	if f.Kind == "" {
+		f.Kind = model.OrgKindInternal
+	}
+	f.ParentID, _ = strconv.ParseInt(r.FormValue("parent_id"), 10, 64)
+	if f.Kind == model.OrgKindExternal {
+		f.ParentID = 0
+	}
+	f.SortOrder, _ = strconv.Atoi(r.FormValue("sort_order"))
+	f.Active = r.FormValue("active") != "" || r.FormValue("kind") == ""
+	return f
+}
+
+func (srv *Server) adminImportUnits(w http.ResponseWriter, r *http.Request) {
+	if !requireRole(w, r, model.RoleAdmin) {
+		return
+	}
+	if err := r.ParseMultipartForm(2 << 20); err != nil {
+		fail(w, 400, "CSVの読み込みに失敗しました")
+		return
+	}
+	f, _, err := r.FormFile("file")
+	if err != nil {
+		fail(w, 400, "CSVファイルを選んでください")
+		return
+	}
+	defer f.Close()
+	records, err := csv.NewReader(f).ReadAll()
+	if err != nil || len(records) < 2 {
+		fail(w, 400, "CSVの形式が正しくありません")
+		return
+	}
+	var rows []store.InternalUnitImport
+	for i, rec := range records {
+		if i == 0 {
+			continue
+		}
+		if len(rec) < 5 {
+			fail(w, 400, "列は code,name,parent_code,sort_order,active です")
+			return
+		}
+		order, _ := strconv.Atoi(strings.TrimSpace(rec[3]))
+		active := strings.TrimSpace(rec[4])
+		rows = append(rows, store.InternalUnitImport{Code: strings.TrimSpace(rec[0]), Name: strings.TrimSpace(rec[1]), ParentCode: strings.TrimSpace(rec[2]), SortOrder: order, Active: active == "1" || strings.EqualFold(active, "true")})
+	}
+	n, err := srv.store.ImportInternalUnits(rows)
+	if err != nil {
+		fail(w, 400, "部署CSVを取り込めません。コード・親部署・循環を確認してください")
+		return
+	}
+	_ = srv.store.Audit(currentUser(r).ID, "admin.org_import", "organization", 0, fmt.Sprintf("部署CSVを%d件取り込み", n))
+	http.Redirect(w, r, "/admin/orgs", 303)
 }

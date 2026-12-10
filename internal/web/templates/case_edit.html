@@ -37,22 +37,19 @@
     <label>回答期限</label>
     <input type="date" name="deadline" value="{{$c.Deadline}}">
 
+    {{if eq $c.Kind "external_incoming"}}<label>庁内期限</label><input type="date" name="internal_deadline" value="{{$c.InternalDeadline}}">{{end}}
     <label>期限変更理由（期限を変更する場合のみ必須）</label>
     <input type="text" name="deadline_reason">
   </div>
 
-  {{if eq $c.Direction "outgoing"}}
-  <h2>宛先機関</h2>
+  <h2>{{if eq $c.Kind "external_incoming"}}担当部署{{else}}宛先{{end}}</h2>
   <div class="card">
     {{range .Data.Organizations}}
-    {{if ne .ID $c.SenderOrgID}}
     <div><label style="font-weight:normal; margin:2px 0;">
-      <input type="checkbox" name="recipient_org_id" value="{{.ID}}" {{if index $.Data.RecipientOrgIDs .ID}}checked{{end}}> {{.Name}}
+      <input type="checkbox" name="recipient_org_id" value="{{.ID}}" {{if index $.Data.RecipientOrgIDs .ID}}checked{{end}}> {{.DisplayName}}{{if not .Active}}（廃止・既存割当）{{end}}
     </label></div>
     {{end}}
-    {{end}}
   </div>
-  {{end}}
 
   <h2>調査項目</h2>
   <div class="card">

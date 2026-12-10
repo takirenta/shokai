@@ -67,7 +67,7 @@ func (srv *Server) remindRecipient(w http.ResponseWriter, r *http.Request) {
 	// Issuing reminders is the sending organization's work:
 	// 発照会担当 and 管理者 only, as with the review flow
 	// (architecture doc §3.2).
-	if !requireRole(w, r, model.RoleAdmin, model.RoleSender) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
 	caseID, err := pathID(r, "id")
@@ -90,7 +90,7 @@ func (srv *Server) remindRecipient(w http.ResponseWriter, r *http.Request) {
 	// recipient review flow.
 	user := currentUser(r)
 	c, err := srv.store.GetCaseVisible(caseID, user.OrgID, user.ID)
-	if err != nil || c.SenderOrgID != user.OrgID {
+	if err != nil || !caseOwnedByOrg(c, nil, user.OrgID) {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
 	}
@@ -150,7 +150,7 @@ type reminderWorklistData struct {
 // cases that are unanswered and overdue or within ?days of the
 // deadline (default 3, the D-02 example threshold).
 func (srv *Server) reminderWorklist(w http.ResponseWriter, r *http.Request) {
-	if !requireRole(w, r, model.RoleAdmin, model.RoleSender) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
 	days := 3

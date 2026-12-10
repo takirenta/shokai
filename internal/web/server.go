@@ -35,7 +35,7 @@ type Server struct {
 // New parses templates and returns a Server.
 func New(st *store.Store) (*Server, error) {
 	funcs := template.FuncMap{
-		"directionLabel": model.DirectionLabel,
+		"directionLabel": model.DirectionLabel, "kindLabel": model.CaseKindLabel, "canWork": func(u model.User) bool { return model.EffectiveRole(u.Role) != model.RoleViewer },
 		"recipientLabel": model.RecipientStatusLabel,
 		"extensionLabel": model.ExtensionRequestStatusLabel,
 		"questionLabel":  model.QuestionTypeLabel,
@@ -151,6 +151,7 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/answer", srv.submitAnswer)
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/status", srv.updateRecipientStatus)
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/remind", srv.remindRecipient)
+	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/assign", srv.assignRecipient)
 	mux.HandleFunc("GET /reminders", srv.reminderWorklist)
 	mux.HandleFunc("GET /cases/{id}/aggregate", srv.aggregate)
 	mux.HandleFunc("GET /export/all.json", srv.exportAllJSON)
@@ -175,6 +176,7 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /admin/orgs", srv.adminListOrgs)
 	mux.HandleFunc("GET /admin/orgs/new", srv.adminNewOrgForm)
 	mux.HandleFunc("POST /admin/orgs", srv.adminCreateOrg)
+	mux.HandleFunc("POST /admin/orgs/import", srv.adminImportUnits)
 	mux.HandleFunc("GET /admin/orgs/{id}/edit", srv.adminEditOrgForm)
 	mux.HandleFunc("POST /admin/orgs/{id}", srv.adminUpdateOrg)
 	// Authentication routes (handlers in auth.go).

@@ -43,12 +43,12 @@ func (s *Store) DuplicateCase(srcID, ownerUserID int64) (int64, error) {
 		status = model.CaseNotStarted
 	}
 	return s.CreateCase(NewCase{
-		Direction:    src.Direction,
-		Title:        src.Title,
-		Description:  src.Description,
-		SenderOrgID:  src.SenderOrgID,
-		OwnerUserID:  ownerUserID,
-		Deadline:     src.Deadline,
+		Direction: src.Direction, Kind: src.Kind, OwnerOrgID: src.OwnerOrgID,
+		Title:       src.Title,
+		Description: src.Description,
+		SenderOrgID: src.SenderOrgID,
+		OwnerUserID: ownerUserID,
+		Deadline:    src.Deadline, InternalDeadline: src.InternalDeadline,
 		Status:       status,
 		Questions:    questions,
 		RecipientOrg: orgIDs,

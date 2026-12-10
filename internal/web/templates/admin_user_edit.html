@@ -4,9 +4,9 @@
 <div class="card">
   <form method="post" action="/admin/users/{{.Data.TargetID}}">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-    <label>所属組織</label>
+    <label>所属部署</label>
     <select name="org_id">
-      {{range .Data.Orgs}}<option value="{{.ID}}" {{if eq .ID $.Data.OrgID}}selected{{end}}>{{.Name}}</option>{{end}}
+      {{range .Data.Orgs}}<option value="{{.ID}}" {{if eq .ID $.Data.OrgID}}selected{{end}}>{{.DisplayName}}</option>{{end}}
     </select>
     <label>氏名</label>
     <input type="text" name="name" value="{{.Data.Name}}" required>
@@ -15,12 +15,11 @@
     <label>役割</label>
     <select name="role">
       <option value="admin" {{if eq .Data.Role "admin"}}selected{{end}}>管理者</option>
-      <option value="sender" {{if eq .Data.Role "sender"}}selected{{end}}>発照会担当</option>
-      <option value="responder" {{if eq .Data.Role "responder"}}selected{{end}}>回答者</option>
+      <option value="staff" {{if eq .Data.Role "staff"}}selected{{end}}>職員</option>
       <option value="viewer" {{if eq .Data.Role "viewer"}}selected{{end}}>閲覧者</option>
     </select>
     {{if .Data.Disabled}}<p class="muted">このアカウントは現在無効化されています。</p>{{end}}
-    <p class="muted">役割または所属組織を変更すると、その利用者のログイン中セッションは無効化され、再ログインが必要になります。パスワードはここでは変更できません（再発行はユーザー一覧の「パスワード再発行」から行ってください）。</p>
+    <p class="muted">役割または所属部署を変更すると、その利用者のログイン中セッションは無効化され、再ログインが必要になります。パスワードはここでは変更できません（再発行はユーザー一覧の「パスワード再発行」から行ってください）。</p>
     <p>
       <button class="btn" type="submit">保存する</button>
       <a class="btn sub" href="/admin/users">キャンセル</a>

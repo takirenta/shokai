@@ -92,7 +92,7 @@ func (srv *Server) notifyCaseSent(c model.Case, actorID int64) {
 // notifyAnswerSubmitted fans out 回答の提出： the sender
 // organization's workers + the case owner.
 func (srv *Server) notifyAnswerSubmitted(c model.Case, rec model.Recipient, actorID int64) {
-	ids := srv.orgWorkers(c.SenderOrgID)
+	ids := srv.orgWorkers(c.OwnerOrgID)
 	if c.OwnerUserID > 0 {
 		ids = append(ids, c.OwnerUserID)
 	}
@@ -122,7 +122,7 @@ func (srv *Server) notifyRecipientReviewed(c model.Case, rec model.Recipient, st
 // notifyCaseComment fans out a case-level comment post (M-01):
 // the case owner + the sender organization's workers + watchers.
 func (srv *Server) notifyCaseComment(c model.Case, actor model.User) {
-	ids := srv.orgWorkers(c.SenderOrgID)
+	ids := srv.orgWorkers(c.OwnerOrgID)
 	if c.OwnerUserID > 0 {
 		ids = append(ids, c.OwnerUserID)
 	}
@@ -141,7 +141,7 @@ func (srv *Server) notifyCaseComment(c model.Case, actor model.User) {
 // and that one recipient organization. Watchers are deliberately
 // excluded (see the file header).
 func (srv *Server) notifyThreadComment(c model.Case, rec model.Recipient, actor model.User) {
-	ids := srv.orgWorkers(c.SenderOrgID)
+	ids := srv.orgWorkers(c.OwnerOrgID)
 	ids = append(ids, srv.orgWorkers(rec.OrgID)...)
 	body := fmt.Sprintf("%sさんが照会「%s」（%s宛て）の質疑スレッドに投稿しました",
 		actor.Name, c.Title, rec.OrgName)

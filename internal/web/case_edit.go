@@ -48,15 +48,10 @@ import (
 // case's content: the sender organization for outgoing cases, a
 // recipient organization for incoming ones.
 func caseOwnedByOrg(c model.Case, recipients []model.Recipient, orgID int64) bool {
-	if c.Direction == model.DirectionOutgoing {
-		return c.SenderOrgID == orgID
+	if c.OwnerOrgID > 0 {
+		return c.OwnerOrgID == orgID
 	}
-	for _, rec := range recipients {
-		if rec.OrgID == orgID {
-			return true
-		}
-	}
-	return false
+	return c.SenderOrgID == orgID
 }
 
 // caseEditableState reports whether the case is in a state where
@@ -144,6 +139,16 @@ func (srv *Server) buildEditCaseData(c model.Case, recipients []model.Recipient,
 	for _, rec := range recipients {
 		data.RecipientOrgIDs[rec.OrgID] = true
 	}
+	want := model.OrgKindInternal
+	if c.Kind != model.CaseKindInternal {
+		want = model.OrgKindExternal
+	}
+	data.Organizations = nil
+	for _, o := range orgs {
+		if o.Kind == want && (o.Active || data.RecipientOrgIDs[o.ID]) && (c.Kind == model.CaseKindExternalIncoming || o.ID != c.SenderOrgID) {
+			data.Organizations = append(data.Organizations, o)
+		}
+	}
 	// Existing questions plus five blank rows for additions.
 	for i, q := range questions {
 		data.Rows = append(data.Rows, editQuestionRow{
@@ -170,7 +175,7 @@ func orgUsersOf(users []model.User, orgID int64) []model.User {
 }
 
 func (srv *Server) editCaseForm(w http.ResponseWriter, r *http.Request) {
-	if !requireRole(w, r, model.RoleAdmin, model.RoleSender, model.RoleResponder) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
 	c, recipients, ok := srv.loadEditableCase(w, r)
@@ -193,7 +198,7 @@ func (srv *Server) editCaseForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
-	if !requireRole(w, r, model.RoleAdmin, model.RoleSender, model.RoleResponder) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
 	c, recipients, ok := srv.loadEditableCase(w, r)
@@ -270,12 +275,18 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 	// Recipients: outgoing cases only (an incoming case's recipient
 	// is the registering organization itself and does not change).
 	var recipientOrgs []int64
-	if c.Direction == model.DirectionOutgoing {
-		for _, v := range r.Form["recipient_org_id"] {
-			if id, err := strconv.ParseInt(v, 10, 64); err == nil && id > 0 && id != c.SenderOrgID {
-				recipientOrgs = append(recipientOrgs, id)
-			}
+	for _, v := range r.Form["recipient_org_id"] {
+		if id, err := strconv.ParseInt(v, 10, 64); err == nil && id > 0 {
+			recipientOrgs = append(recipientOrgs, id)
 		}
+	}
+	existing := map[int64]bool{c.SenderOrgID: true, c.OwnerOrgID: true}
+	for _, rec := range recipients {
+		existing[rec.OrgID] = true
+	}
+	if err := srv.store.ValidateCaseParties(c.Kind, c.SenderOrgID, c.OwnerOrgID, recipientOrgs, existing); err != nil {
+		fail(w, http.StatusBadRequest, "案件種類に対して担当部署・宛先の組み合わせが正しくありません")
+		return
 	}
 
 	ownerID := parseOrgUserID(srv, r.FormValue("owner_user_id"), user.OrgID, c.OwnerUserID)
@@ -289,7 +300,7 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 		SentDate:       r.FormValue("sent_date"),
 		OwnerUserID:    ownerID,
 		ApproverUserID: approverID,
-		IsPeriodic:     r.FormValue("is_periodic") != "",
+		IsPeriodic:     r.FormValue("is_periodic") != "", InternalDeadline: r.FormValue("internal_deadline"),
 	}
 
 	// --- apply ---------------------------------------------------
@@ -302,7 +313,7 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "調査項目の保存に失敗しました")
 		return
 	}
-	if c.Direction == model.DirectionOutgoing {
+	{
 		if err := srv.store.ReplaceRecipients(c.ID, recipientOrgs); err != nil {
 			if errors.Is(err, store.ErrRecipientLocked) {
 				fail(w, http.StatusBadRequest, "送付済みの宛先は除外できません")
@@ -322,7 +333,7 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 	if questionsEdited(oldQuestions, edits) {
 		changes = append(changes, fmt.Sprintf("調査項目を更新（%d件→%d件）", len(oldQuestions), len(edits)))
 	}
-	if c.Direction == model.DirectionOutgoing && recipientsChanged(recipients, recipientOrgs) {
+	if recipientsChanged(recipients, recipientOrgs) {
 		changes = append(changes, fmt.Sprintf("宛先を更新（%d件→%d件）", len(recipients), len(recipientOrgs)))
 	}
 	if len(changes) > 0 {
@@ -460,7 +471,7 @@ func deadlineOrNone(d string) string {
 // reason is mandatory; the change and its history row are written
 // by the store in one transaction.
 func (srv *Server) changeDeadline(w http.ResponseWriter, r *http.Request) {
-	if !requireRole(w, r, model.RoleAdmin, model.RoleSender) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
 	id, err := pathID(r, "id")
@@ -470,7 +481,7 @@ func (srv *Server) changeDeadline(w http.ResponseWriter, r *http.Request) {
 	}
 	user := currentUser(r)
 	c, err := srv.store.GetCaseInvolved(id, user.OrgID)
-	if err != nil || c.SenderOrgID != user.OrgID {
+	if err != nil || !caseOwnedByOrg(c, nil, user.OrgID) {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
 	}
@@ -527,7 +538,7 @@ func (srv *Server) notifyDeadlineChanged(c model.Case, newDeadline, reason strin
 // decision flow (see DecideExtensionRequest); the deadline itself
 // moves only on approval.
 func (srv *Server) requestExtension(w http.ResponseWriter, r *http.Request) {
-	if !requireRole(w, r, model.RoleAdmin, model.RoleSender, model.RoleResponder) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
 	caseID, err := pathID(r, "id")
@@ -548,6 +559,10 @@ func (srv *Server) requestExtension(w http.ResponseWriter, r *http.Request) {
 	}
 	rec, err := srv.store.GetRecipient(rid)
 	if err != nil || rec.CaseID != caseID || rec.OrgID != user.OrgID {
+		fail(w, http.StatusNotFound, "宛先が見つかりません")
+		return
+	}
+	if c.Kind != model.CaseKindInternal {
 		fail(w, http.StatusNotFound, "宛先が見つかりません")
 		return
 	}
@@ -587,7 +602,7 @@ func (srv *Server) requestExtension(w http.ResponseWriter, r *http.Request) {
 // notifyExtensionRequested informs the sender organization's
 // workers (and the case owner) of a new extension request.
 func (srv *Server) notifyExtensionRequested(c model.Case, rec model.Recipient, requested, reason string, actorID int64) {
-	ids := srv.orgWorkers(c.SenderOrgID)
+	ids := srv.orgWorkers(c.OwnerOrgID)
 	if c.OwnerUserID > 0 {
 		ids = append(ids, c.OwnerUserID)
 	}
@@ -601,7 +616,7 @@ func (srv *Server) notifyExtensionRequested(c model.Case, rec model.Recipient, r
 // Approval applies the requested deadline through the D-05 history
 // mechanism (store.DecideExtensionRequest).
 func (srv *Server) decideExtension(w http.ResponseWriter, r *http.Request) {
-	if !requireRole(w, r, model.RoleAdmin, model.RoleSender) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
 	caseID, err := pathID(r, "id")
@@ -616,7 +631,7 @@ func (srv *Server) decideExtension(w http.ResponseWriter, r *http.Request) {
 	}
 	user := currentUser(r)
 	c, err := srv.store.GetCaseInvolved(caseID, user.OrgID)
-	if err != nil || c.SenderOrgID != user.OrgID {
+	if err != nil || !caseOwnedByOrg(c, nil, user.OrgID) {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
 	}

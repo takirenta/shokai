@@ -87,7 +87,7 @@ func (srv *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		data.Periodic = append(data.Periodic, periodicItem{d, duplicable(user, d.Case, recipientOf, false)})
 	}
 	for _, c := range deadlineCases {
-		d, err := time.Parse("2006-01-02", c.Deadline)
+		d, err := time.Parse("2006-01-02", c.EffectiveDeadline())
 		if err != nil {
 			continue
 		}

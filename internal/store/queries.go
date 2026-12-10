@@ -9,25 +9,6 @@ import (
 
 // --- Organizations & users ---------------------------------------------
 
-func (s *Store) ListOrganizations() ([]model.Organization, error) {
-	rows, err := s.db.Query(`SELECT id, name, code, created_at FROM organizations ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []model.Organization
-	for rows.Next() {
-		var o model.Organization
-		var created string
-		if err := rows.Scan(&o.ID, &o.Name, &o.Code, &created); err != nil {
-			return nil, err
-		}
-		o.CreatedAt = ParseTime(created)
-		out = append(out, o)
-	}
-	return out, rows.Err()
-}
-
 func (s *Store) ListUsers() ([]model.User, error) {
 	rows, err := s.db.Query(`SELECT id, org_id, name, email, role, created_at FROM users ORDER BY id`)
 	if err != nil {
@@ -59,10 +40,10 @@ func (s *Store) GetUser(id int64) (model.User, error) {
 // --- Cases ---------------------------------------------------------------
 
 const caseSelect = `
-SELECT c.id, c.direction, c.title, c.description, c.sender_org_id,
-       COALESCE(c.owner_user_id, 0), COALESCE(c.deadline, ''), c.status,
+SELECT c.id, c.direction, c.kind, COALESCE(c.owner_org_id,0), c.title, c.description, c.sender_org_id,
+       COALESCE(c.owner_user_id, 0), COALESCE(c.deadline, ''), COALESCE(c.internal_deadline,''), c.status,
        c.created_at, c.updated_at,
-       COALESCE(o.name, ''), COALESCE(u.name, ''),
+       COALESCE(NULLIF(o.path,''), o.name, ''), COALESCE(o.kind,''), COALESCE(NULLIF(oo.path,''), oo.name, ''), COALESCE(u.name, ''),
        (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id),
        (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status IN ('answered', 'done')),
        c.basis, c.doc_number, COALESCE(c.sent_date, ''),
@@ -70,6 +51,7 @@ SELECT c.id, c.direction, c.title, c.description, c.sender_org_id,
        COALESCE(c.previous_case_id, 0), COALESCE(c.series_id, 0), c.is_periodic
 FROM cases c
 LEFT JOIN organizations o ON o.id = c.sender_org_id
+LEFT JOIN organizations oo ON oo.id = c.owner_org_id
 LEFT JOIN users u ON u.id = c.owner_user_id
 LEFT JOIN users au ON au.id = c.approver_user_id`
 
@@ -77,9 +59,9 @@ func scanCase(row interface{ Scan(...any) error }) (model.Case, error) {
 	var c model.Case
 	var created, updated string
 	var periodic int
-	err := row.Scan(&c.ID, &c.Direction, &c.Title, &c.Description, &c.SenderOrgID,
-		&c.OwnerUserID, &c.Deadline, &c.Status, &created, &updated,
-		&c.SenderOrgName, &c.OwnerName, &c.RecipientTotal, &c.RecipientDone,
+	err := row.Scan(&c.ID, &c.Direction, &c.Kind, &c.OwnerOrgID, &c.Title, &c.Description, &c.SenderOrgID,
+		&c.OwnerUserID, &c.Deadline, &c.InternalDeadline, &c.Status, &created, &updated,
+		&c.SenderOrgName, &c.SenderOrgKind, &c.OwnerOrgName, &c.OwnerName, &c.RecipientTotal, &c.RecipientDone,
 		&c.Basis, &c.DocNumber, &c.SentDate, &c.ApproverUserID, &c.ApproverName,
 		&c.PreviousCaseID, &c.SeriesID, &periodic)
 	c.IsPeriodic = periodic != 0
@@ -124,15 +106,18 @@ func (s *Store) GetCase(id int64) (model.Case, error) {
 
 // NewCase carries everything needed to create a case in one call.
 type NewCase struct {
-	Direction    string
-	Title        string
-	Description  string
-	SenderOrgID  int64
-	OwnerUserID  int64
-	Deadline     string
-	Status       string
-	Questions    []model.Question
-	RecipientOrg []int64 // organization IDs to address the case to
+	Direction        string
+	Kind             string
+	OwnerOrgID       int64
+	Title            string
+	Description      string
+	SenderOrgID      int64
+	OwnerUserID      int64
+	Deadline         string
+	InternalDeadline string
+	Status           string
+	Questions        []model.Question
+	RecipientOrg     []int64 // organization IDs to address the case to
 
 	// C-02 fields. SentDate is the issue date （発出日）: for an
 	// incoming case it is the sender's issue date as printed on
@@ -152,6 +137,19 @@ type NewCase struct {
 // CreateCase inserts a case with its questions and recipient rows in
 // one transaction and returns the new case ID.
 func (s *Store) CreateCase(nc NewCase) (int64, error) {
+	if nc.Kind == "" {
+		if nc.Direction == model.DirectionIncoming {
+			nc.Kind = model.CaseKindExternalIncoming
+		} else {
+			nc.Kind = model.CaseKindInternal
+		}
+	}
+	if nc.Direction == "" {
+		nc.Direction = model.DirectionForKind(nc.Kind)
+	}
+	if nc.OwnerOrgID == 0 {
+		nc.OwnerOrgID = nc.SenderOrgID
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
@@ -165,6 +163,10 @@ func (s *Store) CreateCase(nc NewCase) (int64, error) {
 	var deadline any
 	if nc.Deadline != "" {
 		deadline = nc.Deadline
+	}
+	var internalDeadline any
+	if nc.InternalDeadline != "" {
+		internalDeadline = nc.InternalDeadline
 	}
 	var sentDate any
 	if nc.SentDate != "" {
@@ -185,10 +187,10 @@ func (s *Store) CreateCase(nc NewCase) (int64, error) {
 	if nc.IsPeriodic {
 		periodic = 1
 	}
-	res, err := tx.Exec(`INSERT INTO cases (direction, title, description, sender_org_id, owner_user_id, deadline, status,
+	res, err := tx.Exec(`INSERT INTO cases (direction, kind, owner_org_id, title, description, sender_org_id, owner_user_id, deadline, internal_deadline, status,
 			basis, doc_number, sent_date, approver_user_id, previous_case_id, series_id, is_periodic)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		nc.Direction, nc.Title, nc.Description, nc.SenderOrgID, owner, deadline, nc.Status,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		nc.Direction, nc.Kind, nc.OwnerOrgID, nc.Title, nc.Description, nc.SenderOrgID, owner, deadline, internalDeadline, nc.Status,
 		nc.Basis, nc.DocNumber, sentDate, approver, previous, series, periodic)
 	if err != nil {
 		return 0, fmt.Errorf("insert case: %w", err)
@@ -241,7 +243,7 @@ func (s *Store) UpdateCaseStatus(caseID int64, status string) error {
 const recipientSelect = `
 SELECT r.id, r.case_id, r.org_id, COALESCE(r.assigned_user_id, 0), r.status,
        COALESCE(r.responded_at, ''), r.created_at, r.updated_at,
-       COALESCE(o.name, ''), COALESCE(u.name, '')
+       COALESCE(NULLIF(o.path,''), o.name, ''), COALESCE(o.kind,''), COALESCE(o.active,1), COALESCE(u.name, '')
 FROM case_recipients r
 LEFT JOIN organizations o ON o.id = r.org_id
 LEFT JOIN users u ON u.id = r.assigned_user_id`
@@ -249,8 +251,10 @@ LEFT JOIN users u ON u.id = r.assigned_user_id`
 func scanRecipient(row interface{ Scan(...any) error }) (model.Recipient, error) {
 	var r model.Recipient
 	var created, updated string
+	var active int
 	err := row.Scan(&r.ID, &r.CaseID, &r.OrgID, &r.AssignedUserID, &r.Status,
-		&r.RespondedAt, &created, &updated, &r.OrgName, &r.AssignedUserName)
+		&r.RespondedAt, &created, &updated, &r.OrgName, &r.OrgKind, &active, &r.AssignedUserName)
+	r.OrgActive = active != 0
 	r.CreatedAt = ParseTime(created)
 	r.UpdatedAt = ParseTime(updated)
 	return r, err
@@ -582,7 +586,7 @@ func (s *Store) AddAssignmentComment(caseID, recipientID, authorID int64, body s
 
 const commentSelect = `
 SELECT c.id, c.case_id, COALESCE(c.case_recipient_id, 0), COALESCE(c.author_user_id, 0),
-       c.body, c.created_at, COALESCE(u.name, ''), COALESCE(o.name, '')
+       c.body, c.created_at, COALESCE(u.name, ''), COALESCE(NULLIF(o.path,''), o.name, '')
 FROM comments c
 LEFT JOIN users u ON u.id = c.author_user_id
 LEFT JOIN case_recipients r ON r.id = c.case_recipient_id
@@ -648,7 +652,7 @@ func (s *Store) ListThreadCommentsFor(caseID, orgID int64) ([]model.Comment, err
 	rows, err := s.db.Query(commentSelect+`
 		JOIN cases cs ON cs.id = c.case_id
 		WHERE c.case_id = ? AND c.case_recipient_id IS NOT NULL
-		  AND (r.org_id = ? OR cs.sender_org_id = ?)
+		  AND ((r.org_id = ? OR cs.owner_org_id = ?) AND cs.kind <> 'external_outgoing')
 		ORDER BY c.id ASC`, caseID, orgID, orgID)
 	if err != nil {
 		return nil, err

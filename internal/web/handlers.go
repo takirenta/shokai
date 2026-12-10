@@ -43,13 +43,12 @@ type caseView struct {
 // receives (store.RecipientCaseIDs); isRecipient overrides it for
 // single-case callers that already know.
 func duplicable(user model.User, c model.Case, recipientOf map[int64]bool, isRecipient bool) bool {
-	if !hasRole(user, model.RoleAdmin, model.RoleSender) {
+	if !hasRole(user, model.RoleAdmin, model.RoleStaff) {
 		return false
 	}
-	if c.Direction == model.DirectionOutgoing {
-		return c.SenderOrgID == user.OrgID
-	}
-	return isRecipient || recipientOf[c.ID]
+	_ = recipientOf
+	_ = isRecipient
+	return caseOwnedByOrg(c, nil, user.OrgID)
 }
 
 func caseViews(user model.User, cases []model.Case, recipientOf map[int64]bool) []caseView {
@@ -129,18 +128,23 @@ type boardColumn struct {
 
 type boardData struct {
 	Direction string
+	Kind      string
 	Columns   []boardColumn
 }
 
 // board renders cases as cards in status columns, Jira-board style.
 // Columns follow the workflow of the selected direction.
 func (srv *Server) board(w http.ResponseWriter, r *http.Request) {
-	dir := r.URL.Query().Get("direction")
-	if dir != model.DirectionIncoming {
-		dir = model.DirectionOutgoing
+	kind := r.URL.Query().Get("kind")
+	if kind != model.CaseKindExternalIncoming && kind != model.CaseKindExternalOutgoing {
+		kind = model.CaseKindInternal
+		if r.URL.Query().Get("direction") == model.DirectionIncoming {
+			kind = model.CaseKindExternalIncoming
+		}
 	}
+	dir := model.DirectionForKind(kind)
 	user := currentUser(r)
-	cases, err := srv.store.ListCases(dir, user.OrgID, user.ID)
+	cases, err := srv.store.SearchCases(store.CaseFilter{Kind: kind}, user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "案件一覧の取得に失敗しました")
 		return
@@ -168,13 +172,17 @@ func (srv *Server) board(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	srv.render(w, r, "board.html", "ボード", boardData{Direction: dir, Columns: cols})
+	srv.render(w, r, "board.html", "ボード", boardData{Direction: dir, Kind: kind, Columns: cols})
 }
 
 // --- Create case ---------------------------------------------------------
 
 type newCaseData struct {
 	Organizations []model.Organization
+	InternalUnits []model.Organization
+	ExternalOrgs  []model.Organization
+	Kind          string
+	CurrentOrgID  int64
 	// OrgUsers are the current user's own organization's users,
 	// offered for the 担当者・承認者 selects (C-02).
 	OrgUsers []model.User
@@ -182,7 +190,7 @@ type newCaseData struct {
 }
 
 func (srv *Server) newCaseForm(w http.ResponseWriter, r *http.Request) {
-	if !requireRole(w, r, model.RoleAdmin, model.RoleSender) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
 	orgs, err := srv.store.ListOrganizations()
@@ -191,14 +199,11 @@ func (srv *Server) newCaseForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	users, _ := srv.store.ListUsers()
-	srv.render(w, r, "case_new.html", "案件を作成", newCaseData{
-		Organizations: orgs,
-		OrgUsers:      orgUsersOf(users, currentUser(r).OrgID),
-	})
+	srv.render(w, r, "case_new.html", "案件を作成", makeNewCaseData(orgs, users, currentUser(r), r.URL.Query().Get("kind"), ""))
 }
 
 func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
-	if !requireRole(w, r, model.RoleAdmin, model.RoleSender) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
 	if err := r.ParseForm(); err != nil {
@@ -207,19 +212,24 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 	}
 	user := currentUser(r)
 
-	direction := r.FormValue("direction")
-	if direction != model.DirectionOutgoing && direction != model.DirectionIncoming {
-		direction = model.DirectionOutgoing
+	kind := r.FormValue("kind")
+	if kind == "" { // compatibility with old forms/tests
+		if r.FormValue("direction") == model.DirectionIncoming {
+			kind = model.CaseKindExternalIncoming
+		} else {
+			kind = model.CaseKindInternal
+		}
 	}
+	if kind != model.CaseKindInternal && kind != model.CaseKindExternalIncoming && kind != model.CaseKindExternalOutgoing {
+		fail(w, http.StatusBadRequest, "不正な案件種類です")
+		return
+	}
+	direction := model.DirectionForKind(kind)
 	title := strings.TrimSpace(r.FormValue("title"))
 	if title == "" {
 		orgs, _ := srv.store.ListOrganizations()
 		users, _ := srv.store.ListUsers()
-		srv.render(w, r, "case_new.html", "案件を作成", newCaseData{
-			Organizations: orgs,
-			OrgUsers:      orgUsersOf(users, user.OrgID),
-			Error:         "件名は必須です",
-		})
+		srv.render(w, r, "case_new.html", "案件を作成", makeNewCaseData(orgs, users, user, kind, "件名は必須です"))
 		return
 	}
 
@@ -249,11 +259,7 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		if defErr != "" {
 			orgs, _ := srv.store.ListOrganizations()
 			users, _ := srv.store.ListUsers()
-			srv.render(w, r, "case_new.html", "案件を作成", newCaseData{
-				Organizations: orgs,
-				OrgUsers:      orgUsersOf(users, user.OrgID),
-				Error:         fmt.Sprintf("調査項目%d：%s", i, defErr),
-			})
+			srv.render(w, r, "case_new.html", "案件を作成", makeNewCaseData(orgs, users, user, kind, fmt.Sprintf("調査項目%d：%s", i, defErr)))
 			return
 		}
 		questions = append(questions, q)
@@ -262,14 +268,19 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 	// Recipients: for outgoing cases, the checked organizations; for
 	// incoming cases, our own organization is the sole recipient.
 	var recipients []int64
-	if direction == model.DirectionIncoming {
-		recipients = []int64{user.OrgID}
-	} else {
-		for _, v := range r.Form["recipient_org_id"] {
-			if id, err := strconv.ParseInt(v, 10, 64); err == nil && id > 0 && id != senderOrg {
-				recipients = append(recipients, id)
-			}
+	for _, v := range r.Form["recipient_org_id"] {
+		if id, err := strconv.ParseInt(v, 10, 64); err == nil && id > 0 {
+			recipients = append(recipients, id)
 		}
+	}
+	if kind == model.CaseKindExternalIncoming && len(recipients) == 0 && r.FormValue("kind") == "" {
+		recipients = []int64{user.OrgID}
+	}
+	if err := srv.store.ValidateCaseParties(kind, senderOrg, user.OrgID, recipients, nil); err != nil {
+		orgs, _ := srv.store.ListOrganizations()
+		users, _ := srv.store.ListUsers()
+		srv.render(w, r, "case_new.html", "案件を作成", makeNewCaseData(orgs, users, user, kind, "案件種類に対して発出元・担当部署・宛先の組み合わせが正しくありません。有効な相手を1つ以上選んでください"))
+		return
 	}
 
 	// C-02 fields: 担当者・承認者 are chosen from the creator's own
@@ -289,12 +300,12 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 	}
 
 	caseID, err := srv.store.CreateCase(store.NewCase{
-		Direction:    direction,
-		Title:        title,
-		Description:  strings.TrimSpace(r.FormValue("description")),
-		SenderOrgID:  senderOrg,
-		OwnerUserID:  ownerID,
-		Deadline:     r.FormValue("deadline"),
+		Direction: direction, Kind: kind, OwnerOrgID: user.OrgID,
+		Title:       title,
+		Description: strings.TrimSpace(r.FormValue("description")),
+		SenderOrgID: senderOrg,
+		OwnerUserID: ownerID,
+		Deadline:    r.FormValue("deadline"), InternalDeadline: r.FormValue("internal_deadline"),
 		Status:       status,
 		Questions:    questions,
 		RecipientOrg: recipients,
@@ -310,13 +321,13 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = srv.store.Audit(user.ID, "case.create", "case", caseID,
-		fmt.Sprintf("%s案件「%s」を作成", model.DirectionLabel(direction), title))
+		fmt.Sprintf("%s案件「%s」を作成", model.CaseKindLabel(kind), title))
 	// A case created already-sent is a 発出： notify each recipient
 	// organization's workers (N-01). Drafts notify on the later
 	// draft → sent transition (updateCaseStatus); incoming-case
 	// registration is our own organization's intake and does not
 	// notify.
-	if direction == model.DirectionOutgoing && status == model.CaseSent {
+	if (kind == model.CaseKindInternal && status == model.CaseSent) || kind == model.CaseKindExternalIncoming {
 		if created, err := srv.store.GetCase(caseID); err == nil {
 			srv.notifyCaseSent(created, user.ID)
 		}
@@ -340,7 +351,7 @@ func (srv *Server) nextEdition(w http.ResponseWriter, r *http.Request) {
 	srv.duplicateCaseMode(w, r, true)
 }
 func (srv *Server) duplicateCaseMode(w http.ResponseWriter, r *http.Request, next bool) {
-	if !requireRole(w, r, model.RoleAdmin, model.RoleSender) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
 	id, err := pathID(r, "id")
@@ -358,28 +369,9 @@ func (srv *Server) duplicateCaseMode(w http.ResponseWriter, r *http.Request, nex
 	// cases are duplicated by their sender organization; incoming
 	// cases by a recipient organization. Anything else is the same
 	// 404 as an invisible case.
-	if c.Direction == model.DirectionOutgoing {
-		if c.SenderOrgID != user.OrgID {
-			fail(w, http.StatusNotFound, "案件が見つかりません")
-			return
-		}
-	} else {
-		recipients, err := srv.store.ListRecipients(id)
-		if err != nil {
-			fail(w, http.StatusInternalServerError, "宛先の取得に失敗しました")
-			return
-		}
-		isRecipient := false
-		for _, rec := range recipients {
-			if rec.OrgID == user.OrgID {
-				isRecipient = true
-				break
-			}
-		}
-		if !isRecipient {
-			fail(w, http.StatusNotFound, "案件が見つかりません")
-			return
-		}
+	if !caseOwnedByOrg(c, nil, user.OrgID) {
+		fail(w, http.StatusNotFound, "案件が見つかりません")
+		return
 	}
 	var newID int64
 	if next {
@@ -483,6 +475,8 @@ type caseDetailData struct {
 	Editions          []model.Case
 	LinkCandidates    []model.Case
 	CanManagePeriodic bool
+	InternalUsers     []model.User
+	CanManageCase     bool
 }
 
 func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
@@ -522,8 +516,7 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 			recipients[i].ReminderCount = st.Count
 			recipients[i].LastRemindedAt = formatReminderDate(st.LastAt)
 		}
-		recipients[i].Remindable = c.Direction == model.DirectionOutgoing &&
-			c.SenderOrgID == user.OrgID && remindableStatus(recipients[i].Status)
+		recipients[i].Remindable = caseOwnedByOrg(c, nil, user.OrgID) && c.Status != model.CaseDraft && remindableStatus(recipients[i].Status)
 	}
 	data := caseDetailData{Case: c, Questions: questions, QuestionGroups: groupQuestions(questions), Recipients: recipients}
 	for i := range recipients {
@@ -532,11 +525,20 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	data.CanManageCase = hasRole(user, model.RoleAdmin, model.RoleStaff) && caseOwnedByOrg(c, nil, user.OrgID)
+	if data.CanManageCase {
+		users, _ := srv.store.ListUsers()
+		for _, u := range users {
+			if model.EffectiveRole(u.Role) != model.RoleViewer {
+				data.InternalUsers = append(data.InternalUsers, u)
+			}
+		}
+	}
 	data.CanDuplicate = duplicable(user, c, nil, data.MyRecipient != nil)
 	data.Previous, _ = srv.store.PreviousVisible(c, user.OrgID, user.ID)
 	data.Next, _ = srv.store.NextVisible(c, user.OrgID, user.ID)
 	data.Editions, _ = srv.store.VisibleEditions(c, user.OrgID, user.ID)
-	data.CanManagePeriodic = hasRole(user, model.RoleAdmin, model.RoleSender, model.RoleResponder) && caseOwnedByOrg(c, recipients, user.OrgID)
+	data.CanManagePeriodic = hasRole(user, model.RoleAdmin, model.RoleStaff) && caseOwnedByOrg(c, recipients, user.OrgID)
 	if data.CanManagePeriodic && c.PreviousCaseID == 0 {
 		data.LinkCandidates, _ = srv.store.LinkCandidates(c, user.OrgID)
 	}
@@ -545,10 +547,10 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 	// screen belongs to the owning organization in a pre-issuance
 	// state; the deadline-change form to the sender organization
 	// once the case is issued.
-	data.CanEdit = hasRole(user, model.RoleAdmin, model.RoleSender, model.RoleResponder) &&
+	data.CanEdit = hasRole(user, model.RoleAdmin, model.RoleStaff) &&
 		caseOwnedByOrg(c, recipients, user.OrgID) && caseEditableState(c)
-	data.CanChangeDeadline = hasRole(user, model.RoleAdmin, model.RoleSender) &&
-		c.SenderOrgID == user.OrgID &&
+	data.CanChangeDeadline = hasRole(user, model.RoleAdmin, model.RoleStaff) &&
+		caseOwnedByOrg(c, nil, user.OrgID) &&
 		!(c.Direction == model.DirectionOutgoing && c.Status == model.CaseDraft)
 	deadlineChanges, err := srv.store.ListDeadlineChanges(id)
 	if err != nil {
@@ -570,15 +572,15 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 		if ext.Status == model.ExtensionRequested {
 			data.PendingExtension[ext.CaseRecipientID] = true
 		}
-		if user.OrgID == c.SenderOrgID || recipientOrg[ext.CaseRecipientID] == user.OrgID {
+		if caseOwnedByOrg(c, nil, user.OrgID) || recipientOrg[ext.CaseRecipientID] == user.OrgID {
 			data.ExtensionRequests = append(data.ExtensionRequests, ext)
 		}
 	}
 	// Uploads are writes (involved organizations only — the sender
 	// organization or a recipient organization, never a watcher-only
 	// third organization) with a non-viewer role.
-	data.CanUpload = hasRole(user, model.RoleAdmin, model.RoleSender, model.RoleResponder) &&
-		(user.OrgID == c.SenderOrgID || data.MyRecipient != nil)
+	data.CanUpload = hasRole(user, model.RoleAdmin, model.RoleStaff) &&
+		(caseOwnedByOrg(c, nil, user.OrgID) || data.MyRecipient != nil)
 
 	// Attachments (C-05): the live list, with per-row delete
 	// permission (uploader, or an administrator).
@@ -628,7 +630,7 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 		threadByRecipient[cm.RecipientID] = append(threadByRecipient[cm.RecipientID], cm)
 	}
 	for _, rec := range recipients {
-		if user.OrgID == c.SenderOrgID || user.OrgID == rec.OrgID {
+		if c.Kind != model.CaseKindExternalOutgoing && (caseOwnedByOrg(c, nil, user.OrgID) || user.OrgID == rec.OrgID) {
 			data.Threads = append(data.Threads, threadSection{
 				Recipient: rec,
 				Comments:  threadByRecipient[rec.ID],
@@ -680,7 +682,7 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 
 // addComment handles POST /cases/{id}/comments.
 func (srv *Server) addComment(w http.ResponseWriter, r *http.Request) {
-	if !requireRole(w, r, model.RoleAdmin, model.RoleSender, model.RoleResponder) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
 	id, err := pathID(r, "id")
@@ -723,7 +725,7 @@ func (srv *Server) addComment(w http.ResponseWriter, r *http.Request) {
 // store.ListThreadCommentsFor). Like all comments, posts are
 // append-only (M-03).
 func (srv *Server) addAssignmentComment(w http.ResponseWriter, r *http.Request) {
-	if !requireRole(w, r, model.RoleAdmin, model.RoleSender, model.RoleResponder) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
 	caseID, err := pathID(r, "id")
@@ -752,7 +754,7 @@ func (srv *Server) addAssignmentComment(w http.ResponseWriter, r *http.Request) 
 	// …and specifically one of the thread's two organizations.
 	// Anything else is the same 404 as a nonexistent assignment, so
 	// the thread's existence does not leak.
-	if user.OrgID != c.SenderOrgID && user.OrgID != rec.OrgID {
+	if c.Kind == model.CaseKindExternalOutgoing || (!caseOwnedByOrg(c, nil, user.OrgID) && user.OrgID != rec.OrgID) {
 		fail(w, http.StatusNotFound, "宛先が見つかりません")
 		return
 	}
@@ -770,7 +772,7 @@ func (srv *Server) addAssignmentComment(w http.ResponseWriter, r *http.Request) 
 }
 
 func (srv *Server) updateCaseStatus(w http.ResponseWriter, r *http.Request) {
-	if !requireRole(w, r, model.RoleAdmin, model.RoleSender, model.RoleResponder) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
 	id, err := pathID(r, "id")
@@ -793,11 +795,21 @@ func (srv *Server) updateCaseStatus(w http.ResponseWriter, r *http.Request) {
 	} else {
 		allowed = map[string]bool{model.CaseNotStarted: true, model.CaseInProgress: true, model.CaseInReview: true, model.CaseAnswered: true}
 	}
+	if !caseOwnedByOrg(c, nil, currentUser(r).OrgID) {
+		fail(w, http.StatusNotFound, "案件が見つかりません")
+		return
+	}
 	if !allowed[status] {
 		fail(w, http.StatusBadRequest, "不正なステータスです")
 		return
 	}
-	if err := srv.store.UpdateCaseStatus(id, status); err != nil {
+	var statusErr error
+	if c.Direction == model.DirectionOutgoing && status == model.CaseSent {
+		statusErr = srv.store.IssueCase(id)
+	} else {
+		statusErr = srv.store.UpdateCaseStatus(id, status)
+	}
+	if statusErr != nil {
 		fail(w, http.StatusInternalServerError, "ステータスの更新に失敗しました")
 		return
 	}
@@ -811,7 +823,7 @@ func (srv *Server) updateCaseStatus(w http.ResponseWriter, r *http.Request) {
 		fmt.Sprintf("ステータスを「%s」に変更", model.CaseStatusLabel(c.Direction, status)))
 	// The draft → sent transition is the 発出 event (N-01): notify
 	// each recipient organization's workers.
-	if c.Direction == model.DirectionOutgoing && status == model.CaseSent && c.Status != model.CaseSent {
+	if c.Kind == model.CaseKindInternal && status == model.CaseSent && c.Status != model.CaseSent {
 		srv.notifyCaseSent(c, user.ID)
 	}
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", id), http.StatusSeeOther)
@@ -847,6 +859,7 @@ type answerData struct {
 	FormError       string
 	Previous        *model.Case
 	PreviousAnswers map[int64]string
+	Proxy           bool
 }
 
 // answerEditable reports whether a recipient in the given status
@@ -887,7 +900,13 @@ func (srv *Server) loadAnswerContext(w http.ResponseWriter, r *http.Request) (an
 	// reachable for the recipient row of the user's own
 	// organization. Any other organization's row is a 404, as if it
 	// did not exist.
-	if rec.OrgID != user.OrgID {
+	proxy := c.Kind == model.CaseKindExternalOutgoing
+	if proxy {
+		if !caseOwnedByOrg(c, nil, user.OrgID) {
+			fail(w, http.StatusNotFound, "宛先が見つかりません")
+			return data, false
+		}
+	} else if rec.OrgID != user.OrgID {
 		fail(w, http.StatusNotFound, "宛先が見つかりません")
 		return data, false
 	}
@@ -912,9 +931,9 @@ func (srv *Server) loadAnswerContext(w http.ResponseWriter, r *http.Request) (an
 		Answers:        map[int64]string{},
 		Submitted:      map[int64]string{},
 		Drafts:         map[int64]bool{},
-		Editable:       answerEditable(rec.Status),
+		Editable:       answerEditable(rec.Status) || (proxy && rec.Status != model.RecipientDone), Proxy: proxy,
 	}
-	data.Previous, data.PreviousAnswers, _ = srv.store.PreviousSubmittedAnswers(c, user.OrgID, user.ID)
+	data.Previous, data.PreviousAnswers, _ = srv.store.PreviousSubmittedAnswersFor(c, user.OrgID, rec.OrgID, user.ID)
 	for _, a := range rows {
 		data.Submitted[a.QuestionID] = a.Value
 		data.Answers[a.QuestionID] = a.Value
@@ -949,7 +968,7 @@ func (srv *Server) answerForm(w http.ResponseWriter, r *http.Request) {
 //	              success the values become the submitted answers
 //	              and the recipient status becomes 回答済.
 func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
-	if !requireRole(w, r, model.RoleAdmin, model.RoleSender, model.RoleResponder) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
 	data, ok := srv.loadAnswerContext(w, r)
@@ -1006,7 +1025,7 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 			_ = srv.store.UpdateCaseStatus(data.Case.ID, model.CaseInProgress)
 		}
 		_ = srv.store.Audit(user.ID, "recipient.answer_draft", "case", data.Case.ID,
-			fmt.Sprintf("%s が回答を下書き保存", data.Recipient.OrgName))
+			answerAuditText(data, "下書き保存"))
 		http.Redirect(w, r, fmt.Sprintf("/cases/%d", data.Case.ID), http.StatusSeeOther)
 		return
 	}
@@ -1038,12 +1057,14 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// For incoming cases, answering completes the case itself.
-	if data.Case.Direction == model.DirectionIncoming {
-		_ = srv.store.UpdateCaseStatus(data.Case.ID, model.CaseAnswered)
+	if data.Case.Direction == model.DirectionIncoming && data.Case.Status == model.CaseNotStarted {
+		_ = srv.store.UpdateCaseStatus(data.Case.ID, model.CaseInProgress)
 	}
 	_ = srv.store.Audit(user.ID, "recipient.answer", "case", data.Case.ID,
-		fmt.Sprintf("%s が回答を提出", data.Recipient.OrgName))
-	srv.notifyAnswerSubmitted(data.Case, data.Recipient, user.ID)
+		answerAuditText(data, "提出"))
+	if !data.Proxy {
+		srv.notifyAnswerSubmitted(data.Case, data.Recipient, user.ID)
+	}
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", data.Case.ID), http.StatusSeeOther)
 }
 
@@ -1052,7 +1073,7 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 func (srv *Server) updateRecipientStatus(w http.ResponseWriter, r *http.Request) {
 	// Sender-side review flow （確認中/差し戻し/完了）: 発照会担当 and
 	// 管理者 only (architecture doc §3.2).
-	if !requireRole(w, r, model.RoleAdmin, model.RoleSender) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
 	caseID, err := pathID(r, "id")
@@ -1083,7 +1104,7 @@ func (srv *Server) updateRecipientStatus(w http.ResponseWriter, r *http.Request)
 	// exist.
 	user := currentUser(r)
 	c, err := srv.store.GetCaseVisible(caseID, user.OrgID, user.ID)
-	if err != nil || c.SenderOrgID != user.OrgID {
+	if err != nil || !caseOwnedByOrg(c, nil, user.OrgID) {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
 	}
@@ -1275,4 +1296,65 @@ func (srv *Server) auditLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	srv.render(w, r, "audit.html", "監査ログ", auditData{Entries: entries})
+}
+
+func makeNewCaseData(orgs []model.Organization, users []model.User, user model.User, kind, errMsg string) newCaseData {
+	if kind != model.CaseKindExternalIncoming && kind != model.CaseKindExternalOutgoing {
+		kind = model.CaseKindInternal
+	}
+	d := newCaseData{Organizations: orgs, OrgUsers: orgUsersOf(users, user.OrgID), Kind: kind, CurrentOrgID: user.OrgID, Error: errMsg}
+	for _, o := range orgs {
+		if !o.Active {
+			continue
+		}
+		if o.Kind == model.OrgKindExternal {
+			d.ExternalOrgs = append(d.ExternalOrgs, o)
+		} else {
+			d.InternalUnits = append(d.InternalUnits, o)
+		}
+	}
+	return d
+}
+
+func answerAuditText(data answerData, action string) string {
+	if data.Proxy {
+		return fmt.Sprintf("職員が外部機関「%s」から受け取った回答を代理入力（%s）", data.Recipient.OrgName, action)
+	}
+	return fmt.Sprintf("%s が回答を%s", data.Recipient.OrgName, action)
+}
+
+func (srv *Server) assignRecipient(w http.ResponseWriter, r *http.Request) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
+		return
+	}
+	caseID, _ := pathID(r, "id")
+	rid, _ := pathID(r, "rid")
+	user := currentUser(r)
+	c, err := srv.store.GetCaseInvolved(caseID, user.OrgID)
+	if err != nil || !caseOwnedByOrg(c, nil, user.OrgID) {
+		fail(w, 404, "案件が見つかりません")
+		return
+	}
+	rec, err := srv.store.GetRecipient(rid)
+	if err != nil || rec.CaseID != caseID || rec.OrgKind != model.OrgKindInternal {
+		fail(w, 404, "宛先が見つかりません")
+		return
+	}
+	_ = r.ParseForm()
+	uid, _ := strconv.ParseInt(r.FormValue("assigned_user_id"), 10, 64)
+	name := "未指定"
+	if uid > 0 {
+		u, err := srv.store.GetUser(uid)
+		if err != nil || u.OrgID != rec.OrgID || model.EffectiveRole(u.Role) == model.RoleViewer {
+			fail(w, 400, "担当部署の職員を選んでください")
+			return
+		}
+		name = u.Name
+	}
+	if err := srv.store.AssignRecipientUser(rid, uid); err != nil {
+		fail(w, 500, "担当者の保存に失敗しました")
+		return
+	}
+	_ = srv.store.Audit(user.ID, "recipient.assign", "case", caseID, fmt.Sprintf("%s の担当者を%sに設定", rec.OrgName, name))
+	http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), 303)
 }

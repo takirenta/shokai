@@ -110,8 +110,8 @@ func (s *Store) CreateNextEdition(srcID, ownerUserID int64) (int64, error) {
 	if src.Direction == model.DirectionIncoming {
 		status = model.CaseNotStarted
 	}
-	return s.CreateCase(NewCase{Direction: src.Direction, Title: AdvanceTitleYear(src.Title), Description: src.Description,
-		SenderOrgID: src.SenderOrgID, OwnerUserID: ownerUserID, Deadline: AdvanceDateOneYear(src.Deadline), Status: status,
+	return s.CreateCase(NewCase{Direction: src.Direction, Kind: src.Kind, OwnerOrgID: src.OwnerOrgID, Title: AdvanceTitleYear(src.Title), Description: src.Description,
+		SenderOrgID: src.SenderOrgID, OwnerUserID: ownerUserID, Deadline: AdvanceDateOneYear(src.Deadline), InternalDeadline: AdvanceDateOneYear(src.InternalDeadline), Status: status,
 		Questions: qs, RecipientOrg: orgs, Basis: src.Basis, ApproverUserID: src.ApproverUserID,
 		PreviousCaseID: srcID, SeriesID: series, IsPeriodic: true})
 }
@@ -180,11 +180,11 @@ func (s *Store) NextVisible(c model.Case, orgID, userID int64) (*model.Case, err
 // (watcher-only access is not enough), no next edition, not this series.
 func (s *Store) LinkCandidates(c model.Case, orgID int64) ([]model.Case, error) {
 	rows, err := s.db.Query(caseSelect+` WHERE `+involvedCaseCondition+`
-	 AND c.id<>? AND c.direction=? AND c.sender_org_id=?
+	 AND c.id<>? AND c.direction=? AND c.kind=? AND c.sender_org_id=? AND COALESCE(c.owner_org_id,0)=?
 	 AND NOT EXISTS(SELECT 1 FROM cases n WHERE n.previous_case_id=c.id)
 	 AND (?=0 OR COALESCE(c.series_id,0)<>?)
 	 ORDER BY COALESCE(NULLIF(c.deadline,''),NULLIF(c.sent_date,''),c.created_at) DESC, c.id DESC LIMIT 100`,
-		orgID, orgID, c.ID, c.Direction, c.SenderOrgID, c.SeriesID, c.SeriesID)
+		orgID, orgID, c.ID, c.Direction, c.Kind, c.SenderOrgID, c.OwnerOrgID, c.SeriesID, c.SeriesID)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +209,7 @@ func (s *Store) LinkPreviousEdition(currentID, previousID, orgID int64) error {
 	if err != nil {
 		return ErrInvalidEditionLink
 	}
-	if cur.ID == prev.ID || cur.PreviousCaseID != 0 || cur.Direction != prev.Direction || cur.SenderOrgID != prev.SenderOrgID {
+	if cur.ID == prev.ID || cur.PreviousCaseID != 0 || cur.Direction != prev.Direction || cur.Kind != prev.Kind || cur.SenderOrgID != prev.SenderOrgID || cur.OwnerOrgID != prev.OwnerOrgID {
 		return ErrInvalidEditionLink
 	}
 	if cur.SeriesID != 0 && cur.SeriesID == prev.SeriesID {
@@ -297,7 +297,10 @@ func MatchQuestions(cur, prev []model.Question) map[int64]model.Question {
 // same organization's submitted (never draft) values by current
 // question ID. An invisible previous case yields nothing.
 func (s *Store) PreviousSubmittedAnswers(c model.Case, orgID, userID int64) (*model.Case, map[int64]string, error) {
-	prev, err := s.PreviousVisible(c, orgID, userID)
+	return s.PreviousSubmittedAnswersFor(c, orgID, orgID, userID)
+}
+func (s *Store) PreviousSubmittedAnswersFor(c model.Case, viewerOrgID, orgID, userID int64) (*model.Case, map[int64]string, error) {
+	prev, err := s.PreviousVisible(c, viewerOrgID, userID)
 	if err != nil || prev == nil {
 		return prev, nil, err
 	}

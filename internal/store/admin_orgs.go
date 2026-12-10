@@ -1,77 +1,255 @@
 package store
 
-import "shokai/internal/model"
+import (
+	"errors"
+	"fmt"
+	"sort"
 
-// Store helpers for the admin organization-management UI
-// (internal/web/admin_orgs.go, requirements U-04: 管理者は組織マスタ
-// を管理できる).
-//
-// organizations.code holds the 全国地方公共団体コード and is UNIQUE.
-// The organizations table has no disabled flag, so — unlike user
-// accounts (U-06) — organizations are never disabled or deleted
-// from the UI; they are only created and edited, and their history
-// (cases sent/received, user accounts) stays attached.
+	"shokai/internal/model"
+)
 
-// OrganizationSummary is one row of the admin organization list:
-// the organization plus involvement counts that are cheap to
-// compute with correlated subqueries.
-type OrganizationSummary struct {
-	model.Organization
-	UserCount     int // user accounts belonging to the organization
-	SentCount     int // cases this organization sent (sender_org_id)
-	ReceivedCount int // cases addressed to it (case_recipients rows)
+// Internal units and external counterparty records share the
+// organizations table because cases already reference both as sender
+// or recipient. Kind is the hard boundary: only internal units are
+// hierarchical and hold accounts; external rows are an address book.
+
+var ErrInvalidOrganization = errors.New("invalid organization")
+
+const organizationSelect = `SELECT id, name, code, kind, COALESCE(parent_id,0), sort_order, active, path, created_at FROM organizations`
+
+func scanOrganization(row interface{ Scan(...any) error }) (model.Organization, error) {
+	var o model.Organization
+	var active int
+	var created string
+	err := row.Scan(&o.ID, &o.Name, &o.Code, &o.Kind, &o.ParentID, &o.SortOrder, &active, &o.Path, &created)
+	o.Active = active != 0
+	o.CreatedAt = ParseTime(created)
+	if o.Path == "" {
+		o.Path = o.Name
+	}
+	return o, err
 }
 
-// ListOrganizationSummaries returns all organizations with their
-// user / case involvement counts, ordered by ID.
-func (s *Store) ListOrganizationSummaries() ([]OrganizationSummary, error) {
-	rows, err := s.db.Query(`
-		SELECT o.id, o.name, o.code, o.created_at,
-			(SELECT COUNT(*) FROM users u WHERE u.org_id = o.id),
-			(SELECT COUNT(*) FROM cases c WHERE c.sender_org_id = o.id),
-			(SELECT COUNT(*) FROM case_recipients cr WHERE cr.org_id = o.id)
-		FROM organizations o ORDER BY o.id`)
+func (s *Store) listOrganizationsRaw() ([]model.Organization, error) {
+	rows, err := s.db.Query(organizationSelect + ` ORDER BY sort_order, id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []OrganizationSummary
+	var out []model.Organization
 	for rows.Next() {
-		var sum OrganizationSummary
-		var created string
-		if err := rows.Scan(&sum.ID, &sum.Name, &sum.Code, &created,
-			&sum.UserCount, &sum.SentCount, &sum.ReceivedCount); err != nil {
+		o, err := scanOrganization(rows)
+		if err != nil {
 			return nil, err
 		}
-		sum.CreatedAt = ParseTime(created)
-		out = append(out, sum)
+		out = append(out, o)
 	}
 	return out, rows.Err()
 }
 
-// GetOrganization returns one organization by ID.
+// ListOrganizations returns internal units in tree order, then the
+// external master. Parent access is never inferred from this tree.
+func (s *Store) ListOrganizations() ([]model.Organization, error) {
+	all, err := s.listOrganizationsRaw()
+	if err != nil {
+		return nil, err
+	}
+	children := map[int64][]model.Organization{}
+	var external []model.Organization
+	ids := map[int64]bool{}
+	for _, o := range all {
+		ids[o.ID] = true
+	}
+	for _, o := range all {
+		if o.Kind == model.OrgKindExternal {
+			external = append(external, o)
+			continue
+		}
+		parent := o.ParentID
+		if !ids[parent] {
+			parent = 0
+		}
+		children[parent] = append(children[parent], o)
+	}
+	var out []model.Organization
+	seen := map[int64]bool{}
+	var walk func(int64)
+	walk = func(parent int64) {
+		for _, o := range children[parent] {
+			if seen[o.ID] {
+				continue
+			}
+			seen[o.ID] = true
+			out = append(out, o)
+			walk(o.ID)
+		}
+	}
+	walk(0)
+	for _, o := range all { // defensive: corrupt cycle rows remain visible to admin
+		if o.Kind == model.OrgKindInternal && !seen[o.ID] {
+			out = append(out, o)
+		}
+	}
+	sort.SliceStable(external, func(i, j int) bool {
+		if external[i].SortOrder != external[j].SortOrder {
+			return external[i].SortOrder < external[j].SortOrder
+		}
+		return external[i].Name < external[j].Name
+	})
+	return append(out, external...), nil
+}
+
 func (s *Store) GetOrganization(id int64) (model.Organization, error) {
-	var o model.Organization
-	var created string
-	err := s.db.QueryRow(`SELECT id, name, code, created_at FROM organizations WHERE id = ?`, id).
-		Scan(&o.ID, &o.Name, &o.Code, &created)
-	o.CreatedAt = ParseTime(created)
-	return o, err
+	return scanOrganization(s.db.QueryRow(organizationSelect+` WHERE id=?`, id))
 }
-
-// GetOrganizationByCode returns the organization with the given
-// code (団体コード). Used for the uniqueness check on create/edit.
 func (s *Store) GetOrganizationByCode(code string) (model.Organization, error) {
-	var o model.Organization
-	var created string
-	err := s.db.QueryRow(`SELECT id, name, code, created_at FROM organizations WHERE code = ?`, code).
-		Scan(&o.ID, &o.Name, &o.Code, &created)
-	o.CreatedAt = ParseTime(created)
-	return o, err
+	return scanOrganization(s.db.QueryRow(organizationSelect+` WHERE code=?`, code))
 }
 
-// UpdateOrganization changes an organization's name and code.
+func (s *Store) validateOrganization(o model.Organization) error {
+	if o.Name == "" || o.Code == "" || (o.Kind != model.OrgKindInternal && o.Kind != model.OrgKindExternal) {
+		return ErrInvalidOrganization
+	}
+	if o.Kind == model.OrgKindExternal {
+		if o.ParentID != 0 {
+			return ErrInvalidOrganization
+		}
+		if o.ID > 0 {
+			var n int
+			if err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM users WHERE org_id=?) + (SELECT COUNT(*) FROM organizations WHERE parent_id=?)`, o.ID, o.ID).Scan(&n); err != nil {
+				return err
+			}
+			if n > 0 {
+				return ErrInvalidOrganization
+			}
+		}
+		return nil
+	}
+	if o.ParentID == 0 {
+		return nil
+	}
+	if o.ParentID == o.ID {
+		return ErrInvalidOrganization
+	}
+	// Walk ancestors: parent must be internal and must not lead back here.
+	for id, depth := o.ParentID, 0; id != 0; depth++ {
+		if depth > 100 || id == o.ID {
+			return ErrInvalidOrganization
+		}
+		parent, err := s.GetOrganization(id)
+		if err != nil || parent.Kind != model.OrgKindInternal {
+			return ErrInvalidOrganization
+		}
+		id = parent.ParentID
+	}
+	return nil
+}
+
+func (s *Store) refreshOrganizationPaths() error {
+	all, err := s.listOrganizationsRaw()
+	if err != nil {
+		return err
+	}
+	byID := map[int64]model.Organization{}
+	for _, o := range all {
+		byID[o.ID] = o
+	}
+	var path func(model.Organization, map[int64]bool) string
+	path = func(o model.Organization, seen map[int64]bool) string {
+		if o.Kind != model.OrgKindInternal || o.ParentID == 0 || seen[o.ID] {
+			return o.Name
+		}
+		seen[o.ID] = true
+		parent, ok := byID[o.ParentID]
+		if !ok {
+			return o.Name
+		}
+		return path(parent, seen) + "／" + o.Name
+	}
+	for _, o := range all {
+		if _, err := s.db.Exec(`UPDATE organizations SET path=? WHERE id=?`, path(o, map[int64]bool{}), o.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) CreateOrganizationFull(o model.Organization) (int64, error) {
+	if o.Kind == "" {
+		o.Kind = model.OrgKindInternal
+	}
+	if err := s.validateOrganization(o); err != nil {
+		return 0, err
+	}
+	var parent any
+	if o.ParentID > 0 {
+		parent = o.ParentID
+	}
+	active := 0
+	if o.Active {
+		active = 1
+	}
+	res, err := s.db.Exec(`INSERT INTO organizations(name,code,kind,parent_id,sort_order,active,path) VALUES(?,?,?,?,?,?,?)`,
+		o.Name, o.Code, o.Kind, parent, o.SortOrder, active, o.Name)
+	if err != nil {
+		return 0, fmt.Errorf("create organization: %w", err)
+	}
+	id, _ := res.LastInsertId()
+	return id, s.refreshOrganizationPaths()
+}
+
+func (s *Store) UpdateOrganizationFull(o model.Organization) error {
+	if err := s.validateOrganization(o); err != nil {
+		return err
+	}
+	var parent any
+	if o.ParentID > 0 {
+		parent = o.ParentID
+	}
+	active := 0
+	if o.Active {
+		active = 1
+	}
+	if _, err := s.db.Exec(`UPDATE organizations SET name=?,code=?,kind=?,parent_id=?,sort_order=?,active=? WHERE id=?`,
+		o.Name, o.Code, o.Kind, parent, o.SortOrder, active, o.ID); err != nil {
+		return err
+	}
+	return s.refreshOrganizationPaths()
+}
+
 func (s *Store) UpdateOrganization(id int64, name, code string) error {
-	_, err := s.db.Exec(`UPDATE organizations SET name = ?, code = ? WHERE id = ?`, name, code, id)
-	return err
+	o, err := s.GetOrganization(id)
+	if err != nil {
+		return err
+	}
+	o.Name, o.Code = name, code
+	return s.UpdateOrganizationFull(o)
+}
+
+type OrganizationSummary struct {
+	model.Organization
+	UserCount     int
+	SentCount     int
+	ReceivedCount int
+}
+
+func (s *Store) ListOrganizationSummaries() ([]OrganizationSummary, error) {
+	orgs, err := s.ListOrganizations()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]OrganizationSummary, 0, len(orgs))
+	for _, o := range orgs {
+		sum := OrganizationSummary{Organization: o}
+		err := s.db.QueryRow(`SELECT
+			(SELECT COUNT(*) FROM users WHERE org_id=?),
+			(SELECT COUNT(*) FROM cases WHERE sender_org_id=?),
+			(SELECT COUNT(*) FROM case_recipients WHERE org_id=?)`, o.ID, o.ID, o.ID).
+			Scan(&sum.UserCount, &sum.SentCount, &sum.ReceivedCount)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sum)
+	}
+	return out, nil
 }

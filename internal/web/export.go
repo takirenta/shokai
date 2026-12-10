@@ -13,6 +13,7 @@ import (
 	"golang.org/x/text/transform"
 
 	"shokai/internal/model"
+	"shokai/internal/store"
 )
 
 // Data export endpoints (requirements E-01/E-02, NF-16: no vendor
@@ -30,7 +31,7 @@ import (
 
 // exportFormatVersion is the version of the JSON export formats
 // produced by this file. Bump it when the shape changes.
-const exportFormatVersion = 2
+const exportFormatVersion = 3
 
 // jst is used for human-facing CSV timestamps. Japan has no DST, so
 // a fixed zone is exact and avoids a tzdata dependency.
@@ -59,6 +60,11 @@ type orgJSON struct {
 	ID        int64  `json:"id"`
 	Name      string `json:"name"`
 	Code      string `json:"code"`
+	Kind      string `json:"kind"`
+	ParentID  int64  `json:"parent_id"`
+	SortOrder int    `json:"sort_order"`
+	Active    bool   `json:"active"`
+	Path      string `json:"path"`
 	CreatedAt string `json:"created_at"`
 }
 
@@ -76,21 +82,27 @@ type userJSON struct {
 }
 
 type caseJSON struct {
-	ID             int64  `json:"id"`
-	UID            string `json:"uid"`
-	Direction      string `json:"direction"`
-	Title          string `json:"title"`
-	Description    string `json:"description"`
-	SenderOrgID    int64  `json:"sender_org_id"`
-	SenderOrgName  string `json:"sender_org_name"`
-	OwnerUserID    int64  `json:"owner_user_id"`
-	OwnerName      string `json:"owner_name"`
-	Deadline       string `json:"deadline"`
-	Status         string `json:"status"`
-	RecipientTotal int    `json:"recipient_total"`
-	RecipientDone  int    `json:"recipient_done"`
-	CreatedAt      string `json:"created_at"`
-	UpdatedAt      string `json:"updated_at"`
+	ID               int64  `json:"id"`
+	UID              string `json:"uid"`
+	Direction        string `json:"direction"`
+	Kind             string `json:"kind"`
+	KindLabel        string `json:"kind_label"`
+	OwnerOrgID       int64  `json:"owner_org_id"`
+	OwnerOrgName     string `json:"owner_org_name"`
+	SenderOrgKind    string `json:"sender_org_kind"`
+	InternalDeadline string `json:"internal_deadline"`
+	Title            string `json:"title"`
+	Description      string `json:"description"`
+	SenderOrgID      int64  `json:"sender_org_id"`
+	SenderOrgName    string `json:"sender_org_name"`
+	OwnerUserID      int64  `json:"owner_user_id"`
+	OwnerName        string `json:"owner_name"`
+	Deadline         string `json:"deadline"`
+	Status           string `json:"status"`
+	RecipientTotal   int    `json:"recipient_total"`
+	RecipientDone    int    `json:"recipient_done"`
+	CreatedAt        string `json:"created_at"`
+	UpdatedAt        string `json:"updated_at"`
 	// C-02 fields (migration 0010).
 	Basis          string `json:"basis"`
 	DocNumber      string `json:"doc_number"`
@@ -109,6 +121,9 @@ type recipientJSON struct {
 	CaseID           int64  `json:"case_id"`
 	OrgID            int64  `json:"org_id"`
 	OrgName          string `json:"org_name"`
+	OrgKind          string `json:"org_kind"`
+	OrgActive        bool   `json:"org_active"`
+	ProxyEntry       bool   `json:"proxy_entry"`
 	AssignedUserID   int64  `json:"assigned_user_id"`
 	AssignedUserName string `json:"assigned_user_name"`
 	Status           string `json:"status"`
@@ -198,17 +213,17 @@ type auditJSON struct {
 }
 
 func toOrgJSON(o model.Organization) orgJSON {
-	return orgJSON{ID: o.ID, Name: o.Name, Code: o.Code, CreatedAt: formatTimeJSON(o.CreatedAt)}
+	return orgJSON{ID: o.ID, Name: o.Name, Code: o.Code, Kind: o.Kind, ParentID: o.ParentID, SortOrder: o.SortOrder, Active: o.Active, Path: o.DisplayName(), CreatedAt: formatTimeJSON(o.CreatedAt)}
 }
 
 func toUserJSON(u model.User) userJSON {
-	return userJSON{ID: u.ID, OrgID: u.OrgID, Name: u.Name, Email: u.Email, Role: u.Role,
+	return userJSON{ID: u.ID, OrgID: u.OrgID, Name: u.Name, Email: u.Email, Role: model.EffectiveRole(u.Role),
 		CreatedAt: formatTimeJSON(u.CreatedAt)}
 }
 
 func toCaseJSON(c model.Case) caseJSON {
 	return caseJSON{
-		ID: c.ID, UID: c.UID(), Direction: c.Direction, Title: c.Title, Description: c.Description,
+		ID: c.ID, UID: c.UID(), Direction: c.Direction, Kind: c.Kind, KindLabel: c.KindLabel(), OwnerOrgID: c.OwnerOrgID, OwnerOrgName: c.OwnerOrgName, SenderOrgKind: c.SenderOrgKind, InternalDeadline: c.InternalDeadline, Title: c.Title, Description: c.Description,
 		SenderOrgID: c.SenderOrgID, SenderOrgName: c.SenderOrgName,
 		OwnerUserID: c.OwnerUserID, OwnerName: c.OwnerName,
 		Deadline: c.Deadline, Status: c.Status,
@@ -248,7 +263,7 @@ func exportCaseUID(c model.Case, visible map[int64]bool) string {
 }
 func toRecipientJSON(r model.Recipient) recipientJSON {
 	return recipientJSON{
-		ID: r.ID, CaseID: r.CaseID, OrgID: r.OrgID, OrgName: r.OrgName,
+		ID: r.ID, CaseID: r.CaseID, OrgID: r.OrgID, OrgName: r.OrgName, OrgKind: r.OrgKind, OrgActive: r.OrgActive, ProxyEntry: r.OrgKind == model.OrgKindExternal,
 		AssignedUserID: r.AssignedUserID, AssignedUserName: r.AssignedUserName,
 		Status: r.Status, RespondedAt: r.RespondedAt,
 		CreatedAt: formatTimeJSON(r.CreatedAt), UpdatedAt: formatTimeJSON(r.UpdatedAt),
@@ -398,6 +413,7 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 	for _, c := range cases {
 		visibleCases[c.ID] = true
 		involvedOrgs[c.SenderOrgID] = true
+		involvedOrgs[c.OwnerOrgID] = true
 		out.Cases = append(out.Cases, caseJSONVisible(c, visibleCases))
 	}
 
@@ -512,16 +528,17 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 // --- Case package JSON (E-01) ----------------------------------------------
 
 type casePackage struct {
-	Format      string           `json:"format"`
-	Version     int              `json:"version"`
-	ExportedAt  string           `json:"exported_at"`
-	Case        caseJSON         `json:"case"`
-	Questions   []questionJSON   `json:"questions"`
-	Recipients  []recipientJSON  `json:"recipients"`
-	Answers     []answerJSON     `json:"answers"`
-	Comments    []commentJSON    `json:"comments"`
-	Attachments []attachmentJSON `json:"attachments"`
-	History     []auditJSON      `json:"history"`
+	Format        string           `json:"format"`
+	Version       int              `json:"version"`
+	ExportedAt    string           `json:"exported_at"`
+	Case          caseJSON         `json:"case"`
+	Questions     []questionJSON   `json:"questions"`
+	Recipients    []recipientJSON  `json:"recipients"`
+	Answers       []answerJSON     `json:"answers"`
+	Comments      []commentJSON    `json:"comments"`
+	Attachments   []attachmentJSON `json:"attachments"`
+	History       []auditJSON      `json:"history"`
+	Organizations []orgJSON        `json:"organizations"`
 }
 
 func (srv *Server) exportCasePackageJSON(w http.ResponseWriter, r *http.Request) {
@@ -621,6 +638,16 @@ func (srv *Server) exportCasePackageJSON(w http.ResponseWriter, r *http.Request)
 		pkg.History = append(pkg.History, toAuditJSON(e))
 	}
 
+	orgs, _ := srv.store.ListOrganizations()
+	want := map[int64]bool{c.SenderOrgID: true, c.OwnerOrgID: true}
+	for _, rcp := range recipients {
+		want[rcp.OrgID] = true
+	}
+	for _, o := range orgs {
+		if want[o.ID] {
+			pkg.Organizations = append(pkg.Organizations, toOrgJSON(o))
+		}
+	}
 	user := currentUser(r)
 	_ = srv.store.Audit(user.ID, "export.case_package", "case", id,
 		fmt.Sprintf("案件パッケージJSONをエクスポート（%s）", c.Title))
@@ -635,7 +662,8 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 		dir = ""
 	}
 	user := currentUser(r)
-	cases, err := srv.store.ListCases(dir, user.OrgID, user.ID)
+	kind := r.URL.Query().Get("kind")
+	cases, err := srv.store.SearchCases(store.CaseFilter{Direction: dir, Kind: kind}, user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "案件一覧の取得に失敗しました")
 		return
@@ -646,7 +674,7 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 		visible[c.ID] = true
 	}
 	rows := [][]string{
-		{"案件ID", "UID", "区分", "件名", "説明", "発出元組織", "担当者", "回答期限", "ステータス",
+		{"案件ID", "UID", "種類", "件名", "説明", "発出元", "取りまとめ部署", "担当者", "庁内期限", "回答・提出期限", "ステータス",
 			"宛先数", "回答済・完了数", "作成日時", "更新日時",
 			"文書番号", "根拠", "発出日", "承認者", "定期照会", "前回案件ID", "シリーズID"},
 	}
@@ -654,12 +682,10 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, []string{
 			fmt.Sprint(c.ID),
 			exportCaseUID(c, visible),
-			model.DirectionLabel(c.Direction),
+			c.KindLabel(),
 			c.Title,
 			c.Description,
-			c.SenderOrgName,
-			c.OwnerName,
-			c.Deadline,
+			c.SenderOrgName, c.OwnerOrgName, c.OwnerName, c.InternalDeadline, c.Deadline,
 			model.CaseStatusLabel(c.Direction, c.Status),
 			fmt.Sprint(c.RecipientTotal),
 			fmt.Sprint(c.RecipientDone),
@@ -732,14 +758,12 @@ func (srv *Server) exportCaseAnswersCSV(w http.ResponseWriter, r *http.Request) 
 	var rows [][]string
 	var filename string
 	if long {
-		rows = append(rows, []string{"案件ID", "件名", "宛先機関", "宛先ステータス", "回答日時",
+		rows = append(rows, []string{"案件ID", "UID", "種類", "件名", "担当部署・外部機関", "区分", "入力方法", "ステータス", "回答日時",
 			"項目番号", "項目名", "項目種別", "回答"})
 		for _, rcp := range recipients {
 			for _, q := range questions {
 				rows = append(rows, []string{
-					fmt.Sprint(c.ID),
-					c.Title,
-					rcp.OrgName,
+					fmt.Sprint(c.ID), c.UID(), c.KindLabel(), c.Title, rcp.OrgName, rcp.OrgKind, map[bool]string{true: "職員による代理入力", false: "庁内入力"}[rcp.OrgKind == model.OrgKindExternal],
 					model.RecipientStatusLabel(rcp.Status),
 					rcp.RespondedAt,
 					fmt.Sprint(q.Position),
@@ -751,13 +775,13 @@ func (srv *Server) exportCaseAnswersCSV(w http.ResponseWriter, r *http.Request) 
 		}
 		filename = fmt.Sprintf("shokai-case-%d-answers-long.csv", id)
 	} else {
-		header := []string{"宛先機関", "ステータス", "回答日時"}
+		header := []string{"UID", "種類", "担当部署・外部機関", "区分", "入力方法", "ステータス", "回答日時"}
 		for _, q := range questions {
 			header = append(header, fmt.Sprintf("%d. %s", q.Position, q.Label))
 		}
 		rows = append(rows, header)
 		for _, rcp := range recipients {
-			row := []string{rcp.OrgName, model.RecipientStatusLabel(rcp.Status), rcp.RespondedAt}
+			row := []string{c.UID(), c.KindLabel(), rcp.OrgName, rcp.OrgKind, map[bool]string{true: "職員による代理入力", false: "庁内入力"}[rcp.OrgKind == model.OrgKindExternal], model.RecipientStatusLabel(rcp.Status), rcp.RespondedAt}
 			for _, q := range questions {
 				row = append(row, values[rcp.ID][q.ID])
 			}

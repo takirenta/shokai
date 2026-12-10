@@ -42,7 +42,7 @@ func (srv *Server) adminUsersData(orgFilter int64, errMsg string) (adminUsersDat
 	}
 	orgName := map[int64]string{}
 	for _, o := range orgs {
-		orgName[o.ID] = o.Name
+		orgName[o.ID] = o.DisplayName()
 	}
 	data := adminUsersData{Orgs: orgs, OrgFilter: orgFilter, Error: errMsg}
 	for _, u := range users {
@@ -112,7 +112,8 @@ func (srv *Server) adminNewUserForm(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "組織一覧の取得に失敗しました")
 		return
 	}
-	data := adminUserFormData{Orgs: orgs, Role: model.RoleResponder}
+	orgs = internalUserOrgs(orgs, 0)
+	data := adminUserFormData{Orgs: orgs, Role: model.RoleStaff}
 	if len(orgs) > 0 {
 		data.OrgID = orgs[0].ID
 	}
@@ -135,6 +136,7 @@ func (srv *Server) adminCreateUser(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "組織一覧の取得に失敗しました")
 		return
 	}
+	orgs = internalUserOrgs(orgs, 0)
 	form := adminUserFormData{
 		Orgs:  orgs,
 		Name:  strings.TrimSpace(r.FormValue("name")),
@@ -150,7 +152,7 @@ func (srv *Server) adminCreateUser(w http.ResponseWriter, r *http.Request) {
 	orgName := ""
 	for _, o := range orgs {
 		if o.ID == form.OrgID {
-			orgName = o.Name
+			orgName = o.DisplayName()
 		}
 	}
 	switch {
@@ -205,7 +207,7 @@ func (srv *Server) adminCreateUser(w http.ResponseWriter, r *http.Request) {
 
 func validRole(role string) bool {
 	switch role {
-	case model.RoleAdmin, model.RoleSender, model.RoleResponder, model.RoleViewer:
+	case model.RoleAdmin, model.RoleStaff, model.RoleViewer:
 		return true
 	}
 	return false
@@ -337,12 +339,12 @@ func (srv *Server) adminEditUserForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	srv.render(w, r, "admin_user_edit.html", "ユーザーを編集", adminUserEditData{
-		Orgs:     orgs,
+		Orgs:     internalUserOrgs(orgs, target.OrgID),
 		TargetID: target.ID,
 		OrgID:    target.OrgID,
 		Name:     target.Name,
 		Email:    target.Email,
-		Role:     target.Role,
+		Role:     model.EffectiveRole(target.Role),
 		Disabled: target.Disabled,
 	})
 }
@@ -383,6 +385,7 @@ func (srv *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "組織一覧の取得に失敗しました")
 		return
 	}
+	orgs = internalUserOrgs(orgs, target.OrgID)
 	form := adminUserEditData{
 		Orgs:     orgs,
 		TargetID: target.ID,
@@ -400,10 +403,10 @@ func (srv *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	orgName, oldOrgName := "", ""
 	for _, o := range orgs {
 		if o.ID == form.OrgID {
-			orgName = o.Name
+			orgName = o.DisplayName()
 		}
 		if o.ID == target.OrgID {
-			oldOrgName = o.Name
+			oldOrgName = o.DisplayName()
 		}
 	}
 	switch {
@@ -426,7 +429,7 @@ func (srv *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Guard rails.
-	roleChanged := form.Role != target.Role
+	roleChanged := form.Role != model.EffectiveRole(target.Role)
 	orgChanged := form.OrgID != target.OrgID
 	if target.ID == actor.ID && roleChanged {
 		renderErr("自分自身の役割は変更できません")
@@ -517,7 +520,7 @@ func (srv *Server) adminResetUserPassword(w http.ResponseWriter, r *http.Request
 	if orgs, err := srv.store.ListOrganizations(); err == nil {
 		for _, o := range orgs {
 			if o.ID == target.OrgID {
-				orgName = o.Name
+				orgName = o.DisplayName()
 			}
 		}
 	}
@@ -526,7 +529,17 @@ func (srv *Server) adminResetUserPassword(w http.ResponseWriter, r *http.Request
 		UserName: target.Name,
 		Email:    target.Email,
 		OrgName:  orgName,
-		Role:     target.Role,
+		Role:     model.EffectiveRole(target.Role),
 		Password: pw,
 	})
+}
+
+func internalUserOrgs(orgs []model.Organization, current int64) []model.Organization {
+	var out []model.Organization
+	for _, o := range orgs {
+		if o.Kind == model.OrgKindInternal && (o.Active || o.ID == current) {
+			out = append(out, o)
+		}
+	}
+	return out
 }

@@ -85,12 +85,9 @@ func withAuthCtx(r *http.Request, user model.User, csrf, sessID string) *http.Re
 // --- Roles ------------------------------------------------------------
 
 // hasRole reports whether the user holds one of the given roles.
-// The legacy scaffold role "member" is treated as 回答者.
+// Legacy sender/responder/member all count as staff.
 func hasRole(u model.User, roles ...string) bool {
-	role := u.Role
-	if role == "member" {
-		role = model.RoleResponder
-	}
+	role := model.EffectiveRole(u.Role)
 	for _, want := range roles {
 		if role == want {
 			return true

@@ -53,19 +53,23 @@ var ErrDeadlineUnchanged = errors.New("deadline unchanged")
 // change (everything except status, questions, recipients and the
 // deadline, which have their own paths).
 type CaseBasics struct {
-	Title          string
-	Description    string
-	Basis          string // 根拠 (C-02)
-	DocNumber      string // 文書番号 (C-02)
-	SentDate       string // 発出日； "" clears it
-	OwnerUserID    int64  // 担当者； 0 clears it
-	ApproverUserID int64  // 承認者 (C-02); 0 clears it
-	IsPeriodic     bool
+	Title            string
+	Description      string
+	Basis            string // 根拠 (C-02)
+	DocNumber        string // 文書番号 (C-02)
+	SentDate         string // 発出日； "" clears it
+	OwnerUserID      int64  // 担当者； 0 clears it
+	ApproverUserID   int64  // 承認者 (C-02); 0 clears it
+	IsPeriodic       bool
+	InternalDeadline string
 }
 
 // UpdateCaseBasics overwrites a case's scalar fields.
 func (s *Store) UpdateCaseBasics(caseID int64, b CaseBasics) error {
-	var sentDate, owner, approver any
+	var sentDate, owner, approver, internalDeadline any
+	if b.InternalDeadline != "" {
+		internalDeadline = b.InternalDeadline
+	}
 	if b.SentDate != "" {
 		sentDate = b.SentDate
 	}
@@ -80,9 +84,9 @@ func (s *Store) UpdateCaseBasics(caseID int64, b CaseBasics) error {
 		periodic = 1
 	}
 	_, err := s.db.Exec(`UPDATE cases SET title = ?, description = ?, basis = ?, doc_number = ?,
-			sent_date = ?, owner_user_id = ?, approver_user_id = ?, is_periodic = ?, updated_at = ?
+			sent_date = ?, internal_deadline = ?, owner_user_id = ?, approver_user_id = ?, is_periodic = ?, updated_at = ?
 		WHERE id = ?`,
-		b.Title, b.Description, b.Basis, b.DocNumber, sentDate, owner, approver, periodic, Now(), caseID)
+		b.Title, b.Description, b.Basis, b.DocNumber, sentDate, internalDeadline, owner, approver, periodic, Now(), caseID)
 	return err
 }
 
@@ -180,6 +184,14 @@ func (s *Store) ReplaceQuestions(caseID int64, edits []QuestionEdit) error {
 // editable only before 発出， R-06). New organizations are inserted
 // as not_sent.
 func (s *Store) ReplaceRecipients(caseID int64, orgIDs []int64) error {
+	caseRow, err := s.GetCase(caseID)
+	if err != nil {
+		return err
+	}
+	initial := model.RecipientSent
+	if caseRow.Status == model.CaseDraft {
+		initial = model.RecipientNotSent
+	}
 	current, err := s.ListRecipients(caseID)
 	if err != nil {
 		return err
@@ -210,7 +222,7 @@ func (s *Store) ReplaceRecipients(caseID int64, orgIDs []int64) error {
 	for _, orgID := range orgIDs {
 		if !have[orgID] {
 			if _, err := tx.Exec(`INSERT INTO case_recipients (case_id, org_id, status) VALUES (?, ?, ?)`,
-				caseID, orgID, model.RecipientNotSent); err != nil {
+				caseID, orgID, initial); err != nil {
 				return fmt.Errorf("insert recipient: %w", err)
 			}
 		}
@@ -339,7 +351,7 @@ const extensionRequestSelect = `
 SELECT e.id, e.case_id, e.case_recipient_id, COALESCE(e.requested_by, 0),
        e.requested_deadline, e.reason, e.status, COALESCE(e.decided_by, 0),
        e.decision_note, COALESCE(e.decided_at, ''), e.created_at,
-       COALESCE(o.name, ''), COALESCE(ru.name, ''), COALESCE(du.name, '')
+       COALESCE(NULLIF(o.path,''), o.name, ''), COALESCE(ru.name, ''), COALESCE(du.name, '')
 FROM extension_requests e
 LEFT JOIN case_recipients r ON r.id = e.case_recipient_id
 LEFT JOIN organizations o ON o.id = r.org_id

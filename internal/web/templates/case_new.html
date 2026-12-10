@@ -4,11 +4,12 @@
 <form data-primary-form method="post" action="/cases">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <div class="card">
-    <label>区分</label>
-    <select name="direction" id="direction">
-      <option value="outgoing">発照会（他機関へ照会する）</option>
-      <option value="incoming">受照会（他機関からの照会を登録する）</option>
-    </select>
+    <label>案件の種類</label>
+    <p><a class="btn sub small" href="/cases/new?kind=internal">庁内照会</a> <a class="btn sub small" href="/cases/new?kind=external_incoming">外部からの受照会</a> <a class="btn sub small" href="/cases/new?kind=external_outgoing">外部への発照会（記録）</a></p>
+    <input type="hidden" name="kind" value="{{.Data.Kind}}">
+    {{if eq .Data.Kind "internal"}}<p><strong>庁内照会</strong>：自組織の部署へ出し、担当部署の職員がShokaiで回答します。</p>{{end}}
+    {{if eq .Data.Kind "external_incoming"}}<p><strong>外部からの受照会</strong>：外部機関からの照会を登録し、複数の部署で分担します。あなたの部署が取りまとめます。</p>{{end}}
+    {{if eq .Data.Kind "external_outgoing"}}<p><strong>外部への発照会（記録）</strong>：外部機関はログインしません。発出・催促・受領を記録し、返ってきた回答は職員が代理入力できます。</p>{{end}}
 
     <label>件名 *</label>
     <input type="text" name="title" required>
@@ -37,27 +38,24 @@
     </select>
 
     <label style="font-weight:normal"><input type="checkbox" name="is_periodic" value="1"> 毎年行う定期照会</label>
-    <label>回答期限</label>
+    <label>{{if eq .Data.Kind "external_incoming"}}外部への提出期限{{else}}回答期限{{end}}</label>
     <input type="date" name="deadline">
+    {{if eq .Data.Kind "external_incoming"}}<label>庁内期限（各部署から取りまとめる期限）</label><input type="date" name="internal_deadline">{{end}}
 
-    <div id="sender-row" style="display:none">
-      <label>発出元機関（受照会の場合）</label>
-      <select name="sender_org_id">
-        {{range .Data.Organizations}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
-      </select>
-    </div>
-
-    <div id="recipient-row">
-      <label>宛先機関（発照会の場合、複数選択可）</label>
-      {{range .Data.Organizations}}
-      <div><label style="font-weight:normal; margin:2px 0;">
-        <input type="checkbox" name="recipient_org_id" value="{{.ID}}"> {{.Name}}
-      </label></div>
-      {{end}}
-      <label style="font-weight:normal">
-        <input type="checkbox" name="as_draft" value="1"> 下書きとして保存する（宛先は「未送付」になります）
-      </label>
-    </div>
+    {{if eq .Data.Kind "external_incoming"}}
+      <label>発出元の外部機関</label>
+      <select name="sender_org_id">{{range .Data.ExternalOrgs}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+      <label>担当部署（複数選択可）</label>
+      {{range .Data.InternalUnits}}<div><label style="font-weight:normal"><input type="checkbox" name="recipient_org_id" value="{{.ID}}"> {{.DisplayName}}</label></div>{{end}}
+    {{else if eq .Data.Kind "external_outgoing"}}
+      <label>外部の宛先（複数選択可）</label>
+      {{range .Data.ExternalOrgs}}<div><label style="font-weight:normal"><input type="checkbox" name="recipient_org_id" value="{{.ID}}"> {{.Name}}</label></div>{{end}}
+      <label style="font-weight:normal"><input type="checkbox" name="as_draft" value="1"> 下書きとして保存する</label>
+    {{else}}
+      <label>庁内の宛先部署（複数選択可）</label>
+      {{$me:=.Data.CurrentOrgID}}{{range .Data.InternalUnits}}{{if ne .ID $me}}<div><label style="font-weight:normal"><input type="checkbox" name="recipient_org_id" value="{{.ID}}"> {{.DisplayName}}</label></div>{{end}}{{end}}
+      <label style="font-weight:normal"><input type="checkbox" name="as_draft" value="1"> 下書きとして保存する</label>
+    {{end}}
   </div>
 
   <h2>調査項目</h2>
@@ -106,14 +104,6 @@
       '<input type="text" name="q' + i + '_max">';
     wrap.appendChild(div);
   }
-  var dir = document.getElementById("direction");
-  function toggle() {
-    var incoming = dir.value === "incoming";
-    document.getElementById("sender-row").style.display = incoming ? "block" : "none";
-    document.getElementById("recipient-row").style.display = incoming ? "none" : "block";
-  }
-  dir.addEventListener("change", toggle);
-  toggle();
 })();
 </script>
 {{end}}

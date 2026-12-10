@@ -11,7 +11,7 @@ import (
 
 const watcherSelect = `
 SELECT w.case_id, w.user_id, COALESCE(w.added_by, 0), w.created_at,
-       COALESCE(u.name, ''), COALESCE(o.name, ''), COALESCE(a.name, '')
+       COALESCE(u.name, ''), COALESCE(NULLIF(o.path,''), o.name, ''), COALESCE(a.name, '')
 FROM case_watchers w
 JOIN users u ON u.id = w.user_id
 LEFT JOIN organizations o ON o.id = u.org_id
@@ -77,10 +77,10 @@ func (s *Store) RemoveWatcher(caseID, userID int64) (bool, error) {
 // or remove watchers (see internal/web/watchers.go).
 func (s *Store) ListWatcherCandidates(caseID int64) ([]model.WatcherCandidate, error) {
 	rows, err := s.db.Query(`
-		SELECT u.id, u.name, u.role, COALESCE(o.name, '')
+		SELECT u.id, u.name, u.role, COALESCE(NULLIF(o.path,''), o.name, '')
 		FROM users u
 		LEFT JOIN organizations o ON o.id = u.org_id
-		WHERE u.disabled = 0
+		WHERE u.disabled = 0 AND o.kind='internal'
 		  AND NOT EXISTS (
 			SELECT 1 FROM case_watchers w WHERE w.case_id = ? AND w.user_id = u.id
 		  )

@@ -13,11 +13,40 @@ import (
 	"time"
 )
 
-// Direction of a case.
+// Direction remains the workflow/status axis. Kind is the Phase 1
+// internal/external axis: keeping both avoids rebuilding every status
+// and periodic-edition path, while Kind determines who may log in,
+// answer, or merely be recorded as a counterparty.
 const (
-	DirectionOutgoing = "outgoing" // 発照会
-	DirectionIncoming = "incoming" // 受照会
+	DirectionOutgoing = "outgoing"
+	DirectionIncoming = "incoming"
+
+	CaseKindInternal         = "internal"          // 庁内照会
+	CaseKindExternalIncoming = "external_incoming" // 外部からの受照会
+	CaseKindExternalOutgoing = "external_outgoing" // 外部への発照会（記録）
+
+	OrgKindInternal = "internal"
+	OrgKindExternal = "external"
 )
+
+func CaseKindLabel(kind string) string {
+	switch kind {
+	case CaseKindInternal:
+		return "庁内照会"
+	case CaseKindExternalIncoming:
+		return "外部からの受照会"
+	case CaseKindExternalOutgoing:
+		return "外部への発照会（記録）"
+	}
+	return kind
+}
+
+func DirectionForKind(kind string) string {
+	if kind == CaseKindExternalIncoming {
+		return DirectionIncoming
+	}
+	return DirectionOutgoing
+}
 
 // Case statuses. Outgoing and incoming cases use different workflows,
 // so the status set depends on Direction.
@@ -60,34 +89,55 @@ const (
 	QuestionFree        = "free"         // 自由記述（長文）
 )
 
-// Organization is an agency / municipality / department that can send
-// or receive inquiries.
+// Organization is either an internal unit （部・課・係・出先など） or an
+// external counterparty record. Only internal units hold accounts.
 type Organization struct {
 	ID        int64
 	Name      string
 	Code      string
+	Kind      string
+	ParentID  int64
+	SortOrder int
+	Active    bool
+	Path      string // e.g. 環境部／環境政策課／企画係
 	CreatedAt time.Time
+}
+
+func (o Organization) DisplayName() string {
+	if o.Path != "" {
+		return o.Path
+	}
+	return o.Name
 }
 
 // User roles (architecture doc §3.2). Role is stored on the user row
 // and enforced on mutating routes; see internal/web/auth.go.
 const (
-	RoleAdmin     = "admin"     // 管理者
-	RoleSender    = "sender"    // 発照会担当
-	RoleResponder = "responder" // 回答者
-	RoleViewer    = "viewer"    // 閲覧者
+	RoleAdmin  = "admin"  // 管理者
+	RoleStaff  = "staff"  // 職員
+	RoleViewer = "viewer" // 閲覧者
+	// Legacy stored values; EffectiveRole maps all of them to staff.
+	RoleSender    = "sender"
+	RoleResponder = "responder"
 )
 
-// RoleLabel returns the Japanese label for a role. The legacy
-// scaffold role "member" is displayed (and treated) as 回答者.
-func RoleLabel(role string) string {
+// EffectiveRole collapses the old global sender/responder split.
+// Internally the same person sends one inquiry and answers another;
+// authority comes from their relationship to each case.
+func EffectiveRole(role string) string {
 	switch role {
+	case RoleStaff, RoleSender, RoleResponder, "member":
+		return RoleStaff
+	}
+	return role
+}
+
+func RoleLabel(role string) string {
+	switch EffectiveRole(role) {
 	case RoleAdmin:
 		return "管理者"
-	case RoleSender:
-		return "発照会担当"
-	case RoleResponder, "member":
-		return "回答者"
+	case RoleStaff:
+		return "職員"
 	case RoleViewer:
 		return "閲覧者"
 	}
@@ -124,16 +174,19 @@ type Session struct {
 
 // Case is one inquiry （案件）.
 type Case struct {
-	ID          int64
-	Direction   string
-	Title       string
-	Description string
-	SenderOrgID int64
-	OwnerUserID int64  // 担当者； 0 = unassigned
-	Deadline    string // 回答期限 "2006-01-02" or ""
-	Status      string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	ID               int64
+	Direction        string
+	Kind             string
+	OwnerOrgID       int64 // consolidating internal unit
+	Title            string
+	Description      string
+	SenderOrgID      int64
+	OwnerUserID      int64  // 担当者； 0 = unassigned
+	Deadline         string // external/answer deadline "2006-01-02" or ""
+	InternalDeadline string // earlier internal collection deadline, if any
+	Status           string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 
 	// C-02 fields (migration 0010).
 	Basis          string // 根拠（法令名・依頼文書名等）
@@ -150,6 +203,8 @@ type Case struct {
 
 	// Joined / computed fields, filled by store queries.
 	SenderOrgName  string
+	SenderOrgKind  string
+	OwnerOrgName   string
 	OwnerName      string
 	ApproverName   string
 	RecipientTotal int
@@ -159,6 +214,16 @@ type Case struct {
 // IsPeriodicCase reports whether the case is periodic for display
 // purposes: explicitly marked annual, or structurally linked into
 // an edition series even if the flag was later turned off.
+func (c Case) KindLabel() string { return CaseKindLabel(c.Kind) }
+
+// EffectiveDeadline is the date internal work should be chased by.
+func (c Case) EffectiveDeadline() string {
+	if c.Kind == CaseKindExternalIncoming && c.InternalDeadline != "" {
+		return c.InternalDeadline
+	}
+	return c.Deadline
+}
+
 func (c Case) IsPeriodicCase() bool {
 	return c.IsPeriodic || c.SeriesID != 0 || c.PreviousCaseID != 0
 }
@@ -266,6 +331,8 @@ type Recipient struct {
 	UpdatedAt      time.Time
 
 	OrgName          string
+	OrgKind          string
+	OrgActive        bool
 	AssignedUserName string
 
 	// Reminder display fields （催促， D-03), filled by the store's
@@ -434,6 +501,7 @@ type Notification struct {
 
 	CaseTitle string // joined
 	CaseUID   string // joined case fields, derived by Case.UID
+	CaseKind  string
 }
 
 // KindLabel returns the Japanese label for the notification's kind.
@@ -513,6 +581,7 @@ type ReminderTarget struct {
 	CaseID    int64
 	CaseTitle string
 	CaseUID   string // joined case fields, derived by Case.UID
+	CaseKind  string
 	Deadline  string // "2006-01-02"
 	Recipient Recipient
 }
@@ -569,13 +638,13 @@ func CaseStatusLabel(direction, status string) string {
 	if direction == DirectionIncoming {
 		switch status {
 		case CaseNotStarted:
-			return "未着手"
+			return "受付"
 		case CaseInProgress:
-			return "作成中"
+			return "庁内集約・作成中"
 		case CaseInReview:
 			return "決裁中"
 		case CaseAnswered:
-			return "回答済"
+			return "提出済"
 		}
 	}
 	switch status {

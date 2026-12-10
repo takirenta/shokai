@@ -15,7 +15,7 @@
   <tr><th>区分</th><th>件名</th><th>発出元</th><th>期限</th><th>ステータス</th></tr>
   {{range .MyCases}}
   <tr>
-    <td><span class="badge">{{directionLabel .Direction}}</span></td>
+    <td><span class="badge">{{.KindLabel}}</span></td>
     <td><a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a><br><span class="uid">{{.UID}}</span></td>
     <td>{{.SenderOrgName}}</td>
     <td>{{if .Deadline}}{{.Deadline}}{{else}}－{{end}}</td>
@@ -34,7 +34,7 @@
   <tr><th>区分</th><th>件名</th><th>発出元</th><th>期限</th><th>内容</th></tr>
   {{range .Pending}}
   <tr>
-    <td><span class="badge">{{directionLabel .Case.Direction}}</span></td>
+    <td><span class="badge">{{.Case.KindLabel}}</span></td>
     <td><a data-kbd-item href="/cases/{{.Case.ID}}">{{.Case.Title}}</a><br><span class="uid">{{.Case.UID}}</span></td>
     <td>{{.Case.SenderOrgName}}</td>
     <td>{{if .Case.Deadline}}{{.Case.Deadline}}{{else}}－{{end}}</td>
@@ -53,10 +53,10 @@
   <tr><th>区分</th><th>件名</th><th>発出元</th><th>期限</th><th>ステータス</th><th>残り</th></tr>
   {{range .Deadlines}}
   <tr>
-    <td><span class="badge">{{directionLabel .Case.Direction}}</span></td>
+    <td><span class="badge">{{.Case.KindLabel}}</span></td>
     <td><a data-kbd-item href="/cases/{{.Case.ID}}">{{.Case.Title}}</a><br><span class="uid">{{.Case.UID}}</span></td>
     <td>{{.Case.SenderOrgName}}</td>
-    <td>{{.Case.Deadline}}</td>
+    <td>{{.Case.EffectiveDeadline}}</td>
     <td><span class="badge">{{caseLabel .Case}}</span></td>
     <td>{{if .Overdue}}<span class="badge returned">期限超過</span>{{else if eq .Days 0}}<span class="badge sent">本日</span>{{else}}<span class="badge sent">あと {{.Days}} 日</span>{{end}}</td>
   </tr>
@@ -67,12 +67,12 @@
 <p class="muted">期限が近い（{{.SoonDays}}日以内）・超過した案件はありません。</p>
 {{end}}
 
-<h2>発照会の進捗要約</h2>
+<h2>取りまとめ案件の進捗要約</h2>
 {{if .Sent}}
 <table>
-  <tr><th>件名</th><th>期限</th><th>ステータス</th><th>回答進捗</th></tr>
+  <tr><th>種類</th><th>件名</th><th>期限</th><th>ステータス</th><th>回答進捗</th></tr>
   {{range .Sent}}
-  <tr>
+  <tr><td><span class="badge">{{.KindLabel}}</span></td>
     <td><a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a><br><span class="uid">{{.UID}}</span></td>
     <td>{{if .Deadline}}{{.Deadline}}{{else}}－{{end}}</td>
     <td><span class="badge">{{caseLabel .}}</span></td>
@@ -87,7 +87,7 @@
   {{end}}
 </table>
 {{else}}
-<p class="muted">自組織が発出した案件はありません。</p>
+<p class="muted">自部署が取りまとめる案件はありません。</p>
 {{end}}
 {{end}}
 {{end}}
