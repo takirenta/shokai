@@ -31,26 +31,9 @@ const (
 	importPreviewTTL   = 15 * time.Minute
 )
 
-var importUploadPaths = map[string]bool{
-	"/admin/users/import/preview":         true,
-	"/admin/orgs/external/import/preview": true,
-}
-
-// limitImportUpload bounds an import upload before CSRF checking
-// parses the multipart form (FormValue would otherwise read a
-// 32 MiB default). Called from the auth middleware.
-func limitImportUpload(w http.ResponseWriter, r *http.Request) bool {
-	if r.Method != http.MethodPost || !importUploadPaths[r.URL.Path] {
-		return true
-	}
-	limit := int64(maxImportFileBytes + 64<<10) // file + multipart framing
-	if r.ContentLength > limit {
-		fail(w, http.StatusRequestEntityTooLarge, "CSVファイルは2MBまでです")
-		return false
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, limit)
-	return true
-}
+// The whole-request limit for these uploads (2 MiB plus framing,
+// applied and parsed before CSRF checking reads the body) lives
+// with the other body limits in middleware.go.
 
 type importPreview struct {
 	kind        string // "users" or "external"

@@ -79,6 +79,9 @@ func withAuthCtx(r *http.Request, user model.User, csrf, sessID string) *http.Re
 	ctx := context.WithValue(r.Context(), userCtxKey, user)
 	ctx = context.WithValue(ctx, csrfCtxKey, csrf)
 	ctx = context.WithValue(ctx, sessionCtxKey, sessID)
+	if state := stateOf(r); state != nil {
+		state.userID = user.ID // for the access log (middleware.go)
+	}
 	return r.WithContext(ctx)
 }
 
@@ -135,9 +138,14 @@ func (srv *Server) authenticate(next http.Handler) http.Handler {
 			http.Redirect(w, r, withNext("/login", requestReturnTo(r)), http.StatusSeeOther)
 			return
 		}
-		if !limitImportUpload(w, r) {
+		// Bound and parse the body before CSRF reads it
+		// (middleware.go); the session is already resolved, so an
+		// unauthenticated body is never read at all.
+		cleanup, ok := srv.limitAndParseBody(w, r)
+		if !ok {
 			return
 		}
+		defer cleanup()
 		if r.Method == http.MethodPost && !validCSRF(r, sess.CSRFToken) {
 			fail(w, http.StatusForbidden, "CSRFトークンが一致しません。画面を再読み込みしてください")
 			return
@@ -161,19 +169,19 @@ func (srv *Server) sessionUser(w http.ResponseWriter, r *http.Request) (model.Se
 	}
 	sess, err := srv.store.GetSession(c.Value)
 	if err != nil {
-		clearSessionCookie(w, r)
+		srv.clearSessionCookie(w, r)
 		return model.Session{}, model.User{}, false
 	}
 	now := time.Now()
 	if now.Sub(sess.CreatedAt) > sessionAbsoluteTimeout || now.Sub(sess.LastSeenAt) > sessionIdleTimeout {
 		_ = srv.store.DeleteSession(sess.ID)
-		clearSessionCookie(w, r)
+		srv.clearSessionCookie(w, r)
 		return model.Session{}, model.User{}, false
 	}
 	user, err := srv.store.GetUserAuth(sess.UserID)
 	if err != nil || user.Disabled {
 		_ = srv.store.DeleteSession(sess.ID)
-		clearSessionCookie(w, r)
+		srv.clearSessionCookie(w, r)
 		return model.Session{}, model.User{}, false
 	}
 	if now.Sub(sess.LastSeenAt) > sessionTouchInterval {
@@ -201,9 +209,14 @@ func (srv *Server) loginGate(w http.ResponseWriter, r *http.Request, next http.H
 		http.SetCookie(w, &http.Cookie{
 			Name: loginCSRFCookie, Value: tok, Path: "/",
 			HttpOnly: true, SameSite: http.SameSiteLaxMode,
-			Secure: r.TLS != nil, MaxAge: int(sessionAbsoluteTimeout.Seconds()),
+			Secure: srv.cookieSecure(r), MaxAge: int(sessionAbsoluteTimeout.Seconds()),
 		})
 	}
+	cleanup, ok := srv.limitAndParseBody(w, r)
+	if !ok {
+		return
+	}
+	defer cleanup()
 	if r.Method == http.MethodPost && !validCSRF(r, tok) {
 		fail(w, http.StatusForbidden, "CSRFトークンが一致しません。画面を再読み込みしてください")
 		return
@@ -222,20 +235,28 @@ func validCSRF(r *http.Request, want string) bool {
 	return want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
-func setSessionCookie(w http.ResponseWriter, r *http.Request, id string) {
+// cookieSecure decides the Secure attribute from facts, not
+// headers: this connection is TLS, or the operator said users
+// arrive over HTTPS (-public-url https://… or -secure-cookies).
+// X-Forwarded-Proto is never consulted.
+func (srv *Server) cookieSecure(r *http.Request) bool {
+	return r.TLS != nil || srv.deployment.SecureCookies || srv.deployment.publicHTTPS()
+}
+
+func (srv *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, id string) {
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookieName, Value: id, Path: "/",
 		HttpOnly: true, SameSite: http.SameSiteLaxMode,
-		Secure: r.TLS != nil,
+		Secure: srv.cookieSecure(r),
 		MaxAge: int(sessionAbsoluteTimeout.Seconds()),
 	})
 }
 
-func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
+func (srv *Server) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookieName, Value: "", Path: "/",
 		HttpOnly: true, SameSite: http.SameSiteLaxMode,
-		Secure: r.TLS != nil, MaxAge: -1,
+		Secure: srv.cookieSecure(r), MaxAge: -1,
 	})
 }
 
@@ -248,7 +269,7 @@ func (srv *Server) startSession(w http.ResponseWriter, r *http.Request, userID i
 	if err != nil {
 		return err
 	}
-	setSessionCookie(w, r, sess.ID)
+	srv.setSessionCookie(w, r, sess.ID)
 	return nil
 }
 
@@ -364,16 +385,16 @@ func (srv *Server) loginForm(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, returnOrDashboard(next), http.StatusSeeOther)
 		return
 	}
-	srv.renderLogin(w, loginData{CSRFToken: csrfToken(r), Next: next})
+	srv.renderLogin(w, r, loginData{CSRFToken: csrfToken(r), Next: next})
 }
 
-func (srv *Server) renderLogin(w http.ResponseWriter, data loginData) {
+func (srv *Server) renderLogin(w http.ResponseWriter, r *http.Request, data loginData) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if data.Error != "" {
 		w.WriteHeader(http.StatusUnauthorized)
 	}
 	if err := srv.tmpl["login.html"].Execute(w, data); err != nil {
-		fmt.Printf("template error (login.html): %v\n", err)
+		srv.logError(r, "template_error", fmt.Sprintf("login.html: %T", err))
 	}
 }
 
@@ -391,7 +412,7 @@ func (srv *Server) login(w http.ResponseWriter, r *http.Request) {
 	key := loginKey(loginID, r)
 
 	failLogin := func(msg string) {
-		srv.renderLogin(w, loginData{Error: msg, CSRFToken: csrfToken(r), Next: next})
+		srv.renderLogin(w, r, loginData{Error: msg, CSRFToken: csrfToken(r), Next: next})
 	}
 	if srv.limiter.locked(key) {
 		failLogin("ログイン試行が続いたため、一時的にロックされています。しばらく待ってから再度お試しください")
@@ -440,7 +461,7 @@ func (srv *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if id := sessionID(r); id != "" {
 		_ = srv.store.DeleteSession(id)
 	}
-	clearSessionCookie(w, r)
+	srv.clearSessionCookie(w, r)
 	if user.ID > 0 {
 		_ = srv.store.Audit(user.ID, "auth.logout", "user", user.ID, "ログアウト")
 	}
@@ -524,11 +545,14 @@ func (srv *Server) devAuthenticate(w http.ResponseWriter, r *http.Request, next 
 		http.SetCookie(w, &http.Cookie{
 			Name: devCSRFCookie, Value: tok, Path: "/",
 			HttpOnly: true, SameSite: http.SameSiteLaxMode,
+			Secure: srv.cookieSecure(r),
 		})
 	}
-	if !limitImportUpload(w, r) {
+	cleanup, ok := srv.limitAndParseBody(w, r)
+	if !ok {
 		return
 	}
+	defer cleanup()
 	if r.Method == http.MethodPost && r.URL.Path != "/dev/switch-user" && !validCSRF(r, tok) {
 		fail(w, http.StatusForbidden, "CSRFトークンが一致しません。画面を再読み込みしてください")
 		return
@@ -563,7 +587,8 @@ func (srv *Server) switchUser(w http.ResponseWriter, r *http.Request) {
 		Name:     devUserCookie,
 		Value:    id,
 		Path:     "/",
-		HttpOnly: true,
+		HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		Secure: srv.cookieSecure(r),
 	})
 	back := r.Referer()
 	if back == "" {

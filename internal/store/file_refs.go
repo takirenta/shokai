@@ -17,10 +17,12 @@ import (
 // The file inventory backup and check share: every byte the database
 // points at, and every byte on disk under attachments/.
 //
-// Two tables point at files, both under attachments/<case_id>/:
-// case attachments (0009; size recorded, no hash — the hash was not
-// stored at upload, so check can verify size only and says so) and
-// submission files (0014; size and SHA-256). Rows are read whole:
+// Three tables point at files, all under attachments/<case_id>/:
+// case attachments (0009; size, and since 0023 the SHA-256 recorded
+// at registration — rows older than that carry no hash, were
+// deliberately not backfilled, and can be verified by size only),
+// submission files (0014) and final submission files (0022), both
+// with size and SHA-256. Rows are read whole:
 // logically deleted and hidden rows keep their files on purpose, so
 // they are referenced, backed up and checked like any other. The
 // one exception is storage_name = '' — bytes deliberately purged,
@@ -36,7 +38,7 @@ type fileRef struct {
 	CaseID      int64
 	StorageName string
 	Size        int64
-	SHA256      string // "" when no row recorded one (attachments)
+	SHA256      string // recorded at registration; "" = no row recorded one (a pre-0023 attachment)
 	Rows        []string
 }
 
@@ -88,6 +90,26 @@ func (inv *fileInventory) add(caseID int64, storageName string, size int64, sha,
 	ref.Rows = append(ref.Rows, row)
 }
 
+// columnExists reports whether a table has a column, for the
+// schemas check and backup meet without migrating them.
+func columnExists(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
 // collectFileRefs reads the inventory from a database handle. Tables
 // a not-yet-migrated database does not have are simply absent, so
 // check and backup work on an old database without migrating it.
@@ -96,18 +118,27 @@ func collectFileRefs(db *sql.DB) (*fileInventory, error) {
 	if ok, err := tableExists(db, "attachments"); err != nil {
 		return nil, err
 	} else if ok {
-		rows, err := db.Query(`SELECT id, case_id, size, storage_name FROM attachments ORDER BY id`)
+		// A database check or backup meets may predate 0023: no
+		// sha256 column at all, which reads as no hash recorded —
+		// exactly what those rows are.
+		shaExpr := `''`
+		if has, err := columnExists(db, "attachments", "sha256"); err != nil {
+			return nil, err
+		} else if has {
+			shaExpr = "sha256"
+		}
+		rows, err := db.Query(`SELECT id, case_id, size, storage_name, ` + shaExpr + ` FROM attachments ORDER BY id`)
 		if err != nil {
 			return nil, fmt.Errorf("read attachments: %w", err)
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var id, caseID, size int64
-			var name string
-			if err := rows.Scan(&id, &caseID, &size, &name); err != nil {
+			var name, sha string
+			if err := rows.Scan(&id, &caseID, &size, &name, &sha); err != nil {
 				return nil, err
 			}
-			inv.add(caseID, name, size, "", fmt.Sprintf("添付 #%d", id))
+			inv.add(caseID, name, size, strings.ToLower(strings.TrimSpace(sha)), fmt.Sprintf("添付 #%d", id))
 		}
 		if err := rows.Err(); err != nil {
 			return nil, err
@@ -341,7 +372,7 @@ func capacityOf(dbPath string, onDisk []diskFile) Capacity {
 			c.AttachmentFiles++
 		}
 	}
-	c.DiskTotal, c.DiskAvailable, c.DiskKnown = diskSpace(filepath.Dir(dbPath))
+	c.DiskTotal, c.DiskAvailable, c.DiskKnown = diskSpaceOf(filepath.Dir(dbPath))
 	return c
 }
 

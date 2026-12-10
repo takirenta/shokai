@@ -35,6 +35,11 @@ import (
 // Logically deleted attachments keep metadata only. A live file
 // missing on disk, or whose bytes no longer match the recorded
 // SHA-256, fails the download whole before any header is sent.
+// The manifest keeps the hash computed while packaging and the
+// hash recorded at registration in separate columns (0023): a
+// pre-0023 attachment has no recorded hash, its recorded column
+// stays blank, and the computed one must not be read as proof of
+// what was uploaded.
 
 type caseZIPJSON struct {
 	Format           string                `json:"format"`
@@ -63,9 +68,13 @@ type zipItem struct {
 	kind string
 	disk string // "" for generated content
 	body []byte
-	sha  string
-	size int64
-	note string
+	sha  string // computed over the bytes packaged
+	// recorded is the SHA-256 the row recorded at registration,
+	// "" when none was (generated files, pre-0023 attachments,
+	// tombstones and links).
+	recorded string
+	size     int64
+	note     string
 }
 
 func csvBytes(rows [][]string) []byte {
@@ -256,7 +265,7 @@ func (srv *Server) downloadCaseZIP(w http.ResponseWriter, r *http.Request) {
 			problems = append(problems, name+"（記録されたSHA-256と一致しません）")
 			return
 		}
-		items = append(items, zipItem{name: name, kind: kind, disk: path, sha: sha, size: n, note: note})
+		items = append(items, zipItem{name: name, kind: kind, disk: path, sha: sha, recorded: recorded, size: n, note: note})
 	}
 	for _, a := range attachments {
 		if !a.DeletedAt.IsZero() {
@@ -274,7 +283,7 @@ func (srv *Server) downloadCaseZIP(w http.ResponseWriter, r *http.Request) {
 			dir = "attachments/original"
 		}
 		note := a.SupersededReason
-		addDisk(fmt.Sprintf("%s/%d_%s", dir, a.ID, safeZIPPart(a.FileName)), a.KindLabel(), a.StorageName, "", note)
+		addDisk(fmt.Sprintf("%s/%d_%s", dir, a.ID, safeZIPPart(a.FileName)), a.KindLabel(), a.StorageName, a.SHA256, note)
 	}
 	for _, v := range subs {
 		rec := recByID[v.CaseRecipientID]
@@ -314,15 +323,15 @@ func (srv *Server) downloadCaseZIP(w http.ResponseWriter, r *http.Request) {
 			"案件一式ZIPを作成しませんでした。欠落または不一致のファイルがあります："+strings.Join(problems, "、")+"。データディレクトリと check コマンドを確認してください")
 		return
 	}
-	manifest := [][]string{{"ZIP内パス", "種別", "SHA-256", "サイズ", "備考"}}
+	manifest := [][]string{{"ZIP内パス", "種別", "SHA-256（ZIP作成時に計算）", "記録されたSHA-256（登録時。空欄は未記録で、計算値が登録時の中身を証明するものではありません）", "サイズ", "備考"}}
 	for _, it := range items {
 		size := ""
 		if it.name != "" {
 			size = fmt.Sprint(it.size)
 		}
-		manifest = append(manifest, []string{it.name, it.kind, it.sha, size, it.note})
+		manifest = append(manifest, []string{it.name, it.kind, it.sha, it.recorded, size, it.note})
 	}
-	manifest = append(manifest, []string{"manifest.csv", "この一覧（自身のハッシュは含みません）", "", "", ""})
+	manifest = append(manifest, []string{"manifest.csv", "この一覧（自身のハッシュは含みません）", "", "", "", ""})
 
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-case-package.zip"`, c.UID()))

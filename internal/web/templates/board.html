@@ -8,7 +8,8 @@
 <div class="board">
   {{range .Data.Columns}}
   <div class="board-col">
-    <h3>{{.Label}} <span class="muted">({{len .Cases}})</span></h3>
+    <h3>{{.Label}} <span class="muted">({{len .Cases}} / 全{{.Total}}件)</span></h3>
+    {{if .HasMore}}<p class="muted">新しい順に{{len .Cases}}件だけを表示しています。<a href="{{.ListURL}}">この列の全{{.Total}}件を一覧で見る</a></p>{{end}}
     {{range .Cases}}
     <div class="board-card">
       <p class="card-title"><a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a></p>
@@ -29,6 +30,7 @@
     {{else}}
     <p class="muted">この列に案件はありません。</p>
     {{end}}
+    {{if .HasMore}}<p><a href="{{.ListURL}}">残りも含め、この列の全{{.Total}}件を一覧で見る</a></p>{{end}}
   </div>
   {{end}}
 </div>

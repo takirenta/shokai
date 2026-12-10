@@ -34,10 +34,22 @@ type Server struct {
 	dummyHash string
 	// CSV import previews held server-side (accounts_import.go).
 	imports *importPreviews
+	// Operator-stated deployment facts, the JSON log, and the
+	// whole-request body limits (deployment.go, middleware.go).
+	deployment Deployment
+	logger     *jsonLogger
+	limits     bodyLimits
 }
 
-// New parses templates and returns a Server.
-func New(st *store.Store) (*Server, error) {
+// New parses templates and returns a Server with no deployment
+// configuration: no public URL, cookies keyed off the connection,
+// and the access log discarded. The serve command uses
+// NewWithDeployment.
+func New(st *store.Store) (*Server, error) { return NewWithDeployment(st, Deployment{}) }
+
+// NewWithDeployment is New plus the operator's deployment facts
+// (deployment.go).
+func NewWithDeployment(st *store.Store, deployment Deployment) (*Server, error) {
 	funcs := template.FuncMap{
 		"directionLabel": model.DirectionLabel, "kindLabel": model.CaseKindLabel, "canWork": func(u model.User) bool { return model.EffectiveRole(u.Role) != model.RoleViewer },
 		"recipientLabel": model.RecipientStatusLabel,
@@ -127,12 +139,15 @@ func New(st *store.Store) (*Server, error) {
 
 	dummyHash, _ := auth.HashPassword("dummy-password-for-timing")
 	return &Server{
-		store:     st,
-		tmpl:      tmpl,
-		devAuth:   authDevEnabled(),
-		limiter:   newLoginLimiter(),
-		dummyHash: dummyHash,
-		imports:   &importPreviews{},
+		store:      st,
+		tmpl:       tmpl,
+		devAuth:    authDevEnabled(),
+		limiter:    newLoginLimiter(),
+		dummyHash:  dummyHash,
+		imports:    &importPreviews{},
+		deployment: deployment,
+		logger:     &jsonLogger{w: deployment.LogWriter},
+		limits:     defaultBodyLimits(),
 	}, nil
 }
 
@@ -142,6 +157,9 @@ func (srv *Server) Handler() http.Handler {
 	if srv.imports == nil {
 		srv.imports = &importPreviews{}
 	}
+	if srv.limits.form == 0 {
+		srv.limits = defaultBodyLimits()
+	}
 	// One clone per request, carrying a store clone stamped with
 	// this request's source address, so audit rows written while
 	// serving it record where they came from and concurrent
@@ -149,11 +167,11 @@ func (srv *Server) Handler() http.Handler {
 	// X-Forwarded-For is spoofable and is never trusted — behind a
 	// reverse proxy the recorded address is the proxy's, which
 	// docs/install.md states plainly.
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return srv.observe(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		clone := *srv
 		clone.store = srv.store.WithSourceIP(sourceIP(r))
 		clone.handler().ServeHTTP(w, r)
-	})
+	}))
 }
 
 func sourceIP(r *http.Request) string {
@@ -315,8 +333,10 @@ func (srv *Server) render(w http.ResponseWriter, r *http.Request, page, title st
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := srv.tmpl[page].ExecuteTemplate(w, "layout", pd); err != nil {
-		// Headers may already be sent; just log to stderr via panic-free path.
-		fmt.Printf("template error (%s): %v\n", page, err)
+		// Headers may already be sent; log and move on. The error
+		// text stays out of the log — template errors can quote
+		// the data being rendered.
+		srv.logError(r, "template_error", fmt.Sprintf("%s: %T", page, err))
 	}
 }
 

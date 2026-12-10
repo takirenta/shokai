@@ -102,7 +102,7 @@ func printCheckReport(r *store.CheckReport, quick bool) {
 	} else {
 		fmt.Println("integrity_check: 省略（-quick）")
 	}
-	fmt.Printf("ファイル: 参照 %d 件、問題なし %d 件、SHA-256 照合済み %d 件、サイズのみ照合 %d 件（添付はハッシュ未記録）、中身を破棄済みの行 %d 件、孤立 %d 件\n",
+	fmt.Printf("ファイル: 参照 %d 件、問題なし %d 件、SHA-256 照合済み %d 件、サイズのみ照合 %d 件（ハッシュ未記録の旧添付など。中身は照合できていません）、中身を破棄済みの行 %d 件、孤立 %d 件\n",
 		r.FilesReferenced, r.FilesOK, r.HashesVerified, r.SizeOnly, r.SkippedEmpty, r.Orphans)
 	if quick {
 		fmt.Println("SHA-256: 省略（-quick）")

@@ -31,7 +31,7 @@ import (
 
 // exportFormatVersion is the version of the JSON export formats
 // produced by this file. Bump it when the shape changes.
-const exportFormatVersion = 8
+const exportFormatVersion = 9
 
 // jst is used for human-facing CSV timestamps. Japan has no DST, so
 // a fixed zone is exact and avoids a tzdata dependency.
@@ -220,12 +220,16 @@ type answerJSON struct {
 // DeletedAt is empty for live attachments; deleted ones are
 // included so the deletion state can propagate (requirements §9).
 type attachmentJSON struct {
-	ID           int64  `json:"id"`
-	CaseID       int64  `json:"case_id"`
-	FileName     string `json:"file_name"`
-	ContentType  string `json:"content_type"`
-	Size         int64  `json:"size"`
-	StorageName  string `json:"storage_name"`
+	ID          int64  `json:"id"`
+	CaseID      int64  `json:"case_id"`
+	FileName    string `json:"file_name"`
+	ContentType string `json:"content_type"`
+	Size        int64  `json:"size"`
+	StorageName string `json:"storage_name"`
+	// SHA256 is the hash recorded at registration (0023), "" for a
+	// row that predates it and was deliberately not backfilled.
+	// Always present, so "" is a statement, not a missing field.
+	SHA256       string `json:"sha256"`
 	UploadedBy   int64  `json:"uploaded_by_user_id"`
 	UploaderName string `json:"uploader_name"`
 	CreatedAt    string `json:"created_at"`
@@ -242,7 +246,7 @@ type attachmentJSON struct {
 func toAttachmentJSON(a model.Attachment) attachmentJSON {
 	return attachmentJSON{
 		ID: a.ID, CaseID: a.CaseID, FileName: a.FileName, ContentType: a.ContentType,
-		Size: a.Size, StorageName: a.StorageName, UploadedBy: a.UploadedBy,
+		Size: a.Size, StorageName: a.StorageName, SHA256: a.SHA256, UploadedBy: a.UploadedBy,
 		UploaderName: a.UploaderName, CreatedAt: formatTimeJSON(a.CreatedAt),
 		DeletedAt: formatTimeJSON(a.DeletedAt),
 		Kind:      a.Kind, TemplateState: a.TemplateState, SupersededReason: a.SupersededReason,

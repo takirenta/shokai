@@ -97,11 +97,23 @@ type BackupManifest struct {
 }
 
 // ManifestFile is one file in the snapshot, database included.
+//
+// SHA256 and RecordedSHA256 are different claims and stay separate
+// fields (0023): SHA256 is computed over the bytes actually taken
+// into this snapshot, RecordedSHA256 is what the database row
+// recorded at registration — "" for the database itself and for a
+// pre-0023 attachment that never recorded one. A reader can
+// therefore tell "verified against registration" from "this is
+// what was on disk at backup time", and a mismatch between the
+// two is also a problem in the manifest. The field is additive,
+// so the format version stays 1 and an older binary reading a
+// previous snapshot's manifest for hard-linking ignores it.
 type ManifestFile struct {
-	Path   string `json:"path"` // slash-separated, relative to the snapshot
-	Size   int64  `json:"size"`
-	SHA256 string `json:"sha256"`
-	Kind   string `json:"kind"` // "database" or "attachment"
+	Path           string `json:"path"` // slash-separated, relative to the snapshot
+	Size           int64  `json:"size"`
+	SHA256         string `json:"sha256"`
+	RecordedSHA256 string `json:"recorded_sha256"`
+	Kind           string `json:"kind"` // "database" or "attachment"
 }
 
 // BackupOptions tunes Backup.
@@ -307,7 +319,7 @@ func placeFile(tmp, dataDir string, previous *previousBackup, ref *fileRef, mani
 		}
 		os.Chtimes(dest, fi.ModTime(), fi.ModTime())
 	}
-	return &ManifestFile{Path: ref.Rel, Size: size, SHA256: sum, Kind: "attachment"},
+	return &ManifestFile{Path: ref.Rel, Size: size, SHA256: sum, RecordedSHA256: ref.SHA256, Kind: "attachment"},
 		strings.Join(problems, "; "), nil
 }
 

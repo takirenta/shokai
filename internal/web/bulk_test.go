@@ -326,7 +326,7 @@ func TestCommonNoticeAndTemplateNotifications(t *testing.T) {
 		t.Fatalf("replacing deleted %d", code)
 	}
 	_, body = get(t, f.cl["a"], fmt.Sprintf("%s/cases/%d/export/package.json", f.base, id))
-	for _, s := range []string{`"version": 8`, `"template_state": "old"`, `"superseded_reason": "列の誤りを修正"`, `"kind": "original"`} {
+	for _, s := range []string{`"version": 9`, `"template_state": "old"`, `"superseded_reason": "列の誤りを修正"`, `"kind": "original"`} {
 		if !strings.Contains(body, s) {
 			t.Fatalf("package missing %s", s)
 		}

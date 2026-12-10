@@ -297,7 +297,7 @@ func (srv *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 	att := model.Attachment{CaseID: caseID, FileName: saved.FileName,
 		ContentType: saved.ContentType, Size: saved.Size, StorageName: saved.StorageName,
-		UploadedBy: user.ID, Kind: kind}
+		SHA256: saved.SHA256, UploadedBy: user.ID, Kind: kind}
 	if kind == model.AttachmentTemplate {
 		att.TemplateState = model.TemplateCurrent
 	}
@@ -524,7 +524,7 @@ func (srv *Server) attachCreatedCaseFiles(caseID, userID int64, kind string, hea
 	var registered []int64
 	for _, s := range saved {
 		att := model.Attachment{CaseID: caseID, FileName: s.FileName,
-			ContentType: s.ContentType, Size: s.Size, StorageName: s.StorageName, UploadedBy: userID, Kind: kind}
+			ContentType: s.ContentType, Size: s.Size, StorageName: s.StorageName, SHA256: s.SHA256, UploadedBy: userID, Kind: kind}
 		if kind == model.AttachmentTemplate {
 			att.TemplateState = model.TemplateCurrent
 		}

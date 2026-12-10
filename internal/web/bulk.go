@@ -225,7 +225,7 @@ func (srv *Server) bulkRemind(w http.ResponseWriter, r *http.Request) {
 func (srv *Server) notifyUnfinishedAndWatchers(c model.Case, kind, body string, actorID int64) {
 	ids, err := srv.store.UnfinishedRecipientNotificationIDs(c.ID)
 	if err != nil {
-		fmt.Printf("notification error (%s recipients %d): %v\n", kind, c.ID, err)
+		srv.logError(nil, "notification_error", fmt.Sprintf("%s recipients %d: %v", kind, c.ID, err))
 	}
 	if watchers, err := srv.store.WatcherIDs(c.ID); err == nil {
 		ids = append(ids, watchers...)

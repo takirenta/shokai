@@ -61,7 +61,7 @@ func (srv *Server) notifyUsers(ids []int64, caseID int64, kind, body string, act
 		return
 	}
 	if err := srv.store.NotifyUsers(targets, caseID, kind, body); err != nil {
-		fmt.Printf("notification error (kind=%s case=%d): %v\n", kind, caseID, err)
+		srv.logError(nil, "notification_error", fmt.Sprintf("kind=%s case=%d: %v", kind, caseID, err))
 	}
 }
 
@@ -69,7 +69,7 @@ func (srv *Server) notifyUsers(ids []int64, caseID int64, kind, body string, act
 func (srv *Server) orgWorkers(orgID int64) []int64 {
 	ids, err := srv.store.OrgWorkerIDs(orgID)
 	if err != nil {
-		fmt.Printf("notification error (org workers %d): %v\n", orgID, err)
+		srv.logError(nil, "notification_error", fmt.Sprintf("org workers %d: %v", orgID, err))
 		return nil
 	}
 	return ids
@@ -80,7 +80,7 @@ func (srv *Server) orgWorkers(orgID int64) []int64 {
 func (srv *Server) notifyCaseSent(c model.Case, actorID int64) {
 	recipients, err := srv.store.ListRecipients(c.ID)
 	if err != nil {
-		fmt.Printf("notification error (case_sent recipients %d): %v\n", c.ID, err)
+		srv.logError(nil, "notification_error", fmt.Sprintf("case_sent recipients %d: %v", c.ID, err))
 		return
 	}
 	body := fmt.Sprintf("照会「%s」が%sから発出されました", c.Title, c.SenderOrgName)
@@ -140,7 +140,7 @@ func (srv *Server) notifyCaseCancelled(c model.Case, reason string, actorID int6
 	var ids []int64
 	recipients, err := srv.store.ListRecipients(c.ID)
 	if err != nil {
-		fmt.Printf("notification error (case_cancelled recipients %d): %v\n", c.ID, err)
+		srv.logError(nil, "notification_error", fmt.Sprintf("case_cancelled recipients %d: %v", c.ID, err))
 	}
 	for _, rec := range recipients {
 		ids = append(ids, srv.orgWorkers(rec.OrgID)...)
@@ -180,7 +180,7 @@ func (srv *Server) notifyCaseComment(c model.Case, actor model.User) {
 	}
 	watchers, err := srv.store.WatcherIDs(c.ID)
 	if err != nil {
-		fmt.Printf("notification error (comment watchers %d): %v\n", c.ID, err)
+		srv.logError(nil, "notification_error", fmt.Sprintf("comment watchers %d: %v", c.ID, err))
 	} else {
 		ids = append(ids, watchers...)
 	}

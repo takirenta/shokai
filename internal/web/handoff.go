@@ -34,14 +34,25 @@ type handoffTexts struct {
 	ExternalOK bool // false for external_outgoing: the text is an internal record note
 }
 
+// caseURL is the URL copied into announcement and reminder texts:
+// the operator's -public-url when one is configured (the address
+// colleagues actually open, whatever proxy or Host this request
+// arrived with), else the request-derived URL below.
+func (srv *Server) caseURL(r *http.Request, caseID int64) string {
+	if srv.deployment.PublicURL != "" {
+		return fmt.Sprintf("%s/cases/%d", srv.deployment.PublicURL, caseID)
+	}
+	return caseAbsoluteURL(r, caseID)
+}
+
 // caseAbsoluteURL builds the case page URL from the request as this
 // server actually received it: the scheme from r.TLS and the host
 // from r.Host. X-Forwarded-* is deliberately not consulted — the
-// rest of the app does not trust proxy headers either (session
-// cookies key Secure off r.TLS alone), and a spoofed forwarded host
-// would put someone else's address into a text the user pastes to
+// rest of the app does not trust proxy headers either (Secure
+// cookies come from the connection or the operator's flags),
+// and a spoofed forwarded host would put someone else's address into a text the user pastes to
 // colleagues. Behind a TLS-terminating proxy the copied URL may
-// therefore say http; it is still this server's own host. A host
+// therefore say http; that is what -public-url is for. A host
 // that does not parse back to itself (spaces, credentials, path or
 // control characters) falls back to the relative path.
 func caseAbsoluteURL(r *http.Request, caseID int64) string {

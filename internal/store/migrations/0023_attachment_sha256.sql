@@ -1,0 +1,19 @@
+-- Case attachments record their SHA-256, as submission files
+-- (0014) and final submission files (0022) already do.
+--
+-- New rows only. Existing rows keep sha256 = '': hashing the bytes
+-- at migration time would record what is on disk today as if it
+-- were what was uploaded years ago, and damage or substitution
+-- that predates this migration would be laundered into a matching
+-- hash. An empty hash therefore means "not recorded at
+-- registration", forever — check verifies those files by size
+-- only and says so, backup and the case ZIP keep the hash they
+-- compute while copying separate from the recorded one, and no
+-- later pass fills the column in.
+--
+-- A template carried into a next edition is a new row, so it
+-- records the hash of the bytes actually copied at carry time
+-- (and the copy is refused when the source row recorded a hash
+-- the bytes no longer match). The previous edition's row is not
+-- touched.
+ALTER TABLE attachments ADD COLUMN sha256 TEXT NOT NULL DEFAULT '';

@@ -17,6 +17,8 @@
 <tr><th>添付・提出ファイル</th><td>{{.Data.AttachmentSize}}（{{.Data.Status.Capacity.AttachmentFiles}} ファイル）</td></tr>
 <tr><th>ディスク</th><td>{{if .Data.Status.Capacity.DiskKnown}}空き {{.Data.DiskAvailable}} ／ 全体 {{.Data.DiskTotal}}{{else}}この環境では取得できません{{end}}</td></tr>
 </table>
+{{with .Data.Status.Capacity.DiskSpaceMessage}}<p class="error">{{.}}</p>{{end}}
+<p class="muted">空きが全体の10%未満または5 GB未満で警告、全体の5%未満または1 GB未満は危険な水準として、<code>shokai check</code> も問題として終了コード1で終わります。ディスク容量を取得できない環境では警告は出しません。</p>
 
 <h2>ファイルの簡易確認</h2>
 <p class="muted">画面を開いた時点の、存在とサイズだけの確認です。中身（SHA-256）とデータベース自体の整合性は <code>shokai check</code> が見ます。</p>
@@ -24,6 +26,7 @@
 <tr><th>参照されているファイル</th><td>{{.Data.Status.FilesReferenced}} 件{{if .Data.Status.SkippedEmpty}}（中身を破棄済みの行 {{.Data.Status.SkippedEmpty}} 件は除く）{{end}}</td></tr>
 <tr><th>見つからない</th><td>{{if .Data.Status.FilesMissing}}<strong>{{.Data.Status.FilesMissing}} 件</strong>{{else}}0 件{{end}}</td></tr>
 <tr><th>サイズが記録と違う</th><td>{{if .Data.Status.FilesWrongSize}}<strong>{{.Data.Status.FilesWrongSize}} 件</strong>{{else}}0 件{{end}}</td></tr>
+<tr><th>SHA-256未記録</th><td>{{.Data.Status.FilesUnhashed}} 件<span class="muted">（ハッシュを記録するようになる前の添付など。後から計算して登録時のものとして扱うことはしません。<code>shokai check</code> でもサイズのみの照合です）</span></td></tr>
 <tr><th>孤立ファイル</th><td>{{.Data.Status.Orphans}} 件<span class="muted">（アップロード中のファイルも一時的にここへ入ります）</span></td></tr>
 </table>
 {{if or .Data.Status.FilesMissing .Data.Status.FilesWrongSize}}<p class="error">ファイルに問題があります。サーバー機で <code>shokai check</code> を実行して、どのファイルか確認してください。</p>{{end}}

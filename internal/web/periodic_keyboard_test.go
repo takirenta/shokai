@@ -80,7 +80,7 @@ func TestCadenceInUIAndExports(t *testing.T) {
 		t.Fatal("detail missing monthly cadence")
 	}
 	_, body = get(t, c, f.base+"/export/all.json")
-	for _, s := range []string{`"version": 8`, `"cadence": "monthly"`, `"cadence_label": "月次"`} {
+	for _, s := range []string{`"version": 9`, `"cadence": "monthly"`, `"cadence_label": "月次"`} {
 		if !strings.Contains(body, s) {
 			t.Errorf("JSON missing %s", s)
 		}

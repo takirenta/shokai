@@ -149,7 +149,16 @@ type boardColumn struct {
 	Status string
 	Label  string
 	Cases  []caseView
+	// Total is every visible case of this kind and status, counted
+	// in SQL; Cases is at most store.BoardPerColumn of them.
+	// ListURL is the case list filtered to exactly this column.
+	Total   int
+	ListURL string
 }
+
+// HasMore reports whether the column holds cases the board did not
+// render.
+func (c boardColumn) HasMore() bool { return c.Total > len(c.Cases) }
 
 type boardData struct {
 	Direction string
@@ -158,7 +167,15 @@ type boardData struct {
 }
 
 // board renders cases as cards in status columns, Jira-board style.
-// Columns follow the workflow of the selected direction.
+// Columns follow the workflow of the selected direction. Each
+// column is its own counted, SQL-bounded query (the newest
+// store.BoardPerColumn of that kind and status, the same visibility
+// scope and newest-first order as the case list), never the whole
+// five-year set sliced in memory; a column with more states its
+// total and links to the case list filtered to exactly it, where
+// paging, search and the keyboard already work. The cards keep
+// their data-kbd-item markers, so keyboard movement walks what is
+// rendered, in column order.
 func (srv *Server) board(w http.ResponseWriter, r *http.Request) {
 	kind := r.URL.Query().Get("kind")
 	if kind != model.CaseKindExternalIncoming && kind != model.CaseKindExternalOutgoing {
@@ -169,33 +186,25 @@ func (srv *Server) board(w http.ResponseWriter, r *http.Request) {
 	}
 	dir := model.DirectionForKind(kind)
 	user := currentUser(r)
-	cases, err := srv.store.SearchCases(store.CaseFilter{Kind: kind}, user.OrgID, user.ID)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "案件一覧の取得に失敗しました")
-		return
-	}
 	var statuses []string
 	if dir == model.DirectionOutgoing {
 		statuses = []string{model.CaseDraft, model.CaseSent, model.CaseClosed, model.CaseCancelled}
 	} else {
 		statuses = []string{model.CaseNotStarted, model.CaseInProgress, model.CaseInReview, model.CaseAnswered, model.CaseCancelled}
 	}
-	recipientOf, err := srv.store.RecipientCaseIDs(user.OrgID)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "宛先情報の取得に失敗しました")
-		return
-	}
 	cols := make([]boardColumn, len(statuses))
 	for i, st := range statuses {
-		cols[i] = boardColumn{Status: st, Label: model.CaseStatusLabel(dir, st)}
-	}
-	for _, c := range caseViews(user, cases, recipientOf) {
-		for i := range cols {
-			if cols[i].Status == c.Status {
-				cols[i].Cases = append(cols[i].Cases, c)
-				break
-			}
+		f := store.CaseFilter{Kind: kind, Status: st}
+		found, err := srv.store.SearchCasesPage(f, user.OrgID, user.ID, 1, store.BoardPerColumn)
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "案件一覧の取得に失敗しました")
+			return
 		}
+		// duplicable needs no recipient set (ownership decides), so
+		// the board no longer loads every case the unit receives
+		// either.
+		cols[i] = boardColumn{Status: st, Label: model.CaseStatusLabel(dir, st),
+			Cases: caseViews(user, found.Cases, nil), Total: found.Total, ListURL: caseListURL(f)}
 	}
 	srv.render(w, r, "board.html", "ボード", boardData{Direction: dir, Kind: kind, Columns: cols})
 }
@@ -680,7 +689,7 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 	data.CanManageCase = hasRole(user, model.RoleAdmin, model.RoleStaff) && caseOwnedByOrg(c, nil, user.OrgID)
 	data.CanWork = hasRole(user, model.RoleAdmin, model.RoleStaff)
 	if data.CanManageCase {
-		handoff := buildHandoffTexts(c, recipients, caseAbsoluteURL(r, c.ID))
+		handoff := buildHandoffTexts(c, recipients, srv.caseURL(r, c.ID))
 		data.Handoff = &handoff
 		data.RecipientCandidates = srv.recipientCandidates(c, recipients)
 		if c.IsOpenForWork() {

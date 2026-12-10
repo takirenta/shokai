@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"strings"
 
 	"shokai/internal/model"
 )
@@ -30,7 +31,7 @@ func NewStorageName() (string, error) {
 // The replaced row's name joins only while that row is live, so a
 // deleted attachment never comes back through its replacement.
 const attachmentSelect = `
-SELECT a.id, a.case_id, a.file_name, a.content_type, a.size, a.storage_name,
+SELECT a.id, a.case_id, a.file_name, a.content_type, a.size, a.storage_name, a.sha256,
        COALESCE(a.uploaded_by, 0), a.created_at, COALESCE(a.deleted_at, ''),
        COALESCE(u.name, ''), a.kind, a.template_state, a.superseded_reason,
        COALESCE(a.replaces_attachment_id, 0), COALESCE(old.file_name, '')
@@ -41,7 +42,7 @@ LEFT JOIN attachments old ON old.id = a.replaces_attachment_id AND old.deleted_a
 func scanAttachment(row interface{ Scan(...any) error }) (model.Attachment, error) {
 	var a model.Attachment
 	var created, deleted string
-	err := row.Scan(&a.ID, &a.CaseID, &a.FileName, &a.ContentType, &a.Size, &a.StorageName,
+	err := row.Scan(&a.ID, &a.CaseID, &a.FileName, &a.ContentType, &a.Size, &a.StorageName, &a.SHA256,
 		&a.UploadedBy, &created, &deleted, &a.UploaderName, &a.Kind, &a.TemplateState,
 		&a.SupersededReason, &a.ReplacesAttachmentID, &a.ReplacesFileName)
 	a.CreatedAt = ParseTime(created)
@@ -75,10 +76,14 @@ func insertAttachment(q querier, a model.Attachment) (int64, error) {
 	if a.ReplacesAttachmentID > 0 {
 		replaces = a.ReplacesAttachmentID
 	}
-	res, err := q.Exec(`INSERT INTO attachments (case_id, file_name, content_type, size, storage_name, uploaded_by,
+	// SHA256 is stored as the caller computed it over the bytes it
+	// wrote (0023), folded to the lower case every comparison uses.
+	// "" stays "": only rows whose bytes this binary did not see
+	// registered may carry it, and nothing here invents a hash.
+	res, err := q.Exec(`INSERT INTO attachments (case_id, file_name, content_type, size, storage_name, sha256, uploaded_by,
 		kind, template_state, superseded_reason, replaces_attachment_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.CaseID, a.FileName, a.ContentType, a.Size, a.StorageName, uploader,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.CaseID, a.FileName, a.ContentType, a.Size, a.StorageName, strings.ToLower(strings.TrimSpace(a.SHA256)), uploader,
 		a.Kind, a.TemplateState, a.SupersededReason, replaces)
 	if err != nil {
 		return 0, fmt.Errorf("insert attachment: %w", err)

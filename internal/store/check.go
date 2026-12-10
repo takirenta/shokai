@@ -21,14 +21,18 @@ import (
 //     them; unknown/newer is a problem, and file checks are then
 //     skipped because the schema is not this binary's to interpret);
 //   - every referenced file exists, is a regular file, and has the
-//     recorded size; submission files also have their recorded
-//     SHA-256. Attachments recorded no hash at upload, so size is
-//     all that can be verified for them — the report counts them
-//     separately rather than implying more was checked;
+//     recorded size, and its recorded SHA-256 where one exists.
+//     An attachment registered before 0023 recorded no hash and was
+//     deliberately not backfilled, so size is all that can be
+//     verified for it — the report counts those files separately
+//     rather than implying more was checked;
 //   - files on disk no row points at (orphans). An upload in flight
 //     at this instant looks like one, since bytes are written before
 //     the row; re-running settles it.
-//   - capacity: database, WAL, attachments, disk left.
+//   - capacity: database, WAL, attachments, disk left, with the
+//     shared disk-space thresholds (disk_warning.go): low is a
+//     warning, critical is a problem, so a scheduled check fails
+//     before the disk fills.
 //
 // Problems make the command exit nonzero; warnings do not.
 
@@ -82,6 +86,7 @@ func checkDB(db *sql.DB, dbPath string, opts CheckOptions) (*CheckReport, error)
 		return nil, fmt.Errorf("attachments を読めません: %w", err)
 	}
 	report.Capacity = capacityOf(dbPath, onDisk)
+	addDiskSpaceFinding(report)
 
 	state, err := migrationStateOf(db)
 	if err != nil {
@@ -174,6 +179,19 @@ func checkDB(db *sql.DB, dbPath string, opts CheckOptions) (*CheckReport, error)
 	return report, nil
 }
 
+// addDiskSpaceFinding files the shared disk-space judgement
+// (disk_warning.go) as a warning or a problem. It runs whatever
+// the schema state is: a full disk is worth saying even about a
+// database this binary cannot interpret.
+func addDiskSpaceFinding(report *CheckReport) {
+	switch report.Capacity.DiskSpaceLevel() {
+	case DiskSpaceCritical:
+		report.Problems = append(report.Problems, report.Capacity.DiskSpaceMessage())
+	case DiskSpaceWarning:
+		report.Warnings = append(report.Warnings, report.Capacity.DiskSpaceMessage())
+	}
+}
+
 // checkOneFile verifies one referenced file, appending problems.
 // It returns whether the file passed everything that ran.
 func checkOneFile(report *CheckReport, dataDir string, ref *fileRef, quick bool) bool {
@@ -210,7 +228,7 @@ func checkOneFile(report *CheckReport, dataDir string, ref *fileRef, quick bool)
 	}
 	if sum != ref.SHA256 {
 		report.Problems = append(report.Problems, fmt.Sprintf(
-			"SHA-256 が記録と違います: %s（%s）。提出後に中身が変わったか、壊れています",
+			"SHA-256 が記録と違います: %s（%s）。登録後に中身が変わったか、壊れています",
 			ref.Rel, ref.describe()))
 		return false
 	}
@@ -229,8 +247,12 @@ type SystemStatus struct {
 	FilesReferenced int
 	FilesMissing    int
 	FilesWrongSize  int
-	Orphans         int
-	SkippedEmpty    int
+	// FilesUnhashed are referenced files no row recorded a SHA-256
+	// for (attachments registered before 0023): size is all check
+	// can ever verify for them, and the screen says how many.
+	FilesUnhashed int
+	Orphans       int
+	SkippedEmpty  int
 }
 
 // SystemStatus reads the light summary.
@@ -254,6 +276,9 @@ func (s *Store) SystemStatus() (SystemStatus, error) {
 	st.SkippedEmpty = inv.SkippedEmpty
 	st.Orphans = len(orphansOf(inv, onDisk))
 	for _, ref := range inv.Refs {
+		if ref.SHA256 == "" {
+			st.FilesUnhashed++
+		}
 		fi, err := statReferenced(s.dir, ref)
 		if err != nil {
 			st.FilesMissing++

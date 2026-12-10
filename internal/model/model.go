@@ -936,9 +936,16 @@ type Attachment struct {
 	ContentType string // sniffed at upload time (http.DetectContentType)
 	Size        int64
 	StorageName string // UUID; on-disk name inside the case's directory
-	UploadedBy  int64  // 0 = unknown
-	CreatedAt   time.Time
-	DeletedAt   time.Time // zero = live
+	// SHA256 is the hash of the bytes as registered (0023): computed
+	// while an upload is written, or while a template is copied into
+	// a next edition. "" on a row that predates 0023 — deliberately
+	// never backfilled, because hashing today's bytes would pass
+	// them off as the bytes uploaded then. An empty hash is verified
+	// by size only, and reports say so.
+	SHA256     string
+	UploadedBy int64 // 0 = unknown
+	CreatedAt  time.Time
+	DeletedAt  time.Time // zero = live
 
 	Kind string // one of the Attachment* kind constants
 	// TemplateState is TemplateCurrent / TemplateOld for templates,

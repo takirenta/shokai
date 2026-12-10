@@ -131,7 +131,7 @@ func (s *Store) seedGovernment() (bool, error) {
 		}
 	}
 	if tmpl, err := s.writeSeedFile(case1, "食品ロス削減取組状況調査_様式.csv", "取組の有無,昨年度の実績量（トン）,関連予算額（円）,概要・課題\n"); err == nil {
-		_, _ = s.CreateAttachment(model.Attachment{CaseID: case1, FileName: tmpl.FileName, ContentType: tmpl.ContentType, Size: tmpl.Size, StorageName: tmpl.StorageName, UploadedBy: yamada, Kind: model.AttachmentTemplate, TemplateState: model.TemplateCurrent})
+		_, _ = s.CreateAttachment(model.Attachment{CaseID: case1, FileName: tmpl.FileName, ContentType: tmpl.ContentType, Size: tmpl.Size, StorageName: tmpl.StorageName, SHA256: tmpl.SHA256, UploadedBy: yamada, Kind: model.AttachmentTemplate, TemplateState: model.TemplateCurrent})
 	}
 	for _, rec := range recs {
 		switch rec.OrgID {
@@ -269,7 +269,7 @@ func (s *Store) seedCompany() (bool, error) {
 		if err != nil {
 			return err
 		}
-		_, err = s.CreateAttachment(model.Attachment{CaseID: caseID, FileName: f.FileName, ContentType: f.ContentType, Size: f.Size, StorageName: f.StorageName, UploadedBy: aoki, Kind: kind})
+		_, err = s.CreateAttachment(model.Attachment{CaseID: caseID, FileName: f.FileName, ContentType: f.ContentType, Size: f.Size, StorageName: f.StorageName, SHA256: f.SHA256, UploadedBy: aoki, Kind: kind})
 		return err
 	}
 	submitFile := func(caseID int64, org string, by int64, note string, proxy bool, name, body string) error {

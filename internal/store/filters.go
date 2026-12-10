@@ -432,8 +432,8 @@ func caseFilterWhere(f CaseFilter, orgID, userID int64) (string, []any) {
 
 // SearchCases returns every case visible to the user (the U-03 /
 // C-09 visibility scope of ListCases) that also matches the filter,
-// newest first. The board and the exports want the whole set; the
-// case list goes through SearchCasesPage.
+// newest first. The exports want the whole set; the case list and
+// each board column go through SearchCasesPage.
 func (s *Store) SearchCases(f CaseFilter, orgID, userID int64) ([]model.Case, error) {
 	where, args := caseFilterWhere(f, orgID, userID)
 	return s.queryCases(caseSelect+` WHERE `+where+` ORDER BY c.id DESC`, args...)
@@ -443,6 +443,15 @@ func (s *Store) SearchCases(f CaseFilter, orgID, userID int64) ([]model.Case, er
 // five years of cases is a few thousand rows, and a page-size
 // setting is one more thing to explain, not a need.
 const CaseListPerPage = 50
+
+// BoardPerColumn is how many cards one board column renders: the
+// newest 50 of that status, bounded in SQL per column, with the
+// column's total stated and the rest one filtered case-list link
+// away. Five years of closed cases must not be loaded, let alone
+// rendered, to show this month's board — and a board is for work in
+// hand, so the newest of each column is the honest slice, in the
+// same newest-first order the list uses.
+const BoardPerColumn = 50
 
 // CasePage is one page of the case list with the counts the screen
 // states. Page is the page actually returned: a request past the

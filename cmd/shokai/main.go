@@ -2,7 +2,9 @@
 //
 // Usage:
 //
-//	shokai [serve]       [-addr :8080] [-db shokai.db]  start the server (default)
+//	shokai [serve]       [-addr :8080] [-db shokai.db]
+//	                     [-public-url https://…] [-secure-cookies]
+//	                     [-log-file shokai.log]  start the server (default)
 //	shokai seed          [-db shokai.db] [-demo government|company]
 //	                     insert demo data into an empty database (no-op if data
 //	                     exists); default government, -demo company for a fictional
@@ -29,12 +31,18 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
+	"time"
 
 	"shokai/internal/auth"
 	"shokai/internal/model"
@@ -98,8 +106,11 @@ func main() {
 	addr := fs.String("addr", ":8080", "listen address")
 	dbPath := fs.String("db", "shokai.db", "path to the SQLite database file")
 	seed := fs.Bool("seed", false, "insert the government demo if the database is empty (for the company demo, run `shokai seed -demo company` first)")
+	publicURL := fs.String("public-url", "", "利用者が実際に開くオリジン（例 https://shokai.example.jp）。パスは含められません。案内文のURLに使い、httpsならSecureクッキーとHSTSを有効にします")
+	secureCookies := fs.Bool("secure-cookies", false, "Secureクッキーを強制する（TLS終端プロキシの背後で -public-url を使わない場合）")
+	logFile := fs.String("log-file", "", "JSONアクセスログの追記先（未指定なら標準エラー）。ローテーションはOS側の仕事です")
 	fs.Parse(args)
-	if err := runServe(*addr, *dbPath, *seed); err != nil {
+	if err := runServe(*addr, *dbPath, *seed, *publicURL, *secureCookies, *logFile); err != nil {
 		log.Fatalf("serve: %v", err)
 	}
 }
@@ -108,6 +119,7 @@ func main() {
 const usageText = `使い方: shokai <コマンド> [フラグ]
 
   serve           サーバーを起動する（省略時の既定）  [-addr :8080] [-db shokai.db] [-seed]
+                  [-public-url https://…] [-secure-cookies] [-log-file <ファイル>]
   seed            空のデータベースにデモデータを入れる  [-db shokai.db] [-demo government|company]
   create-admin    管理者を作成する  -email ID -name 名前 [-db shokai.db]
   reset-password  パスワードを再発行する  -email ID [-db shokai.db]
@@ -284,7 +296,31 @@ func runResetPassword(args []string) error {
 	return nil
 }
 
-func runServe(addr, dbPath string, seed bool) error {
+func runServe(addr, dbPath string, seed bool, publicURL string, secureCookies bool, logFile string) error {
+	// The deployment facts are validated before the database is
+	// opened: a broken combination (Secure cookies under an http
+	// public URL, a path prefix the routes cannot serve) is a
+	// startup error with nothing touched. Proxy headers are never
+	// trusted in their place (internal/web/deployment.go).
+	deployment, err := web.ParseDeployment(publicURL, secureCookies)
+	if err != nil {
+		return err
+	}
+	deployment.LogWriter = os.Stderr
+	if logFile != "" {
+		// Append, owner-only: the log holds addresses and user IDs.
+		// The directory must exist; rotation belongs to the OS
+		// (logrotate, or the service wrapper), not the binary.
+		f, err := os.OpenFile(logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return fmt.Errorf("-log-file を開けません: %w", err)
+		}
+		defer f.Close()
+		deployment.LogWriter = f
+	}
+	for _, warning := range deployment.Warnings(addr) {
+		log.Println(warning)
+	}
 	st, err := store.Open(dbPath)
 	if err != nil {
 		return err
@@ -302,10 +338,56 @@ func runServe(addr, dbPath string, seed bool) error {
 			log.Println("デモデータを投入しました")
 		}
 	}
-	srv, err := web.New(st)
+	srv, err := web.NewWithDeployment(st, deployment)
 	if err != nil {
 		return err
 	}
-	log.Printf("Shokai %s を起動しました: http://localhost%s （DB: %s）", version.String(), addr, dbPath)
-	return http.ListenAndServe(addr, srv.Handler())
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	server := &http.Server{
+		Handler: srv.Handler(),
+		// Slow headers and idle keep-alives are cut quickly. The
+		// whole-request and response deadlines are generous on
+		// purpose: a 202 MiB upload or a case ZIP on a slow office
+		// link is legitimate work, and the body limits
+		// (internal/web/middleware.go) already bound how much a
+		// request can hold. A proxy in front may set tighter ones.
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       time.Hour,
+		WriteTimeout:      time.Hour,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    1 << 20,
+	}
+	public := ""
+	if deployment.PublicURL != "" {
+		public = "、公開URL: " + deployment.PublicURL
+	}
+	log.Printf("Shokai %s を起動しました: %s で待ち受け（DB: %s%s）", version.String(), listener.Addr(), dbPath, public)
+
+	// SIGINT/SIGTERM drain in-flight requests instead of cutting an
+	// upload in half. A service wrapper that simply kills the
+	// process still gets the old behaviour; SQLite and the
+	// write-then-register file handling tolerate it.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	errs := make(chan error, 1)
+	go func() { errs <- server.Serve(listener) }()
+	select {
+	case err := <-errs:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		log.Println("停止信号を受けました。処理中のリクエストを待って終了します")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			_ = server.Close()
+			return fmt.Errorf("30秒で処理が終わらなかったため強制終了しました: %w", err)
+		}
+		return nil
+	}
 }

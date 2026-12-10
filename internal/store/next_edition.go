@@ -1,6 +1,8 @@
 package store
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -566,12 +568,18 @@ func (s *Store) CreateNextEditionWithChoices(srcID, creatorID int64, c NextEditi
 			return fail(err)
 		}
 		dst := s.AttachmentFilePath(newID, storage)
-		if err := copyFileExclusive(s.AttachmentFilePath(srcID, a.StorageName), dst, a.Size); err != nil {
+		// The new row records the hash of the bytes actually copied
+		// now (0023) — even when the source predates recorded hashes,
+		// whose own row stays unhashed. A source that did record one
+		// is verified against it, so damaged bytes are not carried
+		// into a fresh edition under a fresh, matching hash.
+		sum, err := copyFileExclusive(s.AttachmentFilePath(srcID, a.StorageName), dst, a.Size, a.SHA256)
+		if err != nil {
 			return fail(fmt.Errorf("copy current template %q: %w", a.FileName, err))
 		}
 		copied = append(copied, dst)
 		if _, err := insertAttachment(tx, model.Attachment{CaseID: newID, FileName: a.FileName,
-			ContentType: a.ContentType, Size: a.Size, StorageName: storage, UploadedBy: creatorID,
+			ContentType: a.ContentType, Size: a.Size, StorageName: storage, SHA256: sum, UploadedBy: creatorID,
 			Kind: model.AttachmentTemplate, TemplateState: model.TemplateCurrent}); err != nil {
 			return fail(err)
 		}
@@ -595,30 +603,40 @@ func (s *Store) CreateNextEditionWithChoices(srcID, creatorID int64, c NextEditi
 	return newID, nil
 }
 
-func copyFileExclusive(src, dst string, size int64) error {
+// copyFileExclusive copies src to a fresh dst, hashing the bytes
+// as they pass, and returns that hash. The copy is removed and an
+// error returned when the size is not the recorded one, or when a
+// recorded hash ("" = the source row has none) no longer matches
+// the bytes.
+func copyFileExclusive(src, dst string, size int64, recordedSHA string) (string, error) {
 	in, err := os.Open(src)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer in.Close()
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
+		return "", err
 	}
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
-		return err
+		return "", err
 	}
-	n, err := io.Copy(out, in)
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(out, h), in)
 	closeErr := out.Close()
-	if err != nil || closeErr != nil || n != size {
+	sum := hex.EncodeToString(h.Sum(nil))
+	if err != nil || closeErr != nil || n != size || (recordedSHA != "" && sum != strings.ToLower(recordedSHA)) {
 		_ = os.Remove(dst)
-		if err != nil {
-			return err
+		switch {
+		case err != nil:
+			return "", err
+		case closeErr != nil:
+			return "", closeErr
+		case n != size:
+			return "", fmt.Errorf("size changed while copying (%d, recorded %d)", n, size)
+		default:
+			return "", fmt.Errorf("SHA-256 が記録と違います。壊れた様式は次回分へ引き継ぎません")
 		}
-		if closeErr != nil {
-			return closeErr
-		}
-		return fmt.Errorf("size changed while copying (%d, recorded %d)", n, size)
 	}
-	return nil
+	return sum, nil
 }
