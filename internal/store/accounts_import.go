@@ -259,13 +259,13 @@ func planFingerprint(plan any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func importAudit(q querier, actorID int64, action, entityType string, entityID int64, detail string) error {
+func (s *Store) importAudit(q querier, actorID int64, action, entityType string, entityID int64, detail string) error {
 	var actor any
 	if actorID > 0 {
 		actor = actorID
 	}
-	_, err := q.Exec(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, detail)
-		VALUES (?, ?, ?, ?, ?)`, actor, action, entityType, entityID, detail)
+	_, err := q.Exec(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, detail, source_ip)
+		VALUES (?, ?, ?, ?, ?, ?)`, actor, action, entityType, entityID, detail, s.sourceIP)
 	return err
 }
 
@@ -652,7 +652,7 @@ func (s *Store) ApplyUserImport(data []byte, actorID int64, expected string, wat
 				return UserImportResult{Plan: plan}, fmt.Errorf("%d行目: %w", r.Line, err)
 			}
 			id, _ := res.LastInsertId()
-			if err := importAudit(tx, actorID, "auth.user_create", "user", id,
+			if err := s.importAudit(tx, actorID, "auth.user_create", "user", id,
 				fmt.Sprintf("利用者CSVでユーザーを作成（%s／%s／%s／%s）", r.Name, r.LoginID, r.UnitName, model.RoleLabel(r.Role))); err != nil {
 				return UserImportResult{Plan: plan}, err
 			}
@@ -674,7 +674,7 @@ func (s *Store) ApplyUserImport(data []byte, actorID int64, expected string, wat
 						return UserImportResult{Plan: plan}, err
 					}
 					for _, caseID := range removed {
-						if err := importAudit(tx, actorID, "case.watcher_remove", "case", caseID,
+						if err := s.importAudit(tx, actorID, "case.watcher_remove", "case", caseID,
 							fmt.Sprintf("%s の所属変更に伴い関係者から外した", r.Name)); err != nil {
 							return UserImportResult{Plan: plan}, err
 						}
@@ -695,13 +695,13 @@ func (s *Store) ApplyUserImport(data []byte, actorID int64, expected string, wat
 			if r.Action == ImportDeactivate {
 				action = "auth.user_disable"
 			}
-			if err := importAudit(tx, actorID, action, "user", r.UserID,
+			if err := s.importAudit(tx, actorID, action, "user", r.UserID,
 				"利用者CSVでユーザーを編集（"+strings.Join(changes, "／")+"）"); err != nil {
 				return UserImportResult{Plan: plan}, err
 			}
 		}
 	}
-	if err := importAudit(tx, actorID, "admin.user_import", "user", 0, fmt.Sprintf(
+	if err := s.importAudit(tx, actorID, "admin.user_import", "user", 0, fmt.Sprintf(
 		"利用者CSVを取り込み（新規%d・変更%d・無効化%d・変更なし%d。ファイルにない利用者は変更していない）",
 		plan.Count(ImportNew), plan.Count(ImportUpdate), plan.Count(ImportDeactivate), plan.Count(ImportUnchanged))); err != nil {
 		return UserImportResult{Plan: plan}, err

@@ -139,6 +139,30 @@ func collectFileRefs(db *sql.DB) (*fileInventory, error) {
 			return nil, err
 		}
 	}
+	if ok, err := tableExists(db, "final_submission_files"); err != nil {
+		return nil, err
+	} else if ok {
+		rows, err := db.Query(`
+			SELECT f.id, v.case_id, f.size, f.storage_name, f.sha256
+			FROM final_submission_files f
+			JOIN final_submissions v ON v.id = f.final_submission_id
+			ORDER BY f.id`)
+		if err != nil {
+			return nil, fmt.Errorf("read final_submission_files: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, caseID, size int64
+			var name, sha string
+			if err := rows.Scan(&id, &caseID, &size, &name, &sha); err != nil {
+				return nil, err
+			}
+			inv.add(caseID, name, size, strings.ToLower(sha), fmt.Sprintf("最終提出ファイル #%d", id))
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
 	return inv, nil
 }
 

@@ -94,7 +94,7 @@ func TestAccidentHidingOutputsRestoreAndReassign(t *testing.T) {
 	if strings.Contains(body, "SECRETTITLE") || strings.Contains(body, secretHash) || strings.Contains(body, secretStorage) {
 		t.Fatal("admin lookup shows title/hash/storage")
 	}
-	if !strings.Contains(body, "同一内容の提出ファイルは 2 行") {
+	if !strings.Contains(body, "同一内容のファイル（提出・最終提出）は 2 行") {
 		t.Fatalf("lookup affected rows: %s", body)
 	}
 	// No category, no hide.

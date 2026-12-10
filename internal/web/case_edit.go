@@ -242,8 +242,20 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	newDeadline := r.FormValue("deadline")
+	newDeadlineTime := r.FormValue("deadline_time")
+	if _, present := r.Form["deadline_time"]; !present {
+		newDeadlineTime = c.DeadlineTime
+	}
+	if newDeadline == "" {
+		newDeadlineTime = ""
+	}
+	if !model.ValidDate(newDeadline) || !model.ValidClock(newDeadlineTime) ||
+		!model.ValidDate(r.FormValue("internal_deadline")) || !model.ValidClock(r.FormValue("internal_deadline_time")) {
+		fail(w, http.StatusBadRequest, "期限の日付・時刻が不正です")
+		return
+	}
 	deadlineReason := strings.TrimSpace(r.FormValue("deadline_reason"))
-	deadlineChanged := newDeadline != c.Deadline
+	deadlineChanged := newDeadline != c.Deadline || newDeadlineTime != c.DeadlineTime
 	if deadlineChanged && deadlineReason == "" {
 		data, err := srv.buildEditCaseData(c, recipients, "回答期限を変更する場合は、変更理由を入力してください（D-05：理由は変更履歴に残ります）")
 		if err != nil {
@@ -330,6 +342,17 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 	ownerID := parseOrgUserID(srv, r.FormValue("owner_user_id"), user.OrgID, c.OwnerUserID)
 	approverID := parseOrgUserID(srv, r.FormValue("approver_user_id"), user.OrgID, c.ApproverUserID)
 
+	internalDeadline, internalDeadlineTime := r.FormValue("internal_deadline"), r.FormValue("internal_deadline_time")
+	if _, present := r.Form["internal_deadline"]; !present {
+		internalDeadline, internalDeadlineTime = c.InternalDeadline, c.InternalDeadlineTime
+	} else if _, present := r.Form["internal_deadline_time"]; !present && internalDeadline == c.InternalDeadline {
+		internalDeadlineTime = c.InternalDeadlineTime
+	}
+	var linksAllowed *bool
+	if v := r.FormValue("links_allowed"); v != "" {
+		b := v != "0"
+		linksAllowed = &b
+	}
 	basics := store.CaseBasics{
 		Title:          title,
 		Description:    strings.TrimSpace(r.FormValue("description")),
@@ -338,7 +361,8 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 		SentDate:       r.FormValue("sent_date"),
 		OwnerUserID:    ownerID,
 		ApproverUserID: approverID,
-		Cadence:        r.FormValue("cadence"), ResponseMethod: responseMethod, InternalDeadline: r.FormValue("internal_deadline"),
+		Cadence:        r.FormValue("cadence"), ResponseMethod: responseMethod, InternalDeadline: internalDeadline,
+		InternalDeadlineTime: internalDeadlineTime, LinksAllowed: linksAllowed,
 	}
 
 	if err := srv.store.CheckCadenceChange(c, basics.Cadence); err != nil {
@@ -387,7 +411,7 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 	// A deadline change rides the D-05 path even from the edit
 	// screen: reason recorded, history row written.
 	if deadlineChanged {
-		old, err := srv.store.ChangeDeadline(c.ID, newDeadline, user.ID, deadlineReason)
+		old, err := srv.store.ChangeDeadlineWithTime(c.ID, newDeadline, newDeadlineTime, user.ID, deadlineReason)
 		if err != nil && !errors.Is(err, store.ErrDeadlineUnchanged) {
 			fail(w, http.StatusInternalServerError, "期限の変更に失敗しました")
 			return
@@ -395,7 +419,7 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			_ = srv.store.Audit(user.ID, "case.deadline_change", "case", c.ID,
 				fmt.Sprintf("回答期限を変更：%s → %s（理由：%s）",
-					deadlineOrNone(old), deadlineOrNone(newDeadline), deadlineReason))
+					deadlineOrNone(model.DeadlineText(old, c.DeadlineTime)), deadlineOrNone(model.DeadlineText(newDeadline, newDeadlineTime)), deadlineReason))
 			updated, _ := srv.store.GetCase(c.ID)
 			srv.notifyDeadlineChanged(updated, newDeadline, deadlineReason, user.ID)
 		}
@@ -491,6 +515,12 @@ func caseBasicsDiff(srv *Server, old model.Case, b store.CaseBasics) []string {
 		}
 		out = append(out, "定期区分："+label)
 	}
+	if old.InternalDeadline != b.InternalDeadline || old.InternalDeadlineTime != b.InternalDeadlineTime {
+		out = append(out, fmt.Sprintf("内部期限：%s → %s", deadlineOrNone(old.InternalDeadlineText()), deadlineOrNone(model.DeadlineText(b.InternalDeadline, b.InternalDeadlineTime))))
+	}
+	if b.LinksAllowed != nil && old.LinksAllowed != *b.LinksAllowed {
+		out = append(out, map[bool]string{true: "保存先リンク提出を許可", false: "保存先リンク提出を不可に（内容未固定のため）"}[*b.LinksAllowed])
+	}
 	if old.ApproverUserID != b.ApproverUserID {
 		out = append(out, fmt.Sprintf("承認者（記録のみ）：%s → %s", userNameOrNone(srv, old.ApproverUserID), userNameOrNone(srv, b.ApproverUserID)))
 	}
@@ -553,7 +583,15 @@ func (srv *Server) changeDeadline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	newDeadline := r.FormValue("deadline")
-	old, err := srv.store.ChangeDeadline(id, newDeadline, user.ID, reason)
+	newTime := r.FormValue("deadline_time")
+	if _, present := r.Form["deadline_time"]; !present {
+		newTime = c.DeadlineTime
+	}
+	if !model.ValidDate(newDeadline) || !model.ValidClock(newTime) {
+		fail(w, http.StatusBadRequest, "期限の日付・時刻が不正です")
+		return
+	}
+	old, err := srv.store.ChangeDeadlineWithTime(id, newDeadline, newTime, user.ID, reason)
 	if errors.Is(err, store.ErrDeadlineUnchanged) {
 		http.Redirect(w, r, fmt.Sprintf("/cases/%d", id), http.StatusSeeOther)
 		return
@@ -564,7 +602,7 @@ func (srv *Server) changeDeadline(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = srv.store.Audit(user.ID, "case.deadline_change", "case", id,
 		fmt.Sprintf("回答期限を変更：%s → %s（理由：%s）",
-			deadlineOrNone(old), deadlineOrNone(newDeadline), reason))
+			deadlineOrNone(model.DeadlineText(old, c.DeadlineTime)), deadlineOrNone(model.DeadlineText(newDeadline, newTime)), reason))
 	updated, _ := srv.store.GetCase(id)
 	srv.notifyDeadlineChanged(updated, newDeadline, reason, user.ID)
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", id), http.StatusSeeOther)

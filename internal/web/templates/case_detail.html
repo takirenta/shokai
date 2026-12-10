@@ -170,7 +170,9 @@
       <tr>
         <td>{{.OrgName}}{{if not .OrgActive}} <span class="badge returned">廃止</span>{{end}}{{with index $.Data.FormerNames .OrgID}}<br><span class="muted">旧名：{{range $i, $h := .}}{{if $i}}、{{end}}{{$h.OldPath}}{{end}}</span>{{end}}</td>
         <td>{{.AssignedUserName}}</td>
-        <td><span class="badge {{.Status}}">{{recipientLabel .Status}}</span>{{if .StatusReason}}<br>理由：{{.StatusReason}}<br><span class="muted">{{.StatusSetByName}}／{{jstTime .StatusSetAt}}</span>{{end}}</td>
+        <td><span class="badge {{.Status}}">{{recipientLabel .Status}}</span>{{if .StatusReason}}<br>理由：{{.StatusReason}}<br><span class="muted">{{.StatusSetByName}}／{{jstTime .StatusSetAt}}</span>{{end}}
+          {{if .DeadlineOverride}}<br><span class="badge reviewing">例外期限 {{$c.RecipientDeadline .}}</span><br><span class="muted">理由：{{.DeadlineOverrideReason}}（{{.DeadlineOverrideByName}}）</span>{{end}}
+          {{range index $.Data.FormSubmissions .ID}}<br><span class="muted">第{{.Version}}版{{if .Legacy}}（旧記録・提出者と日時不明）{{else}} {{.SubmittedByName}}／{{jstTime .CreatedAt}}{{if .Proxy}}／代理入力{{end}}{{end}}{{if .CorrectionReason}}／訂正理由：{{.CorrectionReason}}{{end}}</span>{{end}}</td>
         <td>{{if .RespondedAt}}{{.RespondedAt}}{{else}}－{{end}}</td>
         <td>
           {{if .ReminderCount}}<span class="badge returned">催促 {{.ReminderCount}} 回</span><br><span class="muted">最終 {{.LastRemindedAt}}</span>{{else}}－{{end}}
@@ -179,7 +181,7 @@
           <strong>第{{.Version}}版</strong>{{if .Proxy}} <span class="badge">代理登録</span>{{end}}<br>{{if .Proxy}}登録者：{{end}}{{.SubmittedByName}}<br><span class="muted">{{jstTime .CreatedAt}}{{if .Proxy}}{{if .ReceivedAt}}<br>受領：{{jstTime .ReceivedAt}}（{{.ReceivedMethodLabel}}）{{else}}<br>受領記録なし（旧版）{{end}}{{end}}</span>
           {{if .Note}}<br>{{.Note}}{{end}}
           {{range .Files}}<br>{{if .IsHidden}}<span class="muted">{{hiddenText .AccidentHiding}}（提出ファイルID {{.ID}}／案件ID {{$c.ID}}）</span>{{else}}<a href="/cases/{{$c.ID}}/recipients/{{$recRow.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}{{if .Carried}}／前版から引き継ぎ{{end}}／提出ファイルID {{.ID}}／案件ID {{$c.ID}}</span>{{end}}{{end}}
-          {{range .Links}}<br>{{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}}{{end}}
+          {{range .Links}}<br><span class="badge returned">内容未固定</span> {{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}}{{end}}
           {{else}}<span class="muted">－</span>{{end}}</td>{{end}}
         <td>
           {{if and (eq $c.Kind "external_outgoing") $.Data.CanManageCase}}<a class="btn small" href="/cases/{{$c.ID}}/recipients/{{.ID}}/answer">{{if $c.IsForm}}回答を代理入力{{else}}ファイルを代理登録{{end}}</a>{{end}}
@@ -221,6 +223,17 @@
             <input type="text" name="reason" placeholder="理由（差し戻し・対象外・提出物なし完了・再開は必須）" style="width:200px">
             <button class="btn small sub" type="submit">変更</button>
           </form>
+          {{end}}
+          {{if and $.Data.CanManageCase (not $c.IsTerminal)}}
+          <details><summary class="muted">例外期限（この担当先だけ）</summary>
+          <form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/deadline-override" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <input type="date" name="deadline_override" value="{{.DeadlineOverride}}">
+            <input type="time" name="deadline_override_time" value="{{.DeadlineOverrideTime}}">
+            <input type="text" name="reason" placeholder="理由（必須）" style="width:150px">
+            <button class="btn small sub" type="submit">例外期限を記録</button>
+            {{if .DeadlineOverride}}<button class="btn small sub" type="submit" name="clear" value="1">取り消す</button>{{end}}
+          </form><p class="muted">案件の期限は変わりません。催促一覧はこの期限で見ます。</p></details>
           {{end}}
           {{if .Remindable}}
           <form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/remind" class="inline-form">
@@ -338,8 +351,42 @@
           <span class="muted">{{.CreatedAt.Format "2006-01-02 15:04"}}</span>
           {{if eq .Source "extension_request"}}<span class="badge reviewing">延長依頼の承認による変更</span>{{end}}
         </p>
-        <p class="activity-body">{{if .OldDeadline}}{{.OldDeadline}}{{else}}（未設定）{{end}} → {{if .NewDeadline}}{{.NewDeadline}}{{else}}（未設定）{{end}}<br>理由：{{.Reason}}</p>
+        <p class="activity-body">{{if .OldDeadline}}{{.OldDeadline}}{{if .OldDeadlineTime}} {{.OldDeadlineTime}}{{end}}{{else}}（未設定）{{end}} → {{if .NewDeadline}}{{.NewDeadline}}{{if .NewDeadlineTime}} {{.NewDeadlineTime}}{{end}}{{else}}（未設定）{{end}}<br>理由：{{.Reason}}</p>
       </div>
+      {{end}}
+    </div>
+    {{end}}
+
+    {{if eq $c.Kind "external_incoming"}}
+    <h2>外部への最終提出</h2>
+    <div class="card">
+      <p class="muted">Shokaiは送信しません。実際に送った後で、送ったファイル（または保存先）・日時・方法・文書番号を記録します。訂正して送り直したら新しい版として記録してください。ファイルとメモは取りまとめ部署だけが見られます（全部署分が入っているため）。</p>
+      {{range .Data.FinalSubmissions}}
+      <div class="activity-item">
+        <p><strong>第{{.Version}}版</strong>／{{jstTime .SubmittedAt}}に{{.MethodLabel}}で提出{{if .DocNumber}}／文書・依頼番号：{{.DocNumber}}{{end}}<br>
+        <span class="muted">記録者：{{.RecordedByName}}／記録日時：{{jstTime .CreatedAt}}</span></p>
+        {{if .CanSeeContents}}
+        {{if .Note}}<p>{{.Note}}</p>{{end}}
+        {{range .Files}}<p>{{if .IsHidden}}<span class="muted">{{hiddenText .AccidentHiding}}（最終提出ファイルID {{.ID}}／案件ID {{$c.ID}}）</span>{{else}}<a href="/cases/{{$c.ID}}/final-submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}／SHA-256 {{.SHA256}}／最終提出ファイルID {{.ID}}／案件ID {{$c.ID}}</span>{{end}}</p>{{end}}
+        {{range .Links}}<p><span class="badge returned">内容未固定</span> {{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}}</p>{{end}}
+        {{end}}
+      </div>
+      {{else}}<p class="muted">最終提出の記録はまだありません。</p>{{end}}
+      {{if and .Data.CanManageCase (ne $c.Status "cancelled")}}
+      <form method="post" action="/cases/{{$c.ID}}/final-submission" enctype="multipart/form-data">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <label>実際に提出した日時</label>
+        <input type="datetime-local" name="submitted_at" value="{{.Data.NowLocal}}" required>
+        <label>提出方法</label>
+        <select name="method"><option value="mail">メール</option><option value="external_system">相手先システムへ登録</option><option value="shared_storage">共有フォルダ・ストレージ</option><option value="paper">紙・対面</option><option value="other">その他</option></select>
+        <label>文書・依頼番号（任意）</label><input type="text" name="doc_number">
+        <label>提出したファイル（複数可、10件まで、各20MBまで）</label>
+        <input type="file" name="files" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.csv,.png,.jpg,.jpeg,.gif">
+        <label>保存先リンク（ファイルの代わり。内容未固定）</label><input type="text" name="link_location">
+        <label>リンクの表示名（任意）</label><input type="text" name="link_label">
+        <label>メモ（任意。取りまとめ部署だけ）</label><textarea name="note" style="min-height:54px"></textarea>
+        <p><button class="btn small" type="submit">最終提出を記録する</button></p>
+      </form>
       {{end}}
     </div>
     {{end}}
@@ -410,7 +457,7 @@
         <tr><th>文書・依頼番号</th><td>{{if $c.DocNumber}}{{$c.DocNumber}}{{else}}－{{end}}</td></tr>
         <tr><th>根拠・参考</th><td>{{if $c.Basis}}{{$c.Basis}}{{else}}－{{end}}</td></tr>
         <tr><th>発出日</th><td>{{if $c.SentDate}}{{$c.SentDate}}{{else}}－{{end}}</td></tr>
-        {{if $c.InternalDeadline}}<tr><th>内部期限</th><td>{{$c.InternalDeadline}}</td></tr>{{end}}<tr><th>{{if eq $c.Kind "external_incoming"}}外部への提出期限{{else}}回答期限{{end}}</th><td>{{if $c.Deadline}}{{$c.Deadline}}{{else}}－{{end}}</td></tr>
+        {{if $c.InternalDeadline}}<tr><th>内部期限</th><td>{{$c.InternalDeadlineText}}</td></tr>{{end}}<tr><th>{{if eq $c.Kind "external_incoming"}}外部への提出期限{{else}}回答期限{{end}}</th><td>{{if $c.Deadline}}{{$c.DeadlineText}}{{else}}－{{end}}</td></tr>{{if not $c.IsForm}}<tr><th>リンク提出</th><td>{{if $c.LinksAllowed}}可（内容未固定）{{else}}不可（ファイルのみ）{{end}}</td></tr>{{end}}
         <tr><th>進捗</th><td>
           {{if $c.RecipientTotal}}
           <div class="progress"><div style="width: {{progress $c}}%"></div></div>
@@ -464,7 +511,7 @@
       <form method="post" action="/cases/{{$c.ID}}/deadline">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <label>回答期限の変更（理由必須・履歴に残ります）</label>
-        <input type="date" name="deadline" value="{{$c.Deadline}}">
+        <input type="date" name="deadline" value="{{$c.Deadline}}"> <input type="time" name="deadline_time" value="{{$c.DeadlineTime}}" aria-label="期限の時刻（任意）">
         <input type="text" name="reason" placeholder="変更理由" required>
         <p><button class="btn small" type="submit">期限を変更する</button></p>
       </form>
@@ -479,6 +526,8 @@
       <p><a data-shortcut="a" aria-keyshortcuts="a" class="btn sub" href="/cases/{{$c.ID}}/aggregate">{{if $c.IsForm}}集計を見る{{else}}提出物一覧を見る{{end}}</a></p>
       <p><a class="btn sub" href="/cases/{{$c.ID}}/export/answers.csv">{{if $c.IsForm}}回答CSVを出力{{else}}提出状況CSVを出力{{end}}</a></p>
       <p><a class="btn sub" href="/cases/{{$c.ID}}/export/package.json">案件パッケージJSON</a></p>
+      {{if .Data.CanManageCase}}<p><a class="btn sub" href="/cases/{{$c.ID}}/export/package.zip">案件一式ZIP（取りまとめ部署のみ）</a></p>
+      <p class="muted">全担当先の全版・質疑・様式・履歴・最終提出と、ハッシュ一覧を含みます。下書きは含みません。</p>{{end}}
     </div>
 
     <div class="card" id="periodic">
@@ -489,7 +538,7 @@
       {{if or $c.IsPeriodic .Data.Previous .Data.Next}}
       <table><tr><th>回</th><th>期限・発出日</th><th>状態</th><th>進捗</th></tr>
       {{range .Data.Editions}}<tr><td>{{if eq .ID $c.ID}}<strong>{{.Title}}</strong>{{else}}<a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a>{{end}}<br><span class="uid">{{.UID}}</span></td>
-      <td>{{if .Deadline}}{{.Deadline}}{{else if .SentDate}}{{.SentDate}}{{else}}{{.CreatedAt.Format "2006-01-02"}}{{end}}</td>
+      <td>{{if .Deadline}}{{.DeadlineText}}{{else if .SentDate}}{{.SentDate}}{{else}}{{.CreatedAt.Format "2006-01-02"}}{{end}}</td>
       <td>{{caseLabel .}}</td><td>{{.RecipientDone}}/{{.ApplicableRecipients}}{{with .ProgressBreakdown}}<br><span class="muted">{{.}}</span>{{end}}</td></tr>{{end}}</table>
       {{if gt .Data.EditionsTotal (len .Data.Editions)}}<p class="muted">自分が見られる全{{.Data.EditionsTotal}}回のうち直近{{len .Data.Editions}}回を表示しています。<a href="/cases/{{$c.ID}}?editions=all#periodic">全{{.Data.EditionsTotal}}回を表示</a></p>
       {{else if and .Data.EditionsAll (gt .Data.EditionsTotal 12)}}<p class="muted">自分が見られる全{{.Data.EditionsTotal}}回を表示しています。<a href="/cases/{{$c.ID}}#periodic">直近12回に戻す</a></p>{{end}}
@@ -511,7 +560,7 @@
       {{if and (not $c.PreviousCaseID) .Data.LinkCandidates}}
       <form method="post" action="/cases/{{$c.ID}}/link-previous"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
       <label>既にある案件を前回分として結び付ける</label>
-      <select name="previous_case_id">{{range .Data.LinkCandidates}}<option value="{{.ID}}">{{.UID}} {{.Title}}（{{if .Deadline}}{{.Deadline}}{{else if .SentDate}}{{.SentDate}}{{else}}{{.CreatedAt.Format "2006-01-02"}}{{end}}）</option>{{end}}</select>
+      <select name="previous_case_id">{{range .Data.LinkCandidates}}<option value="{{.ID}}">{{.UID}} {{.Title}}（{{if .Deadline}}{{.DeadlineText}}{{else if .SentDate}}{{.SentDate}}{{else}}{{.CreatedAt.Format "2006-01-02"}}{{end}}）</option>{{end}}</select>
       <p class="muted">区分・発出元が同じで定期区分の合う、自組織が関係する案件だけが候補です。</p>
       <p><button class="btn small sub" type="submit">前回分として結び付ける</button></p></form>{{end}}
       {{end}}

@@ -7,6 +7,7 @@ import (
 	"embed"
 	"fmt"
 	"html/template"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -32,7 +33,7 @@ type Server struct {
 	limiter   *loginLimiter
 	dummyHash string
 	// CSV import previews held server-side (accounts_import.go).
-	imports importPreviews
+	imports *importPreviews
 }
 
 // New parses templates and returns a Server.
@@ -84,6 +85,7 @@ func New(st *store.Store) (*Server, error) {
 		"contactLine": func(o model.Organization) string {
 			return store.ContactLine(o.ContactName, o.ContactDepartment, o.ContactEmail, o.ContactPhone)
 		},
+		"add1": func(n int) int { return n + 1 }, "sub1": func(n int) int { return n - 1 },
 		"hiddenText": hiddenText, "hideCategoryLabel": model.HideReasonCategoryLabel,
 		"caseStatusLabel": model.CaseStatusLabel,
 		"fileSize": func(n int64) string {
@@ -130,12 +132,42 @@ func New(st *store.Store) (*Server, error) {
 		devAuth:   authDevEnabled(),
 		limiter:   newLoginLimiter(),
 		dummyHash: dummyHash,
+		imports:   &importPreviews{},
 	}, nil
 }
 
 // Handler returns the root HTTP handler with routes registered.
 // Go 1.22+ method-and-path patterns are used throughout.
 func (srv *Server) Handler() http.Handler {
+	if srv.imports == nil {
+		srv.imports = &importPreviews{}
+	}
+	// One clone per request, carrying a store clone stamped with
+	// this request's source address, so audit rows written while
+	// serving it record where they came from and concurrent
+	// requests can never stamp each other. RemoteAddr only:
+	// X-Forwarded-For is spoofable and is never trusted — behind a
+	// reverse proxy the recorded address is the proxy's, which
+	// docs/install.md states plainly.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		clone := *srv
+		clone.store = srv.store.WithSourceIP(sourceIP(r))
+		clone.handler().ServeHTTP(w, r)
+	})
+}
+
+func sourceIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if net.ParseIP(host) == nil {
+		return ""
+	}
+	return host
+}
+
+func (srv *Server) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/dashboard", http.StatusFound)
@@ -195,6 +227,11 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /cases/{id}/export/answers.csv", srv.exportCaseAnswersCSV)
 	mux.HandleFunc("GET /cases/{id}/export/package.json", srv.exportCasePackageJSON)
 	mux.HandleFunc("GET /audit", srv.auditLog)
+	mux.HandleFunc("GET /audit/export.csv", srv.auditCSV)
+	mux.HandleFunc("POST /cases/{id}/final-submission", srv.recordFinalSubmission)
+	mux.HandleFunc("GET /cases/{id}/final-submission-files/{fid}/download", srv.downloadFinalFile)
+	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/deadline-override", srv.setRecipientDeadline)
+	mux.HandleFunc("GET /cases/{id}/export/package.zip", srv.downloadCaseZIP)
 	// In-app notifications (handlers in notifications.go).
 	mux.HandleFunc("GET /notifications", srv.notificationsPage)
 	mux.HandleFunc("POST /notifications/read-all", srv.markAllNotificationsRead)

@@ -253,7 +253,7 @@ func TestFileSubmissionFlowsAndPrivacy(t *testing.T) {
 	frecs, _ := st.ListRecipients(formID)
 	qs, _ := st.ListQuestions(formID)
 	post(bee, fmt.Sprintf("/cases/%d/recipients/%d/answer", formID, frecs[0].ID), url.Values{"action": {"submit"}, fmt.Sprintf("q_%d", qs[0].ID): {"12"}})
-	_, body = get(t, owner, fmt.Sprintf("%s/cases/%d/aggregate", ts.URL, formID))
+	_, body = get(t, owner, fmt.Sprintf("%s/cases/%d/aggregate?scope=all", ts.URL, formID))
 	if !strings.Contains(body, "合計：12") {
 		t.Fatal("form aggregate")
 	}

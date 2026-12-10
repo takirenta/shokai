@@ -6,7 +6,7 @@
     <td><span class="badge">{{.Case.KindLabel}}</span> <span class="badge">{{.Case.ResponseMethodLabel}}</span></td>
     <td><a data-kbd-item href="/cases/{{.Case.ID}}">{{.Case.Title}}</a><br><span class="uid">{{.Case.UID}}</span></td>
     <td>{{.Case.SenderOrgName}}</td>
-    <td>{{.Case.EffectiveDeadline}}</td>
+    <td>{{.Case.EffectiveDeadlineText}}</td>
     <td><span class="badge">{{caseLabel .Case}}</span></td>
     <td>{{if .Overdue}}<span class="badge returned">期限超過</span>{{else if eq .Days 0}}<span class="badge sent">本日</span>{{else}}<span class="badge sent">あと {{.Days}} 日</span>{{end}}</td>
   </tr>
@@ -26,7 +26,7 @@
     <td><span class="badge">{{.Case.KindLabel}}</span> <span class="badge">{{.Case.ResponseMethodLabel}}</span></td>
     <td>{{if canWork $.CurrentUser}}<a data-kbd-item href="/cases/{{.Case.ID}}/recipients/{{.Recipient.ID}}/answer">{{.Case.Title}}</a>{{else}}<a data-kbd-item href="/cases/{{.Case.ID}}">{{.Case.Title}}</a>{{end}}<br><span class="uid">{{.Case.UID}}</span> <a href="/cases/{{.Case.ID}}">案件詳細</a></td>
     <td>{{.Case.SenderOrgName}}{{if ne .Case.OwnerOrgName .Case.SenderOrgName}}<br><span class="muted">取りまとめ：{{.Case.OwnerOrgName}}</span>{{end}}</td>
-    <td>{{if .Case.EffectiveDeadline}}{{.Case.EffectiveDeadline}}{{else}}－{{end}}</td>
+    <td>{{with .Case.RecipientDeadline .Recipient}}{{.}}{{else}}－{{end}}{{if .Recipient.DeadlineOverride}}<br><span class="badge reviewing">例外期限</span>{{end}}</td>
     <td><span class="badge {{.Recipient.Status}}">{{recipientLabel .Recipient.Status}}</span></td>
     <td>{{if .Recipient.AssignedUserName}}{{.Recipient.AssignedUserName}}{{else}}<span class="badge returned">未担当</span>{{end}}</td>
   </tr>
@@ -62,7 +62,7 @@
     <td><span class="badge">{{.Case.KindLabel}}</span> <span class="badge">{{.Case.ResponseMethodLabel}}</span></td>
     <td><a data-kbd-item href="/cases/{{.Case.ID}}">{{.Case.Title}}</a><br><span class="uid">{{.Case.UID}}</span></td>
     <td>{{.Case.SenderOrgName}}</td>
-    <td>{{if .Case.EffectiveDeadline}}{{.Case.EffectiveDeadline}}{{else}}－{{end}}</td>
+    <td>{{if .Case.EffectiveDeadlineText}}{{.Case.EffectiveDeadlineText}}{{else}}－{{end}}</td>
     <td>{{if .Pending}}確認待ちの担当先 {{.Pending}} 件{{end}}{{if eq .Case.Status "in_review"}}{{if .Pending}}／{{end}}承認手続き中{{end}}</td>
   </tr>
   {{end}}
@@ -89,7 +89,7 @@
     <td><span class="badge">{{.KindLabel}}</span> <span class="badge">{{.ResponseMethodLabel}}</span></td>
     <td><a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a><br><span class="uid">{{.UID}}</span></td>
     <td>{{.SenderOrgName}}</td>
-    <td>{{if .EffectiveDeadline}}{{.EffectiveDeadline}}{{else}}－{{end}}</td>
+    <td>{{if .EffectiveDeadline}}{{.EffectiveDeadlineText}}{{else}}－{{end}}</td>
     <td><span class="badge">{{caseLabel .}}</span></td>
     <td>{{if .RecipientTotal}}<span class="muted">{{.RecipientDone}} / {{.ApplicableRecipients}} 件（対象分。全{{.RecipientTotal}}件）{{with .ProgressBreakdown}}<br>{{.}}{{end}}</span>{{else}}<span class="muted">担当先なし</span>{{end}}</td>
   </tr>
@@ -107,7 +107,7 @@
   {{range .Sent}}
   <tr><td><span class="badge">{{.KindLabel}}</span> <span class="badge">{{.ResponseMethodLabel}}</span></td>
     <td><a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a><br><span class="uid">{{.UID}}</span></td>
-    <td>{{if .EffectiveDeadline}}{{.EffectiveDeadline}}{{else}}－{{end}}</td>
+    <td>{{if .EffectiveDeadline}}{{.EffectiveDeadlineText}}{{else}}－{{end}}</td>
     <td><span class="badge">{{caseLabel .}}</span></td>
     <td>
       {{if .RecipientTotal}}

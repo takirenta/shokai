@@ -12,8 +12,8 @@
 <td>{{$rcp.OrgName}}</td><td><span class="badge {{$rcp.Status}}">{{recipientLabel $rcp.Status}}</span>{{if $rcp.StatusReason}}<br>理由：{{$rcp.StatusReason}}{{end}}</td>
 <td>{{if or (eq $rcp.Status "not_applicable") (eq $rcp.Status "excluded")}}<span class="muted">{{recipientLabel $rcp.Status}}のため集約対象外です。過去の版があれば案件詳細で読めます。</span>{{else}}{{with index $d.LatestSubmissions $rcp.ID}}<strong>第{{.Version}}版</strong>{{if .Proxy}} <span class="badge">代理登録</span>{{end}}<br>{{if .Proxy}}登録者：{{end}}{{.SubmittedByName}}／{{jstTime .CreatedAt}}{{if .Proxy}}{{if .ReceivedAt}}<br>受領：{{jstTime .ReceivedAt}}（{{.ReceivedMethodLabel}}）{{else}}<br>受領記録なし（旧版）{{end}}{{end}}
 {{if .Note}}<br>{{.Note}}{{end}}
-{{range .Files}}<br><a href="/cases/{{$d.Case.ID}}/recipients/{{$rcp.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}{{if .Carried}}／前版から引き継ぎ{{end}}／SHA-256 {{.SHA256}}</span>{{end}}
-{{range .Links}}<br>{{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}}{{end}}
+{{range .Files}}<br>{{if .IsHidden}}<span class="muted">{{hiddenText .AccidentHiding}}</span>{{else}}<a href="/cases/{{$d.Case.ID}}/recipients/{{$rcp.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}{{if .Carried}}／前版から引き継ぎ{{end}}／SHA-256 {{.SHA256}}</span>{{end}}{{end}}
+{{range .Links}}<br><span class="badge returned">内容未固定</span> {{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}}{{end}}
 {{else}}<span class="muted">{{if eq $rcp.Status "done"}}提出物なしで完了{{else}}未提出、または表示権限がありません{{end}}</span>{{end}}{{end}}</td>
 <td>{{range index $d.Submissions $rcp.ID}}第{{.Version}}版（{{.CreatedAt.Format "2006-01-02 15:04"}}）<br>{{end}}</td>
 </tr>{{end}}</table>
@@ -22,6 +22,11 @@
 <a class="btn sub" href="/cases/{{$d.Case.ID}}/export/answers.csv">提出状況CSV</a>
 <a class="btn sub" href="/cases/{{$d.Case.ID}}/export/package.json">案件パッケージJSON</a></p>
 {{else}}
+<div class="card">
+<p><strong>集計対象：{{if eq $d.Scope "all"}}提出済みすべて（回答済・確認中・完了）{{else}}完了分のみ（既定）{{end}}　{{$d.IncludedCount}}件</strong></p>
+<p class="muted">提出済み（回答済・確認中・完了）{{$d.SubmittedCount}}件／差し戻し{{$d.ReturnedCount}}件／該当なし・対象外{{$d.ExceptionCount}}件／未提出{{$d.UnsubmittedCount}}件。差し戻しと該当なし・対象外は、どちらの集計にも入りません。前回分も同じ対象で比べます。</p>
+<p>{{if eq $d.Scope "all"}}<a class="btn small" href="/cases/{{$d.Case.ID}}/aggregate">完了分のみに戻す</a>{{else}}<a class="btn small sub" href="/cases/{{$d.Case.ID}}/aggregate?scope=all">提出済みすべてで集計する（未確認を含む）</a>{{end}}</p>
+</div>
 <h2>回答一覧</h2>
 <table>
   <tr>
@@ -31,7 +36,7 @@
   {{range $rcp := .Data.Recipients}}
   <tr>
     <td>{{$rcp.OrgName}}</td>
-    <td><span class="badge {{$rcp.Status}}">{{recipientLabel $rcp.Status}}</span>{{if $rcp.StatusReason}}<br>理由：{{$rcp.StatusReason}}{{end}}{{if or (eq $rcp.Status "not_applicable") (eq $rcp.Status "excluded")}}<br><span class="muted">集計対象外</span>{{end}}</td>
+    <td><span class="badge {{$rcp.Status}}">{{recipientLabel $rcp.Status}}</span>{{if $rcp.StatusReason}}<br>理由：{{$rcp.StatusReason}}{{end}}{{if index $d.Included $rcp.ID}}<br><span class="muted">集計対象</span>{{else}}<br><span class="muted">集計対象外</span>{{end}}</td>
     {{range $q := $.Data.Questions}}
     <td>{{index (index $.Data.Values $rcp.ID) $q.ID}}</td>
     {{end}}

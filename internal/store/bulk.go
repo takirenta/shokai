@@ -109,7 +109,7 @@ func (s *Store) ApplyBulkRecipientStatus(caseID int64, status string, actorID in
 			WHERE id = ?`, status, row.Reason, actorID, now, now, row.Recipient.ID); err != nil {
 			return err
 		}
-		if err := importAudit(tx, actorID, "recipient.status", "case", caseID, row.AuditDetail); err != nil {
+		if err := s.importAudit(tx, actorID, "recipient.status", "case", caseID, row.AuditDetail); err != nil {
 			return err
 		}
 	}
@@ -186,7 +186,7 @@ func (s *Store) RecordReminders(caseID int64, ids []int64, actorID int64, method
 		if note != "" {
 			detail += "：" + note
 		}
-		if err := importAudit(tx, actorID, "recipient.remind", "case", caseID, detail); err != nil {
+		if err := s.importAudit(tx, actorID, "recipient.remind", "case", caseID, detail); err != nil {
 			return nil, err
 		}
 	}

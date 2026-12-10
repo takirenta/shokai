@@ -266,7 +266,7 @@ func (s *Store) ApplyExternalImport(data []byte, actorID int64, expected string)
 				return plan, fmt.Errorf("%d行目: %w", r.Line, err)
 			}
 			id, _ := res.LastInsertId()
-			if err := importAudit(tx, actorID, "admin.org_create", "organization", id,
+			if err := s.importAudit(tx, actorID, "admin.org_create", "organization", id,
 				fmt.Sprintf("外部組織CSVで外部組織を作成（%s／%s）", r.Name, r.Code)); err != nil {
 				return plan, err
 			}
@@ -297,13 +297,13 @@ func (s *Store) ApplyExternalImport(data []byte, actorID int64, expected string)
 				activated, deactivated, r.OrgID); err != nil {
 				return plan, fmt.Errorf("%d行目: %w", r.Line, err)
 			}
-			if err := importAudit(tx, actorID, "admin.org_update", "organization", r.OrgID,
+			if err := s.importAudit(tx, actorID, "admin.org_update", "organization", r.OrgID,
 				"外部組織CSVで外部組織を編集（"+strings.Join(r.Changes, "／")+"）"); err != nil {
 				return plan, err
 			}
 		}
 	}
-	if err := importAudit(tx, actorID, "admin.external_import", "organization", 0, fmt.Sprintf(
+	if err := s.importAudit(tx, actorID, "admin.external_import", "organization", 0, fmt.Sprintf(
 		"外部組織CSVを取り込み（新規%d・変更%d・無効化%d・変更なし%d。ファイルにない外部組織は変更していない）",
 		plan.Count(ImportNew), plan.Count(ImportUpdate), plan.Count(ImportDeactivate), plan.Count(ImportUnchanged))); err != nil {
 		return plan, err

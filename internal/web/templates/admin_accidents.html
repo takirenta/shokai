@@ -12,6 +12,7 @@
 <label>種別</label>
 <select name="item_type">
 <option value="submission_file">提出ファイル</option>
+<option value="final_submission_file">最終提出ファイル</option>
 <option value="comment">コメント・質疑投稿</option>
 </select>
 <label>項目ID</label>
@@ -22,11 +23,11 @@
 </form>
 {{with .Data.Item}}
 <hr>
-<p><strong>{{if eq .Type "submission_file"}}提出ファイル{{else if .Thread}}質疑スレッド投稿{{else}}案件コメント{{end}} ID {{.ID}}</strong>／案件ID {{.CaseID}}{{if .Version}}／第{{.Version}}版{{end}}／作成 {{jstTime .CreatedAt}}</p>
+<p><strong>{{if eq .Type "submission_file"}}提出ファイル{{else if eq .Type "final_submission_file"}}最終提出ファイル{{else if .Thread}}質疑スレッド投稿{{else}}案件コメント{{end}} ID {{.ID}}</strong>／案件ID {{.CaseID}}{{if .Version}}／第{{.Version}}版{{end}}／作成 {{jstTime .CreatedAt}}</p>
 {{if .IsHidden}}
 <p>{{hiddenText .AccidentHiding}}</p>
 {{else}}
-{{if eq .Type "submission_file"}}<p class="muted">この案件で同一内容の提出ファイルは {{.AffectedRows}} 行あります（前版から引き継いだ分・同一内容の再提出を含む）。すべて同時に非表示になります。</p>{{end}}
+{{if ne .Type "comment"}}<p class="muted">この案件で同一内容のファイル（提出・最終提出）は {{.AffectedRows}} 行あります（前版から引き継いだ分・同一内容の再提出を含む）。すべて同時に非表示になります。</p>{{end}}
 <form method="post" action="/admin/accidents/hide">
 <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
 <input type="hidden" name="item_type" value="{{.Type}}">
@@ -52,7 +53,7 @@
 <td><span class="uid">{{.UID}}</span></td>
 <td>{{kindLabel .Kind}}</td>
 <td>{{caseStatusLabel .Direction .Status}}</td>
-<td>{{.Deadline}}{{if .InternalDeadline}}<br><span class="muted">組織内 {{.InternalDeadline}}</span>{{end}}</td>
+<td>{{.DeadlineText}}{{if .InternalDeadline}}<br><span class="muted">組織内 {{.InternalDeadlineText}}</span>{{end}}</td>
 <td>{{.OwnerOrgName}}</td>
 <td>{{.RecipientTotal}}</td>
 <td>

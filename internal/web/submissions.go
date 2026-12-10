@@ -332,6 +332,11 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 		}
 		links = append(links, model.SubmissionLink{Location: loc, Label: label})
 	}
+	if !data.Case.LinksAllowed && len(links) > 0 {
+		cleanup()
+		fail(w, http.StatusBadRequest, "この案件は保存先リンクでの提出を受け付けていません（内容未固定のため）。ファイルを提出してください。前版のリンクがある場合は外してください")
+		return
+	}
 	if len(files) == 0 && len(links) == 0 {
 		cleanup()
 		fail(w, http.StatusBadRequest, "提出物が空です。前版のファイル・リンクをすべて外す場合は、代わりの提出物を入れてください（提出が不要なら該当なし・対象外を使ってください）")
@@ -492,7 +497,7 @@ func (srv *Server) downloadSubmissionsZIP(w http.ResponseWriter, r *http.Request
 			_ = mw.Write(append(append([]string{}, base...), "ファイル", map[bool]string{true: "引き継ぎ", false: ""}[f.Carried], f.FileName, "", f.SHA256, name))
 		}
 		for _, l := range latest.Links {
-			_ = mw.Write(append(append([]string{}, base...), "保存先リンク（内容は固定されません）", map[bool]string{true: "引き継ぎ", false: ""}[l.Carried], l.Location, l.Label, "", ""))
+			_ = mw.Write(append(append([]string{}, base...), "保存先リンク（内容未固定：内容は固定されません）", map[bool]string{true: "引き継ぎ", false: ""}[l.Carried], l.Location, l.Label, "", ""))
 		}
 	}
 	mw.Flush()

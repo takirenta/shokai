@@ -13,7 +13,7 @@
     <div class="board-card">
       <p class="card-title"><a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a></p>
       <p><span class="uid">{{.UID}}</span>{{if .IsPeriodic}} <span class="badge">定期・{{.CadenceLabel}}</span>{{end}}</p>
-      <p class="muted"><span class="badge">{{.KindLabel}}</span> <span class="badge">{{.ResponseMethodLabel}}</span><br>{{.SenderOrgName}}<br>取りまとめ：{{.OwnerOrgName}}{{if .EffectiveDeadline}} ／ 期限 {{.EffectiveDeadline}}{{end}}</p>
+      <p class="muted"><span class="badge">{{.KindLabel}}</span> <span class="badge">{{.ResponseMethodLabel}}</span><br>{{.SenderOrgName}}<br>取りまとめ：{{.OwnerOrgName}}{{if .EffectiveDeadline}} ／ 期限 {{.EffectiveDeadlineText}}{{end}}</p>
       {{if .RecipientTotal}}
       <div class="progress"><div style="width: {{progress .Case}}%"></div></div>
       <p class="muted">回答 {{.RecipientDone}} / {{.ApplicableRecipients}} 件（対象分。全{{.RecipientTotal}}件）{{with .ProgressBreakdown}}<br>{{.}}{{end}}</p>

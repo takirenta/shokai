@@ -5,7 +5,7 @@
 <p>前回分：<a href="/cases/{{$p.Source.ID}}">{{$p.Source.Title}}</a> <span class="uid">{{$p.Source.UID}}</span></p>
 <table>
 <tr><th>次回分の件名</th><td>{{$p.Title}}</td></tr>
-<tr><th>回答期限</th><td>{{if $p.Deadline}}{{$p.Deadline}}{{else}}－{{end}}{{if $p.InternalDeadline}}（組織内期限 {{$p.InternalDeadline}}）{{end}}</td></tr>
+<tr><th>回答期限</th><td>{{if $p.Deadline}}{{$p.DeadlineText}}{{else}}－{{end}}{{if $p.InternalDeadline}}（組織内期限 {{$p.InternalDeadlineText}}）{{end}}</td></tr>
 <tr><th>取りまとめ部署</th><td>{{$p.OwnerOrg.DisplayName}}</td></tr>
 </table>
 <p class="muted">調査項目・根拠と、下で選んだ現行様式・担当先・担当者・関係者を引き継ぎます。旧様式・原本・参考資料、提出物・回答・コメント・質疑・催促・履歴は引き継ぎません。件名と期限は作成後の下書きで直せます。</p>

@@ -114,26 +114,9 @@ func (s *Store) ListAllCaseComments() ([]model.Comment, error) {
 
 // ListAllAuditEntries returns the whole audit log, oldest first.
 func (s *Store) ListAllAuditEntries() ([]model.AuditEntry, error) {
-	rows, err := s.db.Query(`
-		SELECT a.id, COALESCE(a.actor_user_id, 0), a.action, a.entity_type, COALESCE(a.entity_id, 0),
-		       a.detail, a.created_at, COALESCE(u.name, '')
-		FROM audit_log a
-		LEFT JOIN users u ON u.id = a.actor_user_id
-		ORDER BY a.id ASC`)
+	rows, err := s.db.Query(auditSelect + ` ORDER BY a.id ASC`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []model.AuditEntry
-	for rows.Next() {
-		var e model.AuditEntry
-		var created string
-		if err := rows.Scan(&e.ID, &e.ActorUserID, &e.Action, &e.EntityType, &e.EntityID,
-			&e.Detail, &created, &e.ActorName); err != nil {
-			return nil, err
-		}
-		e.CreatedAt = ParseTime(created)
-		out = append(out, e)
-	}
-	return out, rows.Err()
+	return scanAuditRows(rows)
 }

@@ -543,9 +543,9 @@ func (s *Store) TransferOpenOwnedCases(unitID, fromID, toID, actorID int64, expe
 			toID, Now(), c.ID); err != nil {
 			return nil, err
 		}
-		if _, err := tx.Exec(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, detail)
-			VALUES (?, 'case.owner_change', 'case', ?, ?)`, actor, c.ID,
-			fmt.Sprintf("引き継ぎで案件担当者を変更：%s→%s", fromName, to.Name)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, detail, source_ip)
+			VALUES (?, 'case.owner_change', 'case', ?, ?, ?)`, actor, c.ID,
+			fmt.Sprintf("引き継ぎで案件担当者を変更：%s→%s", fromName, to.Name), s.sourceIP); err != nil {
 			return nil, err
 		}
 	}

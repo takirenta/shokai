@@ -10,7 +10,7 @@
 <p><strong>{{$d.Recipient.OrgName}}</strong>／{{if .Proxy}}<span class="badge">代理登録</span> 登録者：{{.SubmittedByName}}／登録日時：{{jstTime .CreatedAt}}／受領日時：{{jstTime .ReceivedAt}}（{{.ReceivedMethodLabel}}）{{else}}提出者：{{.SubmittedByName}}／提出日時：{{jstTime .CreatedAt}}{{end}}</p>
 <p class="muted">この版の提出物一式です。前版から引き継いだ分も含みます。</p>
 {{range .Files}}{{if .IsHidden}}<p class="muted">{{hiddenText .AccidentHiding}}（提出ファイルID {{.ID}}／案件ID {{$c.ID}}）</p>{{else}}<p>ファイル：<a href="/cases/{{$c.ID}}/recipients/{{$d.Recipient.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}{{if .Carried}}／前版から引き継ぎ{{end}}／SHA-256 {{.SHA256}}／提出ファイルID {{.ID}}／案件ID {{$c.ID}}</span></p>{{end}}{{end}}
-{{range .Links}}<p>保存先リンク：{{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}} <span class="muted">{{if .Carried}}前版から引き継ぎ／{{end}}内容は固定されません</span></p>{{end}}
+{{range .Links}}<p><span class="badge returned">内容未固定</span> 保存先リンク：{{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}} <span class="muted">{{if .Carried}}前版から引き継ぎ／{{end}}内容は固定されません</span></p>{{end}}
 {{if .Note}}<p>メモ：{{.Note}}</p>{{end}}
 <p><a class="btn sub" href="/cases/{{$c.ID}}">案件詳細に戻る</a></p>
 </div>
@@ -25,7 +25,7 @@
 <div class="card"><h2>前回分の提出</h2>
 <p><a href="/cases/{{$d.Previous.ID}}">{{$d.Previous.Title}}</a> <span class="uid">{{$d.Previous.UID}}</span>／第{{$d.PreviousSubmission.Version}}版／{{$d.PreviousSubmission.SubmittedByName}}／{{$d.PreviousSubmission.CreatedAt.Format "2006-01-02 15:04"}}</p>
 {{range $d.PreviousSubmission.Files}}{{if .IsHidden}}<p class="muted">{{hiddenText .AccidentHiding}}（提出ファイルID {{.ID}}／案件ID {{$d.Previous.ID}}）</p>{{else}}<p><a href="/cases/{{$d.Previous.ID}}/recipients/{{$d.PreviousRecipient.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}／SHA-256 {{.SHA256}}／提出ファイルID {{.ID}}／案件ID {{$d.Previous.ID}}</span></p>{{end}}{{end}}
-{{range $d.PreviousSubmission.Links}}<p>{{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}}</p>{{end}}
+{{range $d.PreviousSubmission.Links}}<p><span class="badge returned">内容未固定</span> {{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}}</p>{{end}}
 </div>{{end}}
 {{if $d.Editable}}
 <form data-primary-form method="post" action="/cases/{{$c.ID}}/recipients/{{$d.Recipient.ID}}/answer{{if $d.Proxy}}?proxy=1{{end}}" enctype="multipart/form-data">
@@ -57,8 +57,8 @@
 </div>
 {{end}}
 {{range .Links}}
-<div class="activity-item">
-<label style="font-weight:normal"><input type="checkbox" name="keep_link_id" value="{{.ID}}" checked> 残す：{{if .Label}}<strong>{{.Label}}</strong>：{{end}}<code>{{.Location}}</code> <span class="muted">（保存先リンク。内容は固定されません）</span></label>
+<div class="activity-item"><span class="badge returned">内容未固定</span>
+<label style="font-weight:normal"><input type="checkbox" name="keep_link_id" value="{{.ID}}" checked> 残す：{{if .Label}}<strong>{{.Label}}</strong>：{{end}}<code>{{.Location}}</code> <span class="muted"><span class="badge returned">内容未固定</span>（保存先リンク）</span></label>
 </div>
 {{end}}
 <h2>追加するファイル</h2>
@@ -72,14 +72,14 @@
 <p><button class="btn small sub" type="button" data-file-clear hidden>選択をすべて外す</button></p>
 </div>
 <p class="muted">Excel・Word・PDFなど。提出した版はそのまま固定されます。</p>
-<details data-link-fields>
+{{if $c.LinksAllowed}}<details data-link-fields>
 <summary>保存先リンクで提出する（任意）</summary>
-<p class="muted">共有フォルダや既存の正式な保存場所を使う場合。リンク先の内容は固定されず、Shokaiは到達確認もしません。</p>
+<p class="muted">共有フォルダや既存の正式な保存場所を使う場合。リンク先は<strong>内容未固定</strong>で、提出時点の内容を後から証明できず、Shokaiは到達確認もしません。</p>
 {{range $i := .Data.LinkRows}}
 <label>保存先{{$i}}（https://…、\\サーバ\共有\…、file://…）</label><input type="text" name="link_location">
 <label>表示名（任意）</label><input type="text" name="link_label">
 {{end}}
-</details>
+</details>{{else}}<p class="muted"><strong>この案件は保存先リンクでの提出を受け付けていません</strong>（リンク先は内容未固定のため）。ファイルを提出してください。</p>{{end}}
 <label>提出メモ（任意）</label><textarea name="note"></textarea>
 <label style="font-weight:normal"><input type="checkbox" name="confirm_duplicates" value="1"> 同じ内容のファイルがあっても提出する（前版や今回の別のファイルとSHA-256が一致する場合の確認。ふだんはチェック不要です）</label>
 <p><button class="btn" data-primary-submit type="submit">{{if $d.Proxy}}代理登録する{{else}}提出する{{end}}</button></p>
@@ -187,6 +187,6 @@
 <div class="card"><p><strong>第{{.Version}}版</strong>{{if .Proxy}} <span class="badge">代理登録</span>{{end}} ／ {{if .Proxy}}登録者：{{end}}{{.SubmittedByName}} ／ {{jstTime .CreatedAt}}{{if .Proxy}}{{if .ReceivedAt}}／受領：{{jstTime .ReceivedAt}}（{{.ReceivedMethodLabel}}）{{else}}／受領日時・手段の記録なし（旧版）{{end}}{{end}}</p>
 {{if .Note}}<p>{{.Note}}</p>{{end}}
 {{range .Files}}{{if .IsHidden}}<p class="muted">{{hiddenText .AccidentHiding}}（提出ファイルID {{.ID}}／案件ID {{$c.ID}}）</p>{{else}}<p><a href="/cases/{{$c.ID}}/recipients/{{$d.Recipient.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}{{if .Carried}}／前版から引き継ぎ{{end}}／SHA-256 {{.SHA256}}／提出ファイルID {{.ID}}／案件ID {{$c.ID}}</span></p>{{end}}{{end}}
-{{range .Links}}<p>{{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}} <span class="muted">（{{if .Carried}}前版から引き継ぎ／{{end}}内容は固定されません）</span></p>{{end}}
+{{range .Links}}<p><span class="badge returned">内容未固定</span> {{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}} <span class="muted">（{{if .Carried}}前版から引き継ぎ／{{end}}内容は固定されません）</span></p>{{end}}
 </div>{{else}}<p class="muted">まだ提出はありません。</p>{{end}}
 {{end}}

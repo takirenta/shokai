@@ -4,7 +4,7 @@
 <p><span class="uid">{{$d.Case.UID}}</span></p>
 <p>{{if $d.Proxy}}外部組織（担当者による代理入力）{{else}}担当部署{{end}}：<strong>{{$d.Recipient.OrgName}}</strong>
    ／ 現在のステータス：<span class="badge {{$d.Recipient.Status}}">{{recipientLabel $d.Recipient.Status}}</span>
-   {{if $d.Case.Deadline}}／ 回答期限：{{$d.Case.Deadline}}{{end}}</p>
+   ／ 期限：{{$d.Case.RecipientDeadline $d.Recipient}}{{if $d.Recipient.DeadlineOverride}}（この担当先の例外期限。理由：{{$d.Recipient.DeadlineOverrideReason}}）{{end}}</p>
 {{if $d.Proxy}}<p class="card"><strong>代理入力です。</strong>外部組織はログインしていません。メール・文書で受け取った回答を担当者が転記し、入力した担当者と代理入力であることが履歴に残ります。</p>{{end}}
 {{if $d.Case.Description}}<div class="card">{{$d.Case.Description}}</div>{{end}}
 
@@ -59,6 +59,11 @@
     {{end}}
   </div>
   {{if $d.Editable}}
+  {{if $d.Proxy}}<div class="card"><h3 style="margin-top:0">受領の記録（提出時に必須）</h3>
+  <label>実際に受け取った日時</label><input type="datetime-local" name="received_at" value="{{$d.NowLocal}}">
+  <label>受け取った手段</label><select name="received_method"><option value="mail">メール</option><option value="shared_storage">共有フォルダ・ストレージ</option><option value="paper">紙・対面</option><option value="other">その他</option></select></div>{{end}}
+  {{if $d.Versions}}<div class="card"><label>訂正理由（2回目以降の提出では必須。何を、なぜ直したか）</label>
+  <input type="text" name="correction_reason"><p class="muted">提出のたびに新しい版が固定され、前の版は消えません。下書き保存には理由は要りません。</p></div>{{end}}
   <p>
     <button data-draft-save aria-keyshortcuts="Control+s" class="btn sub" type="submit" name="action" value="draft">下書き保存</button>
     <button data-primary-submit class="btn" type="submit" name="action" value="submit">{{if $d.Proxy}}代理入力を確定する{{else}}回答を提出する{{end}}</button>
@@ -72,4 +77,10 @@
   <p class="muted">現在のステータスでは回答を編集できません。提出済みの回答が表示されています。修正は差し戻し後の再提出で行います。</p>
   {{end}}
 </form>
+<h2>提出履歴（版）</h2>
+{{range $v := $d.Versions}}<div class="card">
+<p><strong>第{{$v.Version}}版</strong>{{if $v.Legacy}} <span class="badge">旧記録</span> 移行時点の現在値です。提出者・日時・それ以前の版は記録がなく、不明です。{{else}}{{if $v.Proxy}} <span class="badge">代理入力</span>{{end}}／{{if $v.Proxy}}登録者：{{end}}{{$v.SubmittedByName}}／{{jstTime $v.CreatedAt}}{{if $v.Proxy}}／受領：{{jstTime $v.ReceivedAt}}（{{$v.ReceivedMethodLabel}}）{{end}}{{end}}</p>
+{{if $v.CorrectionReason}}<p>訂正理由：{{$v.CorrectionReason}}</p>{{end}}
+<table><tr><th>項目</th><th>値</th></tr>{{range $d.Questions}}<tr><td>{{.Position}}. {{.Label}}</td><td>{{index $v.Values .ID}}</td></tr>{{end}}</table>
+</div>{{else}}<p class="muted">まだ提出はありません。下書きは版になりません。</p>{{end}}
 {{end}}

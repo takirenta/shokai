@@ -56,7 +56,8 @@ SELECT c.id, c.direction, c.kind, COALESCE(c.owner_org_id,0), c.title, c.descrip
        (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status = 'done'),
        (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status = 'not_applicable'),
        (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status = 'excluded'),
-       c.status_reason, COALESCE(c.status_set_by, 0), COALESCE(su.name, ''), COALESCE(c.status_set_at, '')
+       c.status_reason, COALESCE(c.status_set_by, 0), COALESCE(su.name, ''), COALESCE(c.status_set_at, ''),
+       c.deadline_time, c.internal_deadline_time, c.links_allowed
 FROM cases c
 LEFT JOIN organizations o ON o.id = c.sender_org_id
 LEFT JOIN organizations oo ON oo.id = c.owner_org_id
@@ -67,15 +68,17 @@ LEFT JOIN users su ON su.id = c.status_set_by`
 func scanCase(row interface{ Scan(...any) error }) (model.Case, error) {
 	var c model.Case
 	var created, updated, statusSetAt string
-	var periodic int
+	var periodic, links int
 	err := row.Scan(&c.ID, &c.Direction, &c.Kind, &c.OwnerOrgID, &c.Title, &c.Description, &c.SenderOrgID,
 		&c.OwnerUserID, &c.Deadline, &c.InternalDeadline, &c.Status, &created, &updated,
 		&c.SenderOrgName, &c.SenderOrgKind, &c.OwnerOrgName, &c.OwnerName, &c.RecipientTotal, &c.RecipientDone,
 		&c.Basis, &c.DocNumber, &c.SentDate, &c.ApproverUserID, &c.ApproverName,
 		&c.PreviousCaseID, &c.SeriesID, &periodic, &c.ResponseMethod, &c.Cadence, &c.DeadlineAnchorDay, &c.InternalDeadlineAnchorDay,
 		&c.ProgressUnsubmitted, &c.ProgressSubmitted, &c.ProgressReviewing, &c.ProgressReturned, &c.ProgressCompleted,
-		&c.ProgressNotApplicable, &c.ProgressExcluded, &c.StatusReason, &c.StatusSetBy, &c.StatusSetByName, &statusSetAt)
+		&c.ProgressNotApplicable, &c.ProgressExcluded, &c.StatusReason, &c.StatusSetBy, &c.StatusSetByName, &statusSetAt,
+		&c.DeadlineTime, &c.InternalDeadlineTime, &links)
 	c.IsPeriodic = periodic != 0
+	c.LinksAllowed = links != 0
 	c.CreatedAt = ParseTime(created)
 	c.UpdatedAt = ParseTime(updated)
 	c.StatusSetAt = ParseTime(statusSetAt)
@@ -118,18 +121,23 @@ func (s *Store) GetCase(id int64) (model.Case, error) {
 
 // NewCase carries everything needed to create a case in one call.
 type NewCase struct {
-	Direction        string
-	Kind             string
-	OwnerOrgID       int64
-	Title            string
-	Description      string
-	SenderOrgID      int64
-	OwnerUserID      int64
-	Deadline         string
-	InternalDeadline string
-	Status           string
-	Questions        []model.Question
-	RecipientOrg     []int64 // organization IDs to address the case to
+	Direction            string
+	Kind                 string
+	OwnerOrgID           int64
+	Title                string
+	Description          string
+	SenderOrgID          int64
+	OwnerUserID          int64
+	Deadline             string
+	InternalDeadline     string
+	DeadlineTime         string
+	InternalDeadlineTime string
+	// LinksAllowed nil = allowed, which is what cases had before
+	// 0022; the creation screen always states it explicitly.
+	LinksAllowed *bool
+	Status       string
+	Questions    []model.Question
+	RecipientOrg []int64 // organization IDs to address the case to
 
 	// C-02 fields. SentDate is the issue date （発出日）: for an
 	// incoming case it is the sender's issue date as printed on
@@ -197,6 +205,13 @@ func normalizeNewCase(nc NewCase) (NewCase, error) {
 	if nc.ResponseMethod == model.ResponseFile {
 		nc.Questions = nil
 	}
+	// A time without its date is not a deadline.
+	if nc.Deadline == "" || !model.ValidClock(nc.DeadlineTime) {
+		nc.DeadlineTime = ""
+	}
+	if nc.InternalDeadline == "" || !model.ValidClock(nc.InternalDeadlineTime) {
+		nc.InternalDeadlineTime = ""
+	}
 	if nc.OwnerOrgID == 0 {
 		nc.OwnerOrgID = nc.SenderOrgID
 	}
@@ -249,11 +264,17 @@ func insertCaseQ(tx querier, nc NewCase) (int64, error) {
 	if nc.Cadence != "" {
 		periodic = 1
 	}
+	links := 1
+	if nc.LinksAllowed != nil && !*nc.LinksAllowed {
+		links = 0
+	}
 	res, err := tx.Exec(`INSERT INTO cases (direction, kind, owner_org_id, title, description, sender_org_id, owner_user_id, deadline, internal_deadline, status,
-			basis, doc_number, sent_date, approver_user_id, previous_case_id, series_id, is_periodic, response_method, cadence, deadline_anchor_day, internal_deadline_anchor_day)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			basis, doc_number, sent_date, approver_user_id, previous_case_id, series_id, is_periodic, response_method, cadence, deadline_anchor_day, internal_deadline_anchor_day,
+			deadline_time, internal_deadline_time, links_allowed)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		nc.Direction, nc.Kind, nc.OwnerOrgID, nc.Title, nc.Description, nc.SenderOrgID, owner, deadline, internalDeadline, nc.Status,
-		nc.Basis, nc.DocNumber, sentDate, approver, previous, series, periodic, nc.ResponseMethod, nc.Cadence, nc.DeadlineAnchorDay, nc.InternalDeadlineAnchorDay)
+		nc.Basis, nc.DocNumber, sentDate, approver, previous, series, periodic, nc.ResponseMethod, nc.Cadence, nc.DeadlineAnchorDay, nc.InternalDeadlineAnchorDay,
+		nc.DeadlineTime, nc.InternalDeadlineTime, links)
 	if err != nil {
 		return 0, fmt.Errorf("insert case: %w", err)
 	}
@@ -308,19 +329,25 @@ const recipientSelect = `
 SELECT r.id, r.case_id, r.org_id, COALESCE(r.assigned_user_id, 0), r.status,
        COALESCE(r.responded_at, ''), r.created_at, r.updated_at,
        COALESCE(NULLIF(o.path,''), o.name, ''), COALESCE(o.kind,''), COALESCE(o.active,1), COALESCE(u.name, ''),
-       r.status_reason, COALESCE(r.status_set_by, 0), COALESCE(rsu.name, ''), COALESCE(r.status_set_at, '')
+       r.status_reason, COALESCE(r.status_set_by, 0), COALESCE(rsu.name, ''), COALESCE(r.status_set_at, ''),
+       r.deadline_override, r.deadline_override_time, r.deadline_override_reason,
+       COALESCE(r.deadline_override_set_by, 0), COALESCE(dou.name, ''), COALESCE(r.deadline_override_set_at, '')
 FROM case_recipients r
 LEFT JOIN organizations o ON o.id = r.org_id
 LEFT JOIN users u ON u.id = r.assigned_user_id
-LEFT JOIN users rsu ON rsu.id = r.status_set_by`
+LEFT JOIN users rsu ON rsu.id = r.status_set_by
+LEFT JOIN users dou ON dou.id = r.deadline_override_set_by`
 
 func scanRecipient(row interface{ Scan(...any) error }) (model.Recipient, error) {
 	var r model.Recipient
-	var created, updated, statusSetAt string
+	var created, updated, statusSetAt, overrideAt string
 	var active int
 	err := row.Scan(&r.ID, &r.CaseID, &r.OrgID, &r.AssignedUserID, &r.Status,
 		&r.RespondedAt, &created, &updated, &r.OrgName, &r.OrgKind, &active, &r.AssignedUserName,
-		&r.StatusReason, &r.StatusSetBy, &r.StatusSetByName, &statusSetAt)
+		&r.StatusReason, &r.StatusSetBy, &r.StatusSetByName, &statusSetAt,
+		&r.DeadlineOverride, &r.DeadlineOverrideTime, &r.DeadlineOverrideReason,
+		&r.DeadlineOverrideSetBy, &r.DeadlineOverrideByName, &overrideAt)
+	r.DeadlineOverrideSetAt = ParseTime(overrideAt)
 	r.OrgActive = active != 0
 	r.CreatedAt = ParseTime(created)
 	r.UpdatedAt = ParseTime(updated)
@@ -482,19 +509,11 @@ func (s *Store) SaveDraftAnswers(recipientID int64, values map[int64]string) err
 	return tx.Commit()
 }
 
-// SubmitAnswers makes the given form values the recipient's
-// submitted answers: the values are staged as drafts and then every
-// pending draft is promoted to the submitted value and cleared, in
-// one transaction. From this moment the sending organization sees
-// the new values.
+// SubmitAnswers fixes a form version with no named actor (seed and
+// tests). The web flow calls SubmitFormAnswers with the actor, proxy
+// facts and correction reason (records.go).
 func (s *Store) SubmitAnswers(recipientID int64, values map[int64]string) error {
-	if err := s.SaveDraftAnswers(recipientID, values); err != nil {
-		return err
-	}
-	_, err := s.db.Exec(`UPDATE answers
-		SET value = draft_value, draft_value = NULL, updated_at = ?
-		WHERE case_recipient_id = ? AND draft_value IS NOT NULL`,
-		Now(), recipientID)
+	_, err := s.SubmitFormAnswers(recipientID, values, FormSubmissionMeta{})
 	return err
 }
 
@@ -566,62 +585,51 @@ func (s *Store) Audit(actorID int64, action, entityType string, entityID int64, 
 	if actorID > 0 {
 		actor = actorID
 	}
-	_, err := s.db.Exec(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, detail)
-		VALUES (?, ?, ?, ?, ?)`, actor, action, entityType, entityID, detail)
+	_, err := s.db.Exec(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, detail, source_ip)
+		VALUES (?, ?, ?, ?, ?, ?)`, actor, action, entityType, entityID, detail, s.sourceIP)
 	return err
 }
 
-func (s *Store) ListAudit(limit int) ([]model.AuditEntry, error) {
-	rows, err := s.db.Query(`
-		SELECT a.id, COALESCE(a.actor_user_id, 0), a.action, a.entity_type, COALESCE(a.entity_id, 0),
-		       a.detail, a.created_at, COALESCE(u.name, '')
-		FROM audit_log a
-		LEFT JOIN users u ON u.id = a.actor_user_id
-		ORDER BY a.id DESC LIMIT ?`, limit)
-	if err != nil {
-		return nil, err
-	}
+const auditSelect = `
+	SELECT a.id, COALESCE(a.actor_user_id, 0), a.action, a.entity_type, COALESCE(a.entity_id, 0),
+	       a.detail, a.created_at, COALESCE(u.name, ''), a.source_ip
+	FROM audit_log a
+	LEFT JOIN users u ON u.id = a.actor_user_id`
+
+func scanAuditRows(rows *sql.Rows) ([]model.AuditEntry, error) {
 	defer rows.Close()
 	var out []model.AuditEntry
 	for rows.Next() {
 		var e model.AuditEntry
 		var created string
 		if err := rows.Scan(&e.ID, &e.ActorUserID, &e.Action, &e.EntityType, &e.EntityID,
-			&e.Detail, &created, &e.ActorName); err != nil {
+			&e.Detail, &created, &e.ActorName, &e.SourceIP); err != nil {
 			return nil, err
 		}
 		e.CreatedAt = ParseTime(created)
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) ListAudit(limit int) ([]model.AuditEntry, error) {
+	rows, err := s.db.Query(auditSelect+` ORDER BY a.id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanAuditRows(rows)
 }
 
 // ListAuditForCase returns the audit entries recorded against one
 // case, oldest first — the case's activity history.
 func (s *Store) ListAuditForCase(caseID int64) ([]model.AuditEntry, error) {
-	rows, err := s.db.Query(`
-		SELECT a.id, COALESCE(a.actor_user_id, 0), a.action, a.entity_type, COALESCE(a.entity_id, 0),
-		       a.detail, a.created_at, COALESCE(u.name, '')
-		FROM audit_log a
-		LEFT JOIN users u ON u.id = a.actor_user_id
+	rows, err := s.db.Query(auditSelect+`
 		WHERE a.entity_type = 'case' AND a.entity_id = ?
 		ORDER BY a.id ASC`, caseID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []model.AuditEntry
-	for rows.Next() {
-		var e model.AuditEntry
-		var created string
-		if err := rows.Scan(&e.ID, &e.ActorUserID, &e.Action, &e.EntityType, &e.EntityID,
-			&e.Detail, &created, &e.ActorName); err != nil {
-			return nil, err
-		}
-		e.CreatedAt = ParseTime(created)
-		out = append(out, e)
-	}
-	return out, rows.Err()
+	return scanAuditRows(rows)
 }
 
 // --- Comments ------------------------------------------------------------------

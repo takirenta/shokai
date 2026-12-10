@@ -83,10 +83,10 @@ func handoffHead(c model.Case, caseURL string) []string {
 		lines = append(lines, "発出元："+c.SenderOrgName)
 	}
 	if c.InternalDeadline != "" {
-		lines = append(lines, "内部期限："+c.InternalDeadline)
+		lines = append(lines, "内部期限："+c.InternalDeadlineText())
 	}
 	lines = append(lines,
-		deadlineLabel+"："+deadlineOrUnset(c.Deadline),
+		deadlineLabel+"："+deadlineOrUnset(c.DeadlineText()),
 		"案件ページ："+caseURL,
 	)
 	return lines
@@ -134,7 +134,11 @@ func buildHandoffTexts(c model.Case, recipients []model.Recipient, caseURL strin
 	if c.IsForm() {
 		a = append(a, "回答は案件ページの画面入力でお願いします。")
 	} else if c.Kind != model.CaseKindExternalOutgoing {
-		a = append(a, "様式・原本は案件ページにあります。記入したファイル（または保存先リンク）を案件ページから提出してください。")
+		if c.LinksAllowed {
+			a = append(a, "様式・原本は案件ページにあります。記入したファイル（または保存先リンク。リンクは内容未固定です）を案件ページから提出してください。")
+		} else {
+			a = append(a, "様式・原本は案件ページにあります。この案件はファイルのみです。記入したファイルを案件ページから提出してください。")
+		}
 	}
 	if desc := strings.TrimSpace(c.Description); desc != "" {
 		a = append(a, "", "依頼内容：", desc)
@@ -154,7 +158,11 @@ func buildHandoffTexts(c model.Case, recipients []model.Recipient, caseURL strin
 	r = append(r, handoffHead(c, caseURL)...)
 	r = append(r, "", "未提出・対応中：")
 	for _, rec := range missing {
-		r = append(r, fmt.Sprintf("- %s（%s）", rec.OrgName, model.RecipientStatusLabel(rec.Status)))
+		line := fmt.Sprintf("- %s（%s）", rec.OrgName, model.RecipientStatusLabel(rec.Status))
+		if rec.DeadlineOverride != "" {
+			line += " 例外期限：" + c.RecipientDeadline(rec)
+		}
+		r = append(r, line)
 	}
 	out.Reminder = strings.Join(r, "\n")
 	return out

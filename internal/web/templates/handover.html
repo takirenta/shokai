@@ -8,7 +8,7 @@
       <span class="muted">{{.Case.KindLabel}}{{if .Case.CadenceLabel}}／{{.Case.CadenceLabel}}{{end}}</span></td>
     <td>{{.StatusLabel}}{{if .RecipientStatusLabel}}<br><span class="muted">担当先：{{.RecipientStatusLabel}}</span>{{end}}</td>
     <td>{{if .PersonName}}{{.PersonName}}{{else}}－{{end}}{{if .Problem}}<br><span class="badge returned">{{.Problem}}</span>{{end}}</td>
-    <td>{{if .Case.EffectiveDeadline}}{{.Case.EffectiveDeadline}}{{else}}－{{end}}{{if .Overdue}} <span class="badge returned">期限超過</span>{{end}}</td>
+    <td>{{if .Case.EffectiveDeadlineText}}{{.Case.EffectiveDeadlineText}}{{else}}－{{end}}{{if .Overdue}} <span class="badge returned">期限超過</span>{{end}}</td>
   </tr>
   {{else}}
   <tr><td colspan="5" class="muted">ありません。</td></tr>
@@ -47,7 +47,7 @@
     <tr><th>案件</th><th>状態</th><th>期限</th></tr>
     {{range $cf.Cases}}
     <tr><td><a href="/cases/{{.ID}}">{{.Title}}</a><br><span class="uid">{{.UID}}</span></td>
-    <td>{{caseLabel .}}</td><td>{{if .EffectiveDeadline}}{{.EffectiveDeadline}}{{else}}－{{end}}</td></tr>
+    <td>{{caseLabel .}}</td><td>{{if .EffectiveDeadline}}{{.EffectiveDeadlineText}}{{else}}－{{end}}</td></tr>
     {{end}}
   </table>
   <form method="post" action="/handover/transfer">

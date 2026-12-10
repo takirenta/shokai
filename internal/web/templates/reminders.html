@@ -15,7 +15,7 @@
     <td><a data-kbd-item href="/cases/{{.CaseID}}">{{.CaseTitle}}</a><br><span class="uid">{{.CaseUID}}</span></td>
     <td><span class="badge">{{kindLabel .CaseKind}}</span></td><td>{{.Recipient.OrgName}}</td>
     <td><span class="badge {{.Recipient.Status}}">{{recipientLabel .Recipient.Status}}</span></td>
-    <td>{{.Deadline}}</td>
+    <td>{{.DeadlineText}}</td>
     <td>
       {{if .Overdue}}<span class="badge returned">期限超過 {{.DaysOverdue}} 日</span>
       {{else if eq .DaysLeft 0}}<span class="badge returned">本日期限</span>

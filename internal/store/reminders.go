@@ -70,7 +70,7 @@ func (s *Store) RecipientReminderStats(caseID int64) (map[int64]ReminderStat, er
 // (D-02). Ordered by deadline, oldest first.
 func (s *Store) ListReminderTargets(orgID int64, untilDate string) ([]model.ReminderTarget, error) {
 	rows, err := s.db.Query(`
-		SELECT c.id, c.title, COALESCE(c.previous_case_id, 0), COALESCE(c.series_id, 0), c.is_periodic, (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END), c.kind,
+		SELECT c.id, c.title, COALESCE(c.previous_case_id, 0), COALESCE(c.series_id, 0), c.is_periodic, (CASE WHEN r.deadline_override<>'' THEN r.deadline_override ELSE (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) END), (CASE WHEN r.deadline_override<>'' THEN r.deadline_override_time WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline_time ELSE c.deadline_time END), c.kind,
 		       r.id, r.case_id, r.org_id, COALESCE(r.assigned_user_id, 0), r.status,
 		       COALESCE(r.responded_at, ''), r.created_at, r.updated_at,
 		       COALESCE(NULLIF(o.path,''),o.name,''), COALESCE(o.kind,''), COALESCE(o.active,1), COALESCE(u.name, ''),
@@ -82,8 +82,8 @@ func (s *Store) ListReminderTargets(orgID int64, untilDate string) ([]model.Remi
 		LEFT JOIN users u ON u.id = r.assigned_user_id
 		WHERE c.owner_org_id = ? AND c.status NOT IN ('draft','closed','answered','cancelled')
 		  AND r.status IN ('sent', 'drafting', 'returned')
-		  AND (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) != '' AND (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) <= ?
-		ORDER BY (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) ASC, r.id ASC`, orgID, untilDate)
+		  AND (CASE WHEN r.deadline_override<>'' THEN r.deadline_override ELSE (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) END) != '' AND (CASE WHEN r.deadline_override<>'' THEN r.deadline_override ELSE (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) END) <= ?
+		ORDER BY (CASE WHEN r.deadline_override<>'' THEN r.deadline_override ELSE (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) END) ASC, r.id ASC`, orgID, untilDate)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +94,7 @@ func (s *Store) ListReminderTargets(orgID int64, untilDate string) ([]model.Remi
 		var created, updated string
 		var previousID, seriesID int64
 		var periodic, active int
-		if err := rows.Scan(&t.CaseID, &t.CaseTitle, &previousID, &seriesID, &periodic, &t.Deadline, &t.CaseKind,
+		if err := rows.Scan(&t.CaseID, &t.CaseTitle, &previousID, &seriesID, &periodic, &t.Deadline, &t.DeadlineTime, &t.CaseKind,
 			&t.Recipient.ID, &t.Recipient.CaseID, &t.Recipient.OrgID,
 			&t.Recipient.AssignedUserID, &t.Recipient.Status, &t.Recipient.RespondedAt,
 			&created, &updated, &t.Recipient.OrgName, &t.Recipient.OrgKind, &active, &t.Recipient.AssignedUserName,

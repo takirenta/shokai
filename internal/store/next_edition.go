@@ -103,6 +103,13 @@ type NextEditionPlan struct {
 	questions []model.Question
 }
 
+func (p NextEditionPlan) DeadlineText() string {
+	return model.DeadlineText(p.Deadline, p.Source.DeadlineTime)
+}
+func (p NextEditionPlan) InternalDeadlineText() string {
+	return model.DeadlineText(p.InternalDeadline, p.Source.InternalDeadlineTime)
+}
+
 func (p NextEditionPlan) Fingerprint() string {
 	return planFingerprint(struct {
 		Plan      NextEditionPlan
@@ -514,7 +521,12 @@ func (s *Store) CreateNextEditionWithChoices(srcID, creatorID int64, c NextEditi
 		OwnerUserID: c.OwnerUserID, Deadline: p.Deadline, InternalDeadline: p.InternalDeadline, Status: status,
 		Questions: qs, RecipientOrg: orgIDs, ResponseMethod: src.ResponseMethod, Basis: src.Basis,
 		ApproverUserID: p.ApproverID, PreviousCaseID: srcID, SeriesID: series, Cadence: p.Cadence,
-		DeadlineAnchorDay: src.DeadlineAnchorDay, InternalDeadlineAnchorDay: src.InternalDeadlineAnchorDay})
+		DeadlineAnchorDay: src.DeadlineAnchorDay, InternalDeadlineAnchorDay: src.InternalDeadlineAnchorDay,
+		// Times and the link choice carry; the dates advanced, the
+		// hour the office works to did not. Exception deadlines do
+		// not carry — they were one row's one round.
+		DeadlineTime: src.DeadlineTime, InternalDeadlineTime: src.InternalDeadlineTime,
+		LinksAllowed: &src.LinksAllowed})
 	if err != nil {
 		return 0, err
 	}
@@ -574,7 +586,7 @@ func (s *Store) CreateNextEditionWithChoices(srcID, creatorID int64, c NextEditi
 	if len(c.AddOrgIDs) > 0 {
 		parts = append(parts, fmt.Sprintf("前回分以降の部署%d件を担当先に追加", len(c.AddOrgIDs)))
 	}
-	if err := auditTx(tx, creatorID, "case.next_edition_carry", "case", newID, strings.Join(parts, "／")); err != nil {
+	if err := s.auditTx(tx, creatorID, "case.next_edition_carry", "case", newID, strings.Join(parts, "／")); err != nil {
 		return fail(err)
 	}
 	if err := tx.Commit(); err != nil {

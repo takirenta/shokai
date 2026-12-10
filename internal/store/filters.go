@@ -116,6 +116,9 @@ const resolvedRecipientStatuses = `('done', 'not_applicable', 'excluded')`
 // when one is set, everything else by its deadline. ” = none.
 const effectiveDeadlineExpr = `(CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END)`
 
+// recipientDeadlineExpr is one joined row r's chasing date (0022).
+const recipientDeadlineExpr = `(CASE WHEN COALESCE(r.deadline_override,'')<>'' THEN r.deadline_override ELSE ` + effectiveDeadlineExpr + ` END)`
+
 // actionWaitingCondition selects cases the viewing user's own unit
 // still has to act on as a recipient （自部署の対応待ち）: its row is
 // sent / drafting / returned on a case that is neither terminal nor

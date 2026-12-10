@@ -97,7 +97,7 @@ func (s *Store) ListActionWaiting(orgID int64) ([]ActionItem, int, error) {
 		return nil, 0, err
 	}
 	rows, err := s.db.Query(`SELECT c.id, r.id FROM cases c JOIN case_recipients r ON r.case_id = c.id
-		WHERE `+where+deadlineOrder+fmt.Sprintf(` LIMIT %d`, DashboardSectionLimit), orgID)
+		WHERE `+where+` ORDER BY (`+recipientDeadlineExpr+` = '') ASC, `+recipientDeadlineExpr+` ASC, c.id DESC`+fmt.Sprintf(` LIMIT %d`, DashboardSectionLimit), orgID)
 	if err != nil {
 		return nil, 0, err
 	}

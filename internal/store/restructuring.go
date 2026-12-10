@@ -531,7 +531,7 @@ func (s *Store) ApplyRestructuring(actorID, unitID int64, opts RestructuringOpti
 					}
 					removedWatchers += len(removed)
 					for _, caseID := range removed {
-						if err := auditTx(tx, actorID, "case.watcher_remove", "case", caseID,
+						if err := s.auditTx(tx, actorID, "case.watcher_remove", "case", caseID,
 							fmt.Sprintf("%s の組織改編に伴う所属変更で関係者から外した", name)); err != nil {
 							return p, err
 						}
@@ -574,7 +574,7 @@ func (s *Store) ApplyRestructuring(actorID, unitID int64, opts RestructuringOpti
 				if err != nil {
 					return p, err
 				}
-				if err := auditTx(tx, actorID, "case.restructured", "case", c.ID,
+				if err := s.auditTx(tx, actorID, "case.restructured", "case", c.ID,
 					fmt.Sprintf("組織改編で取りまとめ部署を「%s」から後継部署「%s」へ移管（%s）", oldName, suName, note)); err != nil {
 					return p, err
 				}
@@ -591,7 +591,7 @@ func (s *Store) ApplyRestructuring(actorID, unitID int64, opts RestructuringOpti
 					su, assignee, now, r.RecipientID); err != nil {
 					return p, err
 				}
-				if err := auditTx(tx, actorID, "case.restructured", "case", r.CaseID,
+				if err := s.auditTx(tx, actorID, "case.restructured", "case", r.CaseID,
 					fmt.Sprintf("組織改編で担当先を「%s」から後継部署「%s」へ移管（%s）", oldName, suName, note)); err != nil {
 					return p, err
 				}
@@ -655,7 +655,7 @@ func (s *Store) ApplyRestructuring(actorID, unitID int64, opts RestructuringOpti
 	if clearedPeople > 0 {
 		parts = append(parts, fmt.Sprintf("後継部署で有効でない担当者%d件を未指定に", clearedPeople))
 	}
-	if err := auditTx(tx, actorID, "admin.org_restructure", "organization", unitID,
+	if err := s.auditTx(tx, actorID, "admin.org_restructure", "organization", unitID,
 		strings.Join(parts, "／")); err != nil {
 		return p, err
 	}

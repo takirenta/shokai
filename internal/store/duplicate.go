@@ -55,6 +55,8 @@ func (s *Store) DuplicateCase(srcID, ownerUserID int64) (int64, error) {
 		SenderOrgID: src.SenderOrgID,
 		OwnerUserID: ownerUserID,
 		Deadline:    src.Deadline, InternalDeadline: src.InternalDeadline,
+		DeadlineTime: src.DeadlineTime, InternalDeadlineTime: src.InternalDeadlineTime,
+		LinksAllowed: &src.LinksAllowed,
 		Status:       status,
 		Questions:    questions,
 		RecipientOrg: orgIDs,

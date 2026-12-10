@@ -277,10 +277,18 @@ type Case struct {
 	OwnerUserID      int64  // 担当者； 0 = unassigned
 	Deadline         string // external/answer deadline "2006-01-02" or ""
 	InternalDeadline string // earlier internal collection deadline, if any
-	ResponseMethod   string // ResponseFile (standard) or ResponseForm
-	Status           string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	// Deadline times (0022), "15:04" or "" = no time stated. Kept
+	// beside the dates so cadence anchors and date comparisons
+	// never have to parse them out of a timestamp.
+	DeadlineTime         string
+	InternalDeadlineTime string
+	// LinksAllowed is the one case-level link choice (0022).
+	// Existing cases migrated as allowed, which is what they had.
+	LinksAllowed   bool
+	ResponseMethod string // ResponseFile (standard) or ResponseForm
+	Status         string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 
 	// C-02 fields (migration 0010).
 	Basis          string // 根拠・参考（任意。規程・契約・依頼文書・法令など）
@@ -414,6 +422,40 @@ func (c Case) EffectiveDeadline() string {
 	return c.Deadline
 }
 
+// DeadlineText renders a date with its stated time, if any.
+func DeadlineText(date, clock string) string {
+	if date == "" {
+		return ""
+	}
+	if clock == "" {
+		return date
+	}
+	return date + " " + clock
+}
+
+func (c Case) DeadlineText() string { return DeadlineText(c.Deadline, c.DeadlineTime) }
+func (c Case) InternalDeadlineText() string {
+	return DeadlineText(c.InternalDeadline, c.InternalDeadlineTime)
+}
+
+// EffectiveDeadlineText is EffectiveDeadline with its time.
+func (c Case) EffectiveDeadlineText() string {
+	if c.Kind == CaseKindExternalIncoming && c.InternalDeadline != "" {
+		return c.InternalDeadlineText()
+	}
+	return c.DeadlineText()
+}
+
+// RecipientDeadline is the date/time one row is chased by: its
+// exception deadline when one was recorded, else the case's
+// effective deadline.
+func (c Case) RecipientDeadline(r Recipient) string {
+	if r.DeadlineOverride != "" {
+		return DeadlineText(r.DeadlineOverride, r.DeadlineOverrideTime)
+	}
+	return c.EffectiveDeadlineText()
+}
+
 func (c Case) IsPeriodicCase() bool {
 	return c.Cadence != "" || c.IsPeriodic || c.SeriesID != 0 || c.PreviousCaseID != 0
 }
@@ -467,6 +509,8 @@ type DeadlineChange struct {
 	CaseID             int64
 	OldDeadline        string // "2006-01-02" or "" (was unset)
 	NewDeadline        string
+	OldDeadlineTime    string // "15:04" or "" (0022)
+	NewDeadlineTime    string
 	ChangedBy          int64 // 0 = unknown / system
 	Reason             string
 	Source             string // one of the DeadlineChange* constants
@@ -557,6 +601,16 @@ type Recipient struct {
 	ReminderCount  int
 	LastRemindedAt string
 	Remindable     bool
+
+	// Per-recipient exception deadline (0022): this row alone was
+	// given a different date/time, reason required. "" = the case
+	// deadline applies. The case deadline itself never moves.
+	DeadlineOverride       string
+	DeadlineOverrideTime   string
+	DeadlineOverrideReason string
+	DeadlineOverrideSetBy  int64
+	DeadlineOverrideByName string
+	DeadlineOverrideSetAt  time.Time
 }
 
 // Question is one survey item （調査項目） of a case.
@@ -830,13 +884,16 @@ type Reminder struct {
 // worklist （催促対象）: an unanswered recipient of an outgoing case
 // whose deadline is overdue or near (D-02, D-03).
 type ReminderTarget struct {
-	CaseID    int64
-	CaseTitle string
-	CaseUID   string // joined case fields, derived by Case.UID
-	CaseKind  string
-	Deadline  string // "2006-01-02"
-	Recipient Recipient
+	CaseID       int64
+	CaseTitle    string
+	CaseUID      string // joined case fields, derived by Case.UID
+	CaseKind     string
+	Deadline     string // "2006-01-02"
+	DeadlineTime string
+	Recipient    Recipient
 }
+
+func (t ReminderTarget) DeadlineText() string { return DeadlineText(t.Deadline, t.DeadlineTime) }
 
 // Case attachment kinds (migration 0019). Only a template has a
 // current/old state: an original （依頼文書など) and a reference do
@@ -1029,6 +1086,10 @@ type AuditEntry struct {
 	EntityID    int64
 	Detail      string
 	CreatedAt   time.Time
+	// SourceIP is RemoteAddr at the time of the event (0022);
+	// "" for CLI/system events and rows that predate the column.
+	// X-Forwarded-For is never consulted.
+	SourceIP string
 
 	ActorName string
 }

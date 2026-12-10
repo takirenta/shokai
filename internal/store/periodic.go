@@ -593,14 +593,28 @@ func (s *Store) PreviousSubmittedAnswersFor(c model.Case, viewerOrgID, orgID, us
 	if rid == 0 {
 		return prev, map[int64]string{}, nil
 	}
-	answers, err := s.CaseAnswers(prev.ID)
+	// The latest submitted VERSION (0022), never a draft and never
+	// an overwritten cache. Rows written before versions existed
+	// and never resubmitted fall back to their submitted cache.
+	vals, err := s.LatestFormValues(rid)
 	if err != nil {
 		return nil, nil, err
-	} // submitted only
-	vals := map[int64]string{}
-	for _, a := range answers {
-		if a.CaseRecipientID == rid && a.Value != "" {
-			vals[a.QuestionID] = a.Value
+	}
+	if vals == nil {
+		answers, err := s.CaseAnswers(prev.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		vals = map[int64]string{}
+		for _, a := range answers {
+			if a.CaseRecipientID == rid && a.Value != "" {
+				vals[a.QuestionID] = a.Value
+			}
+		}
+	}
+	for qid, v := range vals {
+		if v == "" {
+			delete(vals, qid)
 		}
 	}
 	out := map[int64]string{}

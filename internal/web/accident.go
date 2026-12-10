@@ -78,7 +78,7 @@ func accidentTriple(r *http.Request) (string, int64, int64, bool) {
 	itemType := r.FormValue("item_type")
 	id, err1 := strconv.ParseInt(r.FormValue("item_id"), 10, 64)
 	caseID, err2 := strconv.ParseInt(r.FormValue("case_id"), 10, 64)
-	ok := (itemType == store.AccidentSubmissionFile || itemType == store.AccidentComment) &&
+	ok := (itemType == store.AccidentSubmissionFile || itemType == store.AccidentFinalFile || itemType == store.AccidentComment) &&
 		err1 == nil && err2 == nil && id > 0 && caseID > 0
 	return itemType, id, caseID, ok
 }
@@ -129,7 +129,7 @@ func (srv *Server) adminAccidentHide(w http.ResponseWriter, r *http.Request) {
 		d.Error = "その項目は既に非表示です"
 	case err != nil:
 		d.Error = "その組み合わせの項目はありません。IDと案件IDを確認してください"
-	case itemType == store.AccidentSubmissionFile:
+	case itemType == store.AccidentSubmissionFile || itemType == store.AccidentFinalFile:
 		d.Notice = fmt.Sprintf("提出ファイルを非表示にしました（同一内容 %d 行）。画面・ダウンロード・ZIP・CSV・JSONからは墓標だけが見えます。物理削除はサーバコマンドで行ってください。", n)
 	default:
 		d.Notice = "投稿を非表示にしました。画面・出力からは墓標だけが見えます。物理削除はサーバコマンドで行ってください。"

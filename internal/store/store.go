@@ -37,6 +37,20 @@ type Store struct {
 	// path is the database file as given to Open (the admin system
 	// screen and capacity reporting name it).
 	path string
+	// sourceIP is set only on a request-scoped clone (WithSourceIP):
+	// the RemoteAddr of the request being served, stamped on audit
+	// rows that request writes. The shared store's is "", so CLI and
+	// system events record no address.
+	sourceIP string
+}
+
+// WithSourceIP returns a clone sharing the database, whose audit
+// rows carry ip. A clone per request, never a field on the shared
+// store: concurrent requests must not stamp each other's address.
+func (s *Store) WithSourceIP(ip string) *Store {
+	c := *s
+	c.sourceIP = ip
+	return &c
 }
 
 // Open opens (creating if needed) the SQLite database at path and runs

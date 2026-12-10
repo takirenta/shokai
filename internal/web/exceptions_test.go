@@ -247,7 +247,7 @@ func TestExceptionsAuthorityProgressAndClosure(t *testing.T) {
 	code, body = f.post(t, "a", statusPath(id, rec["d"].ID), url.Values{"status": {"done"}, "reason": {"電話でゼロ件を確認"}})
 	want(t, "empty done with reason", code, 200, body)
 	_, body = get(t, f.cl["a"], fmt.Sprintf("%s/cases/%d/export/package.json", f.base, id))
-	for _, s := range []string{`"version": 7`, `"progress_not_applicable": 1`, `"progress_excluded": 1`,
+	for _, s := range []string{`"version": 8`, `"progress_not_applicable": 1`, `"progress_excluded": 1`,
 		`"recipient_applicable": 1`, "電話でゼロ件を確認", `"status": "not_applicable"`} {
 		if !strings.Contains(body, s) {
 			t.Errorf("package JSON missing %s", s)
@@ -286,7 +286,7 @@ func TestExceptionsAuthorityProgressAndClosure(t *testing.T) {
 	code, body = f.post(t, "a", statusPath(formID, frec["d"].ID), url.Values{"status": {"done"}})
 	want(t, "done on a draft only", code, 400, body)
 	f.post(t, "a", statusPath(formID, frec["c"].ID), url.Values{"status": {"excluded"}, "reason": {"重複計上"}})
-	_, body = get(t, f.cl["a"], fmt.Sprintf("%s/cases/%d/aggregate", f.base, formID))
+	_, body = get(t, f.cl["a"], fmt.Sprintf("%s/cases/%d/aggregate?scope=all", f.base, formID))
 	if !strings.Contains(body, "合計：10") || strings.Contains(body, "合計：110") {
 		t.Fatal("excluded row still in the sum")
 	}

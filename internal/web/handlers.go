@@ -389,6 +389,12 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	linksAllowed := r.FormValue("links_allowed") != "0"
+	if !model.ValidClock(r.FormValue("deadline_time")) || !model.ValidClock(r.FormValue("internal_deadline_time")) ||
+		!model.ValidDate(r.FormValue("deadline")) || !model.ValidDate(r.FormValue("internal_deadline")) {
+		fail(w, http.StatusBadRequest, "期限の日付・時刻が不正です")
+		return
+	}
 	if !model.ValidCadence(r.FormValue("cadence")) {
 		fail(w, http.StatusBadRequest, "不正な定期区分です")
 		return
@@ -400,6 +406,8 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		SenderOrgID: senderOrg,
 		OwnerUserID: ownerID,
 		Deadline:    r.FormValue("deadline"), InternalDeadline: r.FormValue("internal_deadline"),
+		DeadlineTime: r.FormValue("deadline_time"), InternalDeadlineTime: r.FormValue("internal_deadline_time"),
+		LinksAllowed: &linksAllowed,
 		Status:       status,
 		Questions:    questions,
 		RecipientOrg: recipients,
@@ -605,6 +613,13 @@ type caseDetailData struct {
 	CurrentTemplates []model.Attachment
 	// FormerNames of the case's own organizations only (0020).
 	FormerNames map[int64][]model.OrganizationNameHistory
+	// 0022: final external submission versions (contents only for
+	// the consolidating unit), and form versions per recipient
+	// (consolidating + submitting unit only — correction reasons
+	// are not case-public).
+	FinalSubmissions []finalSubmissionView
+	FormSubmissions  map[int64][]model.FormSubmission
+	NowLocal         string
 }
 
 func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
@@ -713,6 +728,15 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 		for rid, subs := range data.Submissions {
 			data.LatestSubmissions[rid] = latestSubmission(subs)
 		}
+	}
+	data.NowLocal = time.Now().In(jst).Format("2006-01-02T15:04")
+	if c.Kind == model.CaseKindExternalIncoming {
+		all, _ := srv.store.ListFinalSubmissions(id)
+		data.FinalSubmissions = finalViews(c, all, user)
+	}
+	if c.IsForm() {
+		all, _ := srv.store.ListFormSubmissionsForCase(id)
+		data.FormSubmissions = visibleFormSubmissions(c, recipients, all, user)
 	}
 	data.CanDuplicate = duplicable(user, c, nil, data.MyRecipient != nil)
 	data.Previous, _ = srv.store.PreviousVisible(c, user.OrgID, user.ID)
@@ -1123,6 +1147,10 @@ type answerData struct {
 	Previous        *model.Case
 	PreviousAnswers map[int64]string
 	Proxy           bool
+	// Versions are this row's immutable form versions (0022);
+	// NowLocal prefills a proxy received date/time.
+	Versions []model.FormSubmission
+	NowLocal string
 }
 
 // answerEditable reports whether a recipient in the given status
@@ -1144,15 +1172,17 @@ func answerEditable(status string) bool {
 // proxy registration has exactly the same window. 確認中 closes both
 // (a correction then goes through 差し戻し, so the checker is never
 // reading a set that changes under them), as do 完了・該当なし・対象外.
-// Form input has no versions yet, so it keeps the narrower window;
-// the external form proxy may still correct a transcription until
-// the row is resolved.
+// Form input has versions since 0022, so it has the same
+// self-correction window, with a mandatory correction reason; the
+// external form proxy may still correct a transcription until the
+// row is resolved.
 func submissionEditable(c model.Case, rec model.Recipient, proxy bool) bool {
 	if !c.IsOpenForWork() || rec.Status == model.RecipientNotSent {
 		return false
 	}
 	if c.IsForm() {
-		return answerEditable(rec.Status) || (proxy && !model.RecipientIsResolved(rec.Status))
+		return answerEditable(rec.Status) || rec.Status == model.RecipientAnswered ||
+			(proxy && !model.RecipientIsResolved(rec.Status))
 	}
 	return answerEditable(rec.Status) || rec.Status == model.RecipientAnswered
 }
@@ -1236,6 +1266,10 @@ func (srv *Server) loadAnswerContext(w http.ResponseWriter, r *http.Request) (an
 		Editable:       submissionEditable(c, rec, proxy), Proxy: proxy,
 	}
 	data.Previous, data.PreviousAnswers, _ = srv.store.PreviousSubmittedAnswersFor(c, user.OrgID, rec.OrgID, user.ID)
+	if c.IsForm() {
+		data.Versions, _ = srv.store.ListFormSubmissionsForRecipient(rid)
+	}
+	data.NowLocal = time.Now().In(jst).Format("2006-01-02T15:04")
 	for _, a := range rows {
 		data.Submitted[a.QuestionID] = a.Value
 		data.Answers[a.QuestionID] = a.Value
@@ -1324,7 +1358,9 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusInternalServerError, "下書きの保存に失敗しました")
 			return
 		}
-		if data.Recipient.Status != model.RecipientDrafting {
+		// A draft beside a submitted version does not un-submit it.
+		if data.Recipient.Status != model.RecipientDrafting &&
+			data.Recipient.Status != model.RecipientAnswered && data.Recipient.Status != model.RecipientReviewing {
 			if err := srv.store.UpdateRecipientStatus(data.Recipient.ID, model.RecipientDrafting); err != nil {
 				fail(w, http.StatusInternalServerError, "ステータスの更新に失敗しました")
 				return
@@ -1359,7 +1395,26 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := srv.store.SubmitAnswers(data.Recipient.ID, values); err != nil {
+	meta := store.FormSubmissionMeta{ActorID: user.ID, Proxy: data.Proxy,
+		CorrectionReason: strings.TrimSpace(r.FormValue("correction_reason"))}
+	if data.Proxy {
+		receivedAt, err := parseReceivedAt(r.FormValue("received_at"))
+		if err != nil || receivedAt.After(time.Now().Add(5*time.Minute)) {
+			fail(w, http.StatusBadRequest, "代理入力には、実際に受け取った日時（未来でないもの）が必要です")
+			return
+		}
+		meta.ReceivedAt, meta.ReceivedMethod = receivedAt, r.FormValue("received_method")
+		if !model.ValidReceivedMethod(meta.ReceivedMethod) {
+			fail(w, http.StatusBadRequest, "代理入力には、受け取った手段（メール・共有フォルダ・紙など）が必要です")
+			return
+		}
+	}
+	version, err := srv.store.SubmitFormAnswers(data.Recipient.ID, values, meta)
+	if errors.Is(err, store.ErrCorrectionReasonRequired) {
+		fail(w, http.StatusBadRequest, "2回目以降の提出には訂正理由が必要です（何を、なぜ直したか。版と一緒に残ります）")
+		return
+	}
+	if err != nil {
 		fail(w, http.StatusInternalServerError, "回答の保存に失敗しました")
 		return
 	}
@@ -1372,7 +1427,7 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 		_ = srv.store.UpdateCaseStatus(data.Case.ID, model.CaseInProgress)
 	}
 	_ = srv.store.Audit(user.ID, "recipient.answer", "case", data.Case.ID,
-		answerAuditText(data, "提出"))
+		answerAuditText(data, fmt.Sprintf("提出（第%d版）", version.Version)))
 	if !data.Proxy {
 		srv.notifyAnswerSubmitted(data.Case, data.Recipient, user.ID)
 	}
@@ -1411,6 +1466,15 @@ type aggregateData struct {
 	Submissions       map[int64][]model.Submission
 	LatestSubmissions map[int64]*model.Submission
 	CanDownloadZIP    bool
+	// Scope is "done" (default) or "all"; counts say exactly who
+	// is in the totals and who is not (0022).
+	Scope            string
+	Included         map[int64]bool
+	IncludedCount    int
+	SubmittedCount   int // answered+reviewing+done
+	ReturnedCount    int
+	ExceptionCount   int
+	UnsubmittedCount int
 }
 
 func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
@@ -1440,16 +1504,17 @@ func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "回答の取得に失敗しました")
 		return
 	}
-	// 該当なし・対象外 rows stay in the table as themselves, but their
-	// values never enter a sum or a count: the collection is the
-	// applicable rows only.
-	exception := map[int64]bool{}
+	scope := aggregateDone
+	if r.URL.Query().Get("scope") == aggregateAll {
+		scope = aggregateAll
+	}
+	included := map[int64]bool{}
 	for _, rcp := range recipients {
-		exception[rcp.ID] = model.RecipientIsException(rcp.Status)
+		included[rcp.ID] = aggregationIncluded(scope, rcp.Status)
 	}
 	var counted []model.Answer
 	for _, a := range answers {
-		if !exception[a.CaseRecipientID] {
+		if included[a.CaseRecipientID] {
 			counted = append(counted, a)
 		}
 	}
@@ -1463,6 +1528,22 @@ func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 		NumericSums:    map[int64]float64{},
 		NumericCounts:  map[int64]int{},
 		AnswerCounts:   map[int64]int{},
+		Scope:          scope, Included: included,
+	}
+	for _, rcp := range recipients {
+		if included[rcp.ID] {
+			data.IncludedCount++
+		}
+		switch {
+		case aggregationIncluded(aggregateAll, rcp.Status):
+			data.SubmittedCount++
+		case rcp.Status == model.RecipientReturned:
+			data.ReturnedCount++
+		case model.RecipientIsException(rcp.Status):
+			data.ExceptionCount++
+		default:
+			data.UnsubmittedCount++
+		}
 	}
 	for _, a := range counted {
 		if a.Value != "" {
@@ -1533,13 +1614,15 @@ func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 		prevQ, _ := srv.store.ListQuestions(prev.ID)
 		prevAll, _ := srv.store.CaseAnswers(prev.ID) // submitted only
 		prevRecs, _ := srv.store.ListRecipients(prev.ID)
-		prevException := map[int64]bool{}
+		// The previous edition is read in the same scope, or the
+		// comparison would mix confirmed and unchecked totals.
+		prevIncluded := map[int64]bool{}
 		for _, rcp := range prevRecs {
-			prevException[rcp.ID] = model.RecipientIsException(rcp.Status)
+			prevIncluded[rcp.ID] = aggregationIncluded(scope, rcp.Status)
 		}
 		var prevA []model.Answer
 		for _, a := range prevAll {
-			if !prevException[a.CaseRecipientID] {
+			if prevIncluded[a.CaseRecipientID] {
 				prevA = append(prevA, a)
 			}
 		}
@@ -1579,24 +1662,7 @@ func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 	srv.render(w, r, "aggregate.html", title, data)
 }
 
-// --- Audit log -------------------------------------------------------------------
-
-type auditData struct {
-	Entries []model.AuditEntry
-}
-
-func (srv *Server) auditLog(w http.ResponseWriter, r *http.Request) {
-	// The audit log is admin-only (architecture doc §5.1).
-	if !requireRole(w, r, model.RoleAdmin) {
-		return
-	}
-	entries, err := srv.store.ListAudit(100)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "監査ログの取得に失敗しました")
-		return
-	}
-	srv.render(w, r, "audit.html", "監査ログ", auditData{Entries: entries})
-}
+// The audit log lives in records.go (0022: filters, pagination, CSV).
 
 func makeNewCaseData(orgs []model.Organization, users []model.User, user model.User, kind, errMsg string) newCaseData {
 	if kind != model.CaseKindExternalIncoming && kind != model.CaseKindExternalOutgoing {

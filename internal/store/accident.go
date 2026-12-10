@@ -37,6 +37,7 @@ import (
 
 const (
 	AccidentSubmissionFile = "submission_file"
+	AccidentFinalFile      = "final_submission_file" // 0022: same exit, consolidated file
 	AccidentComment        = "comment"
 )
 
@@ -105,6 +106,25 @@ type rowQuerier interface {
 // storageName, storageName, sha256, sha256.
 const sameBytesCondition = `r.case_id = ? AND ((? <> '' AND f.storage_name = ?) OR (? <> '' AND f.sha256 = ?))`
 
+// countSameBytes counts same-bytes rows across BOTH file tables of
+// the case (0022): a consolidated final file is often a recipient
+// file re-uploaded, and hiding one must not leave the other
+// downloadable.
+func countSameBytes(q rowQuerier, caseID int64, storage, sha string, it *AccidentItem) error {
+	if storage == "" && sha == "" {
+		return nil
+	}
+	return q.QueryRow(`SELECT
+		(SELECT COUNT(*) FROM submission_files f
+			JOIN submissions s ON s.id = f.submission_id
+			JOIN case_recipients r ON r.id = s.case_recipient_id
+			WHERE `+sameBytesCondition+`) +
+		(SELECT COUNT(*) FROM final_submission_files f
+			JOIN final_submissions v ON v.id = f.final_submission_id
+			WHERE v.case_id = ? AND ((? <> '' AND f.storage_name = ?) OR (? <> '' AND f.sha256 = ?)))`,
+		caseID, storage, storage, sha, sha, caseID, storage, storage, sha, sha).Scan(&it.AffectedRows)
+}
+
 func lookupAccidentItem(q rowQuerier, itemType string, id, caseID int64) (AccidentItem, string, string, error) {
 	// Returns the item plus, for internal use only, the file's raw
 	// storage name and hash (or the comment's raw body and "").
@@ -127,14 +147,25 @@ func lookupAccidentItem(q rowQuerier, itemType string, id, caseID int64) (Accide
 		}
 		it.CreatedAt = ParseTime(created)
 		hs.apply(&it.AccidentHiding)
-		if storage != "" || sha != "" {
-			err = q.QueryRow(`SELECT COUNT(*) FROM submission_files f
-				JOIN submissions s ON s.id = f.submission_id
-				JOIN case_recipients r ON r.id = s.case_recipient_id
-				WHERE `+sameBytesCondition, caseID, storage, storage, sha, sha).Scan(&it.AffectedRows)
-			if err != nil {
-				return it, "", "", err
-			}
+		if err := countSameBytes(q, caseID, storage, sha, &it); err != nil {
+			return it, "", "", err
+		}
+		return it, storage, sha, nil
+	case AccidentFinalFile:
+		var storage, sha string
+		err := q.QueryRow(`SELECT v.created_at, v.version, f.storage_name, f.sha256, `+hidingSelect("f")+`
+			FROM final_submission_files f
+			JOIN final_submissions v ON v.id = f.final_submission_id
+			LEFT JOIN users hu ON hu.id = f.hidden_by
+			WHERE f.id = ? AND v.case_id = ?`, id, caseID).
+			Scan(&created, &it.Version, &storage, &sha, &hs.hidden, &it.HiddenBy, &it.HiddenReasonCategory, &hs.purged, &it.HiddenByName)
+		if err != nil {
+			return it, "", "", err
+		}
+		it.CreatedAt = ParseTime(created)
+		hs.apply(&it.AccidentHiding)
+		if err := countSameBytes(q, caseID, storage, sha, &it); err != nil {
+			return it, "", "", err
 		}
 		return it, storage, sha, nil
 	case AccidentComment:
@@ -164,13 +195,13 @@ func (s *Store) LookupAccidentItem(itemType string, id, caseID int64) (AccidentI
 	return it, err
 }
 
-func auditTx(tx *sql.Tx, actorID int64, action, entityType string, entityID int64, detail string) error {
+func (s *Store) auditTx(tx *sql.Tx, actorID int64, action, entityType string, entityID int64, detail string) error {
 	var actor any
 	if actorID > 0 {
 		actor = actorID
 	}
-	_, err := tx.Exec(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, detail)
-		VALUES (?, ?, ?, ?, ?)`, actor, action, entityType, entityID, detail)
+	_, err := tx.Exec(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, detail, source_ip)
+		VALUES (?, ?, ?, ?, ?, ?)`, actor, action, entityType, entityID, detail, s.sourceIP)
 	return err
 }
 
@@ -201,7 +232,7 @@ func (s *Store) HideAccidentItem(actorID int64, itemType string, id, caseID int6
 	now := Now()
 	affected := 1
 	var detail string
-	if itemType == AccidentSubmissionFile {
+	if itemType == AccidentSubmissionFile || itemType == AccidentFinalFile {
 		storage, sha := raw1, raw2
 		res, err := tx.Exec(`UPDATE submission_files SET hidden_at = ?, hidden_by = ?, hidden_reason_category = ?
 			WHERE hidden_at IS NULL AND id IN (
@@ -214,9 +245,23 @@ func (s *Store) HideAccidentItem(actorID int64, itemType string, id, caseID int6
 			return 0, err
 		}
 		n, _ := res.RowsAffected()
-		affected = int(n)
-		detail = fmt.Sprintf("提出ファイル（ID %d、案件ID %d）を事故対応で非表示（理由分類：%s、同一内容 %d 行）",
-			id, caseID, model.HideReasonCategoryLabel(category), affected)
+		res2, err := tx.Exec(`UPDATE final_submission_files SET hidden_at = ?, hidden_by = ?, hidden_reason_category = ?
+			WHERE hidden_at IS NULL AND id IN (
+				SELECT f.id FROM final_submission_files f
+				JOIN final_submissions v ON v.id = f.final_submission_id
+				WHERE v.case_id = ? AND ((? <> '' AND f.storage_name = ?) OR (? <> '' AND f.sha256 = ?)))`,
+			now, actorID, category, caseID, storage, storage, sha, sha)
+		if err != nil {
+			return 0, err
+		}
+		n2, _ := res2.RowsAffected()
+		affected = int(n + n2)
+		what := "提出ファイル"
+		if itemType == AccidentFinalFile {
+			what = "最終提出ファイル"
+		}
+		detail = fmt.Sprintf("%s（ID %d、案件ID %d）を事故対応で非表示（理由分類：%s、同一内容 %d 行）",
+			what, id, caseID, model.HideReasonCategoryLabel(category), affected)
 	} else {
 		if _, err := tx.Exec(`UPDATE comments SET hidden_at = ?, hidden_by = ?, hidden_reason_category = ?
 			WHERE id = ? AND hidden_at IS NULL`, now, actorID, category, id); err != nil {
@@ -232,7 +277,7 @@ func (s *Store) HideAccidentItem(actorID int64, itemType string, id, caseID int6
 		detail = fmt.Sprintf("%s（ID %d、案件ID %d）を事故対応で非表示（理由分類：%s）",
 			kind, id, caseID, model.HideReasonCategoryLabel(category))
 	}
-	if err := auditTx(tx, actorID, "accident.hide", itemType, id, detail); err != nil {
+	if err := s.auditTx(tx, actorID, "accident.hide", itemType, id, detail); err != nil {
 		return 0, err
 	}
 	return affected, tx.Commit()
@@ -314,7 +359,8 @@ type PurgeReport struct {
 // confirmation prompt. Counts only — no names, no content.
 func (s *Store) HiddenItemCounts() (files, comments int, err error) {
 	err = s.db.QueryRow(`SELECT
-		(SELECT COUNT(*) FROM submission_files WHERE hidden_at IS NOT NULL AND purged_at IS NULL),
+		(SELECT COUNT(*) FROM submission_files WHERE hidden_at IS NOT NULL AND purged_at IS NULL) +
+		(SELECT COUNT(*) FROM final_submission_files WHERE hidden_at IS NOT NULL AND purged_at IS NULL),
 		(SELECT COUNT(*) FROM comments WHERE hidden_at IS NOT NULL AND purged_at IS NULL)`).Scan(&files, &comments)
 	return files, comments, err
 }
@@ -336,24 +382,32 @@ func (s *Store) HiddenItemCounts() (files, comments int, err error) {
 // reported, never unlinked under a live row.
 func (s *Store) PurgeHiddenItems() (PurgeReport, error) {
 	var rep PurgeReport
-	rows, err := s.db.Query(`SELECT f.id, r.case_id, f.storage_name FROM submission_files f
+	rows, err := s.db.Query(`SELECT 'submission_files', f.id, r.case_id, f.storage_name FROM submission_files f
 		JOIN submissions s ON s.id = f.submission_id
 		JOIN case_recipients r ON r.id = s.case_recipient_id
-		WHERE f.hidden_at IS NOT NULL AND f.purged_at IS NULL ORDER BY f.id`)
+		WHERE f.hidden_at IS NOT NULL AND f.purged_at IS NULL
+		UNION ALL
+		SELECT 'final_submission_files', f.id, v.case_id, f.storage_name FROM final_submission_files f
+		JOIN final_submissions v ON v.id = f.final_submission_id
+		WHERE f.hidden_at IS NOT NULL AND f.purged_at IS NULL ORDER BY 1, 2`)
 	if err != nil {
 		return rep, err
+	}
+	type fileRow struct {
+		table string
+		id    int64
 	}
 	type group struct {
 		caseID  int64
 		storage string
-		ids     []int64
+		ids     []fileRow
 	}
 	groups := map[string]*group{}
 	var order []*group
 	for rows.Next() {
 		var id, caseID int64
-		var storage string
-		if err := rows.Scan(&id, &caseID, &storage); err != nil {
+		var table, storage string
+		if err := rows.Scan(&table, &id, &caseID, &storage); err != nil {
 			rows.Close()
 			return rep, err
 		}
@@ -364,14 +418,14 @@ func (s *Store) PurgeHiddenItems() (PurgeReport, error) {
 			groups[key] = g
 			order = append(order, g)
 		}
-		g.ids = append(g.ids, id)
+		g.ids = append(g.ids, fileRow{table, id})
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return rep, err
 	}
 
-	var purgeIDs []int64
+	var purgeIDs []fileRow
 	for _, g := range order {
 		if g.storage == "" { // nothing on disk to remove
 			purgeIDs = append(purgeIDs, g.ids...)
@@ -386,8 +440,10 @@ func (s *Store) PurgeHiddenItems() (PurgeReport, error) {
 				JOIN submissions s ON s.id = f.submission_id
 				JOIN case_recipients r ON r.id = s.case_recipient_id
 				WHERE r.case_id = ? AND f.storage_name = ? AND f.hidden_at IS NULL) +
-			(SELECT COUNT(*) FROM attachments WHERE case_id = ? AND storage_name = ?)`,
-			g.caseID, g.storage, g.caseID, g.storage).Scan(&live); err != nil {
+			(SELECT COUNT(*) FROM attachments WHERE case_id = ? AND storage_name = ?) +
+			(SELECT COUNT(*) FROM final_submission_files f JOIN final_submissions v ON v.id = f.final_submission_id
+				WHERE v.case_id = ? AND f.storage_name = ? AND f.hidden_at IS NULL)`,
+			g.caseID, g.storage, g.caseID, g.storage, g.caseID, g.storage).Scan(&live); err != nil {
 			return rep, err
 		}
 		if live > 0 {
@@ -416,10 +472,12 @@ func (s *Store) PurgeHiddenItems() (PurgeReport, error) {
 	}
 	defer tx.Rollback()
 	now := Now()
-	for _, id := range purgeIDs {
-		res, err := tx.Exec(`UPDATE submission_files
+	for _, row := range purgeIDs {
+		// row.table is one of the two literals the query above
+		// produced, never caller input.
+		res, err := tx.Exec(`UPDATE `+row.table+`
 			SET file_name = '', content_type = '', size = 0, storage_name = '', sha256 = '', purged_at = ?
-			WHERE id = ? AND hidden_at IS NOT NULL AND purged_at IS NULL`, now, id)
+			WHERE id = ? AND hidden_at IS NOT NULL AND purged_at IS NULL`, now, row.id)
 		if err != nil {
 			return rep, err
 		}
@@ -434,7 +492,7 @@ func (s *Store) PurgeHiddenItems() (PurgeReport, error) {
 	n, _ := res.RowsAffected()
 	rep.CommentsPurged = int(n)
 	if rep.FileRowsPurged > 0 || rep.CommentsPurged > 0 {
-		if err := auditTx(tx, 0, "accident.purge", "accident", 0,
+		if err := s.auditTx(tx, 0, "accident.purge", "accident", 0,
 			fmt.Sprintf("非表示項目をサーバコマンドで物理削除（提出ファイル %d 行・実ファイル %d 件、コメント・質疑 %d 件、共有のため見送り %d 行）",
 				rep.FileRowsPurged, rep.PhysicalFilesRemoved, rep.CommentsPurged, rep.SkippedShared)); err != nil {
 			return rep, err
@@ -466,16 +524,23 @@ func (s *Store) RestoreAttachment(id int64) (bool, error) {
 // exist. No title — reassignment is account administration, not
 // case reading, and the reporter can name the UID.
 type OrphanedCase struct {
-	ID               int64
-	UID              string
-	Kind             string
-	Direction        string
-	Status           string
-	Deadline         string
-	InternalDeadline string
-	OwnerOrgID       int64
-	OwnerOrgName     string
-	RecipientTotal   int
+	ID                   int64
+	UID                  string
+	Kind                 string
+	Direction            string
+	Status               string
+	Deadline             string
+	DeadlineTime         string
+	InternalDeadline     string
+	InternalDeadlineTime string
+	OwnerOrgID           int64
+	OwnerOrgName         string
+	RecipientTotal       int
+}
+
+func (c OrphanedCase) DeadlineText() string { return model.DeadlineText(c.Deadline, c.DeadlineTime) }
+func (c OrphanedCase) InternalDeadlineText() string {
+	return model.DeadlineText(c.InternalDeadline, c.InternalDeadlineTime)
 }
 
 // activeStaffCondition: an enabled worker (not a viewer) exists in
@@ -490,7 +555,7 @@ func activeStaffExists(orgExpr string) string {
 // forever — whose consolidating unit has no enabled worker left.
 func (s *Store) ListOrphanedCases() ([]OrphanedCase, error) {
 	rows, err := s.db.Query(`SELECT c.id, c.kind, c.direction, c.status,
-		COALESCE(c.deadline,''), COALESCE(c.internal_deadline,''), ` + ownerOrgExpr + `,
+		COALESCE(c.deadline,''), c.deadline_time, COALESCE(c.internal_deadline,''), c.internal_deadline_time, ` + ownerOrgExpr + `,
 		COALESCE(NULLIF(o.path,''), o.name, ''),
 		(SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id),
 		COALESCE(c.previous_case_id,0), COALESCE(c.series_id,0), c.is_periodic, c.cadence
@@ -507,8 +572,8 @@ func (s *Store) ListOrphanedCases() ([]OrphanedCase, error) {
 		var prev, series int64
 		var periodic int
 		var cadence string
-		if err := rows.Scan(&oc.ID, &oc.Kind, &oc.Direction, &oc.Status, &oc.Deadline,
-			&oc.InternalDeadline, &oc.OwnerOrgID, &oc.OwnerOrgName, &oc.RecipientTotal,
+		if err := rows.Scan(&oc.ID, &oc.Kind, &oc.Direction, &oc.Status, &oc.Deadline, &oc.DeadlineTime,
+			&oc.InternalDeadline, &oc.InternalDeadlineTime, &oc.OwnerOrgID, &oc.OwnerOrgName, &oc.RecipientTotal,
 			&prev, &series, &periodic, &cadence); err != nil {
 			return nil, err
 		}
@@ -624,7 +689,7 @@ func (s *Store) ReassignOrphanedCase(actorID, caseID, targetUserID int64) error 
 	if err != nil {
 		return err
 	}
-	if err := auditTx(tx, actorID, "case.reassigned", "case", caseID,
+	if err := s.auditTx(tx, actorID, "case.reassigned", "case", caseID,
 		fmt.Sprintf("取りまとめ部署「%s」に有効な担当者がいないため、管理者が案件を「%s」へ移管（担当者：%s）",
 			oldName, target.OrgName, target.Name)); err != nil {
 		return err

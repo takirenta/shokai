@@ -53,17 +53,20 @@ var ErrDeadlineUnchanged = errors.New("deadline unchanged")
 // change (everything except status, questions, recipients and the
 // deadline, which have their own paths).
 type CaseBasics struct {
-	Title            string
-	Description      string
-	Basis            string // 根拠 (C-02)
-	DocNumber        string // 文書番号 (C-02)
-	SentDate         string // 発出日； "" clears it
-	OwnerUserID      int64  // 担当者； 0 clears it
-	ApproverUserID   int64  // 承認者 (C-02); 0 clears it
-	IsPeriodic       bool   // legacy flag: true with no Cadence means annual
-	Cadence          string
-	InternalDeadline string
-	ResponseMethod   string
+	Title                string
+	Description          string
+	Basis                string // 根拠 (C-02)
+	DocNumber            string // 文書番号 (C-02)
+	SentDate             string // 発出日； "" clears it
+	OwnerUserID          int64  // 担当者； 0 clears it
+	ApproverUserID       int64  // 承認者 (C-02); 0 clears it
+	IsPeriodic           bool   // legacy flag: true with no Cadence means annual
+	Cadence              string
+	InternalDeadline     string
+	ResponseMethod       string
+	InternalDeadlineTime string
+	// LinksAllowed nil = keep the case's current choice.
+	LinksAllowed *bool
 }
 
 // UpdateCaseBasics overwrites a case's scalar fields.
@@ -98,10 +101,19 @@ func (s *Store) UpdateCaseBasics(caseID int64, b CaseBasics) error {
 	if b.InternalDeadline != c.InternalDeadline {
 		anchor = dateAnchorDay(b.InternalDeadline)
 	}
+	internalTime := b.InternalDeadlineTime
+	if b.InternalDeadline == "" || !model.ValidClock(internalTime) {
+		internalTime = ""
+	}
+	links := boolInt(c.LinksAllowed)
+	if b.LinksAllowed != nil {
+		links = boolInt(*b.LinksAllowed)
+	}
 	if _, err := s.db.Exec(`UPDATE cases SET title = ?, description = ?, basis = ?, doc_number = ?,
-			sent_date = ?, internal_deadline = ?, internal_deadline_anchor_day = ?, owner_user_id = ?, approver_user_id = ?, response_method = ?, updated_at = ?
+			sent_date = ?, internal_deadline = ?, internal_deadline_anchor_day = ?, owner_user_id = ?, approver_user_id = ?, response_method = ?,
+			internal_deadline_time = ?, links_allowed = ?, updated_at = ?
 		WHERE id = ?`,
-		b.Title, b.Description, b.Basis, b.DocNumber, sentDate, internalDeadline, anchor, owner, approver, b.ResponseMethod, Now(), caseID); err != nil {
+		b.Title, b.Description, b.Basis, b.DocNumber, sentDate, internalDeadline, anchor, owner, approver, b.ResponseMethod, internalTime, links, Now(), caseID); err != nil {
 		return err
 	}
 	return applyCadence(s.db, c, cadence)
@@ -253,16 +265,28 @@ func (s *Store) ReplaceRecipients(caseID int64, orgIDs []int64) error {
 // updates the case and appends the history row, returning the
 // previous deadline. The reason is mandatory; callers validate it.
 func applyDeadlineChange(tx *sql.Tx, caseID int64, newDeadline string, changedBy int64, reason, source string, extReqID int64) (string, error) {
-	var old string
-	if err := tx.QueryRow(`SELECT COALESCE(deadline, '') FROM cases WHERE id = ?`, caseID).Scan(&old); err != nil {
+	// Date-only path (extension approval): the stated time stays.
+	var clock string
+	if err := tx.QueryRow(`SELECT deadline_time FROM cases WHERE id = ?`, caseID).Scan(&clock); err != nil {
 		return "", err
+	}
+	return applyDeadlineChangeTime(tx, caseID, newDeadline, clock, changedBy, reason, source, extReqID)
+}
+
+func applyDeadlineChangeTime(tx *sql.Tx, caseID int64, newDeadline, newTime string, changedBy int64, reason, source string, extReqID int64) (string, error) {
+	var old, oldTime string
+	if err := tx.QueryRow(`SELECT COALESCE(deadline, ''), deadline_time FROM cases WHERE id = ?`, caseID).Scan(&old, &oldTime); err != nil {
+		return "", err
+	}
+	if newDeadline == "" || !model.ValidClock(newTime) {
+		newTime = ""
 	}
 	var nd any
 	if newDeadline != "" {
 		nd = newDeadline
 	}
-	if _, err := tx.Exec(`UPDATE cases SET deadline = ?, deadline_anchor_day = ?, updated_at = ? WHERE id = ?`,
-		nd, dateAnchorDay(newDeadline), Now(), caseID); err != nil {
+	if _, err := tx.Exec(`UPDATE cases SET deadline = ?, deadline_time = ?, deadline_anchor_day = ?, updated_at = ? WHERE id = ?`,
+		nd, newTime, dateAnchorDay(newDeadline), Now(), caseID); err != nil {
 		return "", err
 	}
 	var changer, ext any
@@ -273,9 +297,9 @@ func applyDeadlineChange(tx *sql.Tx, caseID int64, newDeadline string, changedBy
 		ext = extReqID
 	}
 	if _, err := tx.Exec(`INSERT INTO deadline_changes
-			(case_id, old_deadline, new_deadline, changed_by, reason, source, extension_request_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		caseID, old, newDeadline, changer, reason, source, ext); err != nil {
+			(case_id, old_deadline, new_deadline, changed_by, reason, source, extension_request_id, old_deadline_time, new_deadline_time)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		caseID, old, newDeadline, changer, reason, source, ext, oldTime, newTime); err != nil {
 		return "", err
 	}
 	return old, nil
@@ -285,19 +309,32 @@ func applyDeadlineChange(tx *sql.Tx, caseID int64, newDeadline string, changedBy
 // sending organization's own action), recording the reason and the
 // before/after values (D-05).
 func (s *Store) ChangeDeadline(caseID int64, newDeadline string, changedBy int64, reason string) (string, error) {
+	c, err := s.GetCase(caseID)
+	if err != nil {
+		return "", err
+	}
+	return s.ChangeDeadlineWithTime(caseID, newDeadline, c.DeadlineTime, changedBy, reason)
+}
+
+// ChangeDeadlineWithTime is ChangeDeadline including the stated
+// time; a time-only change is a real change with a history row.
+func (s *Store) ChangeDeadlineWithTime(caseID int64, newDeadline, newTime string, changedBy int64, reason string) (string, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
-	var current string
-	if err := tx.QueryRow(`SELECT COALESCE(deadline, '') FROM cases WHERE id = ?`, caseID).Scan(&current); err != nil {
+	var current, currentTime string
+	if err := tx.QueryRow(`SELECT COALESCE(deadline, ''), deadline_time FROM cases WHERE id = ?`, caseID).Scan(&current, &currentTime); err != nil {
 		return "", err
 	}
-	if current == newDeadline {
+	if newDeadline == "" || !model.ValidClock(newTime) {
+		newTime = ""
+	}
+	if current == newDeadline && currentTime == newTime {
 		return current, ErrDeadlineUnchanged
 	}
-	old, err := applyDeadlineChange(tx, caseID, newDeadline, changedBy, reason, model.DeadlineChangeDirect, 0)
+	old, err := applyDeadlineChangeTime(tx, caseID, newDeadline, newTime, changedBy, reason, model.DeadlineChangeDirect, 0)
 	if err != nil {
 		return "", err
 	}
@@ -310,7 +347,7 @@ func (s *Store) ChangeDeadline(caseID int64, newDeadline string, changedBy int64
 const deadlineChangeSelect = `
 SELECT d.id, d.case_id, d.old_deadline, d.new_deadline, COALESCE(d.changed_by, 0),
        d.reason, d.source, COALESCE(d.extension_request_id, 0), d.created_at,
-       COALESCE(u.name, '')
+       COALESCE(u.name, ''), d.old_deadline_time, d.new_deadline_time
 FROM deadline_changes d
 LEFT JOIN users u ON u.id = d.changed_by`
 
@@ -328,7 +365,7 @@ func (s *Store) ListDeadlineChanges(caseID int64) ([]model.DeadlineChange, error
 		var d model.DeadlineChange
 		var created string
 		if err := rows.Scan(&d.ID, &d.CaseID, &d.OldDeadline, &d.NewDeadline, &d.ChangedBy,
-			&d.Reason, &d.Source, &d.ExtensionRequestID, &created, &d.ChangedByName); err != nil {
+			&d.Reason, &d.Source, &d.ExtensionRequestID, &created, &d.ChangedByName, &d.OldDeadlineTime, &d.NewDeadlineTime); err != nil {
 			return nil, err
 		}
 		d.CreatedAt = ParseTime(created)
