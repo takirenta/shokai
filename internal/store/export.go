@@ -77,14 +77,18 @@ func (s *Store) ListAllAnswers() ([]model.Answer, error) {
 	return out, rows.Err()
 }
 
-// ListAllComments returns every comment in the database, oldest
-// first.
-func (s *Store) ListAllComments() ([]model.Comment, error) {
+// ListAllCaseComments returns every case-level comment in the
+// database, oldest first. Recipient-specific Q&A thread posts are
+// deliberately excluded: each thread is private to the sender and
+// that one recipient organization (M-02), so it must not enter a
+// full export merely because another organization can see the case.
+func (s *Store) ListAllCaseComments() ([]model.Comment, error) {
 	rows, err := s.db.Query(`
 		SELECT c.id, c.case_id, COALESCE(c.author_user_id, 0), c.body, c.created_at,
 		       COALESCE(u.name, '')
 		FROM comments c
 		LEFT JOIN users u ON u.id = c.author_user_id
+		WHERE c.case_recipient_id IS NULL
 		ORDER BY c.id ASC`)
 	if err != nil {
 		return nil, err

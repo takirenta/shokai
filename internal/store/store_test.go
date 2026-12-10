@@ -479,3 +479,23 @@ func TestQuestionDefinitionRoundTrip(t *testing.T) {
 		t.Errorf("untouched question lost fields after edit: %+v", qs2[0])
 	}
 }
+
+func TestListAllCaseCommentsExcludesPrivateThreads(t *testing.T) {
+	st := newTestStore(t)
+	f := newFixture(t, st, model.CaseSent)
+
+	if _, err := st.AddComment(f.caseID, f.senderUser, "案件全体のコメント"); err != nil {
+		t.Fatalf("AddComment: %v", err)
+	}
+	if _, err := st.AddAssignmentComment(f.caseID, f.recipientRowID, f.recipientUser, "当事者だけの質疑"); err != nil {
+		t.Fatalf("AddAssignmentComment: %v", err)
+	}
+
+	comments, err := st.ListAllCaseComments()
+	if err != nil {
+		t.Fatalf("ListAllCaseComments: %v", err)
+	}
+	if len(comments) != 1 || comments[0].Body != "案件全体のコメント" {
+		t.Fatalf("ListAllCaseComments = %+v, want only the case-level comment", comments)
+	}
+}

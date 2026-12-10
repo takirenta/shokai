@@ -431,7 +431,9 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	comments, err := srv.store.ListAllComments()
+	// Case-level comments only. Recipient-specific Q&A threads are
+	// private to their two organizations and are not exported here.
+	comments, err := srv.store.ListAllCaseComments()
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "コメントの取得に失敗しました")
 		return

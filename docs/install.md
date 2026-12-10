@@ -7,7 +7,7 @@ Shokai を庁舎内LANのサーバ1台に導入し、日常運用するための
 ## 1. 前提
 
 - 庁舎内LANに置くサーバ1台（Linux または Windows、常時起動できるもの）
-- サーバには Go やデータベース等の追加ソフトは**不要**です。Shokai は実行ファイル1本で動き、データは SQLite ファイル1つに収まります
+- サーバには Go やデータベース等の追加ソフトは**不要**です。Shokai は実行ファイル1本で動き、データは SQLite ファイルと、同じデータディレクトリ内の `attachments/`（添付ファイル）に収まります
 - 利用者は庁舎内LANにつながったPCのブラウザから使います。インターネット接続は不要です
 - サーバの時計は庁内NTP等で正しい時刻に同期しておいてください（ログインセッションや監査ログの時刻はサーバ時刻を使います）
 
@@ -35,7 +35,7 @@ sudo chown shokai:shokai /var/lib/shokai
 ```
 
 - `/opt/shokai/` … 実行ファイルの置き場所
-- `/var/lib/shokai/` … データディレクトリ。`shokai.db`（データベース本体）がここに作られます
+- `/var/lib/shokai/` … データディレクトリ。`shokai.db`（データベース本体）と、添付ファイル用の `attachments/` がここに作られます
 
 ## 3. 初回起動と初期管理者の作成
 
@@ -120,21 +120,29 @@ sudo -u shokai nohup /opt/shokai/shokai serve -addr :8080 -db /var/lib/shokai/sh
 バックアップとは、次の取得を指します（設計書 §2.3）。
 
 1. **データベースの整合性のある複製**
-2. **データディレクトリ内のその他ファイル**（将来の版で添付ファイル機能が有効になった場合は `attachments/` ディレクトリ全体。現行バージョンでは添付は未実装で、データはすべてデータベースに含まれます）
+2. **データディレクトリ内の `attachments/` ディレクトリ全体**（添付ファイル本体。データベースにはファイル名などのメタデータだけが入ります）
 
 ### 6.1 取得方法
 
 稼働中に取得する場合（推奨）：SQLite のオンラインバックアップで複製を作ります。サーバに `sqlite3` コマンドがある場合:
 
 ```sh
-sqlite3 /var/lib/shokai/shokai.db ".backup '/var/lib/shokai/backups/shokai-20261210.db'"
+mkdir -p /var/lib/shokai/backups/20261210
+sqlite3 /var/lib/shokai/shokai.db ".backup '/var/lib/shokai/backups/20261210/shokai.db'"
+if [ -d /var/lib/shokai/attachments ]; then
+  cp -a /var/lib/shokai/attachments /var/lib/shokai/backups/20261210/
+fi
 ```
 
 `sqlite3` コマンドが無い場合は、**サービスを停止してから**ファイルをコピーしてください:
 
 ```sh
 sudo systemctl stop shokai
-cp /var/lib/shokai/shokai.db /var/lib/shokai/backups/shokai-20261210.db
+mkdir -p /var/lib/shokai/backups/20261210
+cp /var/lib/shokai/shokai.db /var/lib/shokai/backups/20261210/shokai.db
+if [ -d /var/lib/shokai/attachments ]; then
+  cp -a /var/lib/shokai/attachments /var/lib/shokai/backups/20261210/
+fi
 sudo systemctl start shokai
 ```
 
@@ -145,13 +153,13 @@ sudo systemctl start shokai
 - 複製はサーバの外（庁内のファイルサーバ等）にも1世代は置いてください。同じディスク上にしか無いと、ディスク故障で本体と一緒に失われます
 - 毎日1回・世代を分けての取得（例：日次で7世代、週次で4世代）を目安にしてください
 
-補助として、管理者画面の「全データJSONエクスポート」もデータの書き出しになります。ただしこれは移行・参照用の形式であり、復旧には上記のデータベース複製を使ってください。
+補助として、全データJSONエクスポートもデータの書き出しになります。ただし、これは実行した利用者が閲覧できる範囲の移行・参照用形式で、添付ファイル本体は含まれません。復旧には上記のデータベース複製と `attachments/` を使ってください。
 
 ### 6.2 復旧方法
 
 1. サービスを停止する
-2. 現在の `shokai.db` を退避する（例：`shokai.db.broken` に改名）
-3. バックアップした複製を `shokai.db` としてデータディレクトリに戻す（`attachments/` を使っている版ではそちらも戻す）
+2. 現在の `shokai.db` と `attachments/` を退避する（例：`shokai.db.broken`、`attachments.broken` に改名）
+3. 同じ世代のバックアップから `shokai.db` と `attachments/` をデータディレクトリに戻す
 4. サービスを起動し、ログインと案件の表示を確認する
 
 ## 7. アップデート
@@ -166,7 +174,7 @@ sudo systemctl start shokai
 
 1. サービスを停止する
 2. 実行ファイルを旧いもの（`shokai.old`）に戻す
-3. データベースを、手順1で取得した**アップデート前のバックアップ**に戻す（6.2 と同じ手順）
+3. データベースと `attachments/` を、手順1で取得した**アップデート前のバックアップ**に戻す（6.2 と同じ手順）
 4. サービスを起動し、動作を確認する
 
 アップデート後に作成・変更されたデータは、バックアップ時点の状態に戻ります。その点を関係者に周知してから実施してください。
