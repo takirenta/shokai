@@ -67,7 +67,16 @@ func caseFilterFromValues(v url.Values) store.CaseFilter {
 		f.Deadline = dl
 	}
 	f.Review = v.Get("review") != ""
+	f.Waiting = v.Get("waiting") != ""
+	f.Mine = v.Get("mine") != ""
+	f.Consolidating = v.Get("consolidating") != ""
 	f.Today, f.SoonLimit = todayAndSoonLimit()
+	// An explicit due-soon window (the dashboard's 今後14日 link)
+	// overrides the configured default for this request only.
+	if n, err := strconv.Atoi(v.Get("days")); err == nil && n >= 1 && n <= 90 {
+		f.SoonDays = n
+		f.SoonLimit = time.Now().AddDate(0, 0, n).Format("2006-01-02")
+	}
 	return f
 }
 
@@ -95,6 +104,18 @@ func caseFilterValues(f store.CaseFilter) url.Values {
 	}
 	if f.Review {
 		v.Set("review", "1")
+	}
+	if f.Waiting {
+		v.Set("waiting", "1")
+	}
+	if f.Mine {
+		v.Set("mine", "1")
+	}
+	if f.Consolidating {
+		v.Set("consolidating", "1")
+	}
+	if f.SoonDays > 0 {
+		v.Set("days", strconv.Itoa(f.SoonDays))
 	}
 	return v
 }

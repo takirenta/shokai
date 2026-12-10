@@ -16,7 +16,7 @@
       <p class="muted"><span class="badge">{{.KindLabel}}</span> <span class="badge">{{.ResponseMethodLabel}}</span><br>{{.SenderOrgName}}<br>取りまとめ：{{.OwnerOrgName}}{{if .EffectiveDeadline}} ／ 期限 {{.EffectiveDeadline}}{{end}}</p>
       {{if .RecipientTotal}}
       <div class="progress"><div style="width: {{progress .Case}}%"></div></div>
-      <p class="muted">回答 {{.RecipientDone}} / {{.RecipientTotal}} 件</p>
+      <p class="muted">回答 {{.RecipientDone}} / {{.RecipientTotal}} 件{{with .ProgressBreakdown}}<br>{{.}}{{end}}</p>
       {{end}}
       {{if .OwnerName}}<p class="muted">担当：{{.OwnerName}}</p>{{end}}
       {{if .Duplicable}}

@@ -322,6 +322,31 @@ type adminUserEditData struct {
 	Email    string
 	Role     string
 	Disabled bool
+
+	// Watcher inventory （関係者棚卸し, handover_people.go): the cases
+	// this user watches, shown before a unit change so keeping or
+	// dropping the registrations is a decision, never a silent side
+	// effect. WatcherCases holds only the cases the administrator
+	// may read — account management is global, case visibility is
+	// not — and WatcherHidden counts the rest without naming them.
+	// WatcherAction is "" until chosen: a unit change with watchers
+	// present refuses to save without an explicit keep or remove.
+	WatcherCases  []model.Case
+	WatcherHidden int
+	WatcherTotal  int
+	WatcherAction string
+}
+
+// loadWatcherInventory fills the watcher fields of the edit form.
+func (srv *Server) loadWatcherInventory(data *adminUserEditData, targetID int64, actor model.User) error {
+	visible, hidden, err := srv.store.UserWatcherSummary(targetID, actor.OrgID, actor.ID)
+	if err != nil {
+		return err
+	}
+	data.WatcherCases = visible
+	data.WatcherHidden = hidden
+	data.WatcherTotal = len(visible) + hidden
+	return nil
 }
 
 // adminEditUserForm serves GET /admin/users/{id}/edit.
@@ -338,7 +363,7 @@ func (srv *Server) adminEditUserForm(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "組織一覧の取得に失敗しました")
 		return
 	}
-	srv.render(w, r, "admin_user_edit.html", "ユーザーを編集", adminUserEditData{
+	data := adminUserEditData{
 		Orgs:     internalUserOrgs(orgs, target.OrgID),
 		TargetID: target.ID,
 		OrgID:    target.OrgID,
@@ -346,7 +371,12 @@ func (srv *Server) adminEditUserForm(w http.ResponseWriter, r *http.Request) {
 		Email:    target.Email,
 		Role:     model.EffectiveRole(target.Role),
 		Disabled: target.Disabled,
-	})
+	}
+	if err := srv.loadWatcherInventory(&data, target.ID, currentUser(r)); err != nil {
+		fail(w, http.StatusInternalServerError, "関係者の取得に失敗しました")
+		return
+	}
+	srv.render(w, r, "admin_user_edit.html", "ユーザーを編集", data)
 }
 
 // adminUpdateUser handles POST /admin/users/{id}: change of name,
@@ -395,6 +425,11 @@ func (srv *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		Disabled: target.Disabled,
 	}
 	form.OrgID, _ = strconv.ParseInt(r.FormValue("org_id"), 10, 64)
+	form.WatcherAction = r.FormValue("watcher_action")
+	if err := srv.loadWatcherInventory(&form, target.ID, actor); err != nil {
+		fail(w, http.StatusInternalServerError, "関係者の取得に失敗しました")
+		return
+	}
 	renderErr := func(msg string) {
 		form.Error = msg
 		srv.render(w, r, "admin_user_edit.html", "ユーザーを編集", form)
@@ -451,9 +486,30 @@ func (srv *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := srv.store.UpdateUserProfile(target.ID, form.OrgID, form.Name, form.Email, form.Role); err != nil {
+	// A unit change must say what happens to the user's watcher
+	// registrations: watching grants read access across units, so
+	// carrying it into a new unit silently is exactly the trap this
+	// inventory exists to prevent. No default is preselected.
+	removeWatchers := false
+	if orgChanged && form.WatcherTotal > 0 {
+		switch form.WatcherAction {
+		case "keep":
+		case "remove":
+			removeWatchers = true
+		default:
+			renderErr("所属部署を変えるときは、関係者の登録を維持するか外すかを選んでください")
+			return
+		}
+	}
+
+	removedWatchers, err := srv.store.UpdateUserProfileWatchers(target.ID, form.OrgID, form.Name, form.Email, form.Role, removeWatchers)
+	if err != nil {
 		renderErr("ユーザーの更新に失敗しました（このログインIDは既に使われている可能性があります）")
 		return
+	}
+	for _, caseID := range removedWatchers {
+		_ = srv.store.Audit(actor.ID, "case.watcher_remove", "case", caseID,
+			fmt.Sprintf("%s の所属変更に伴い関係者から外した", target.Name))
 	}
 	if roleChanged || orgChanged {
 		_ = srv.store.DeleteSessionsForUser(target.ID, "")
@@ -470,6 +526,13 @@ func (srv *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if orgChanged {
 		changes = append(changes, fmt.Sprintf("所属組織：%s→%s", oldOrgName, orgName))
+	}
+	if orgChanged && form.WatcherTotal > 0 {
+		if removeWatchers {
+			changes = append(changes, fmt.Sprintf("関係者%d件を解除", len(removedWatchers)))
+		} else {
+			changes = append(changes, fmt.Sprintf("関係者%d件を維持", form.WatcherTotal))
+		}
 	}
 	if roleChanged || orgChanged {
 		changes = append(changes, "セッションを無効化")

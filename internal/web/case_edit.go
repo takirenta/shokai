@@ -139,8 +139,21 @@ func (srv *Server) buildEditCaseData(c model.Case, recipients []model.Recipient,
 	for _, rec := range recipients {
 		data.RecipientOrgIDs[rec.OrgID] = true
 	}
+	// The candidates must be exactly what ValidateCaseParties
+	// accepts for the kind, or the screen cannot be saved at all:
+	//   internal          — internal units, the sender excluded;
+	//   external_incoming — internal units, the consolidating unit
+	//                       included (it usually has its own share
+	//                       to answer; the sender is external, so
+	//                       it never appears here);
+	//   external_outgoing — external organizations.
+	// Incoming used to offer external organizations while
+	// validation demanded internal units, which made departments
+	// unaddable and the title and internal deadline uneditable.
+	// An inactive unit already on the case stays listed (and
+	// checked), so a reorganization does not silently drop it.
 	want := model.OrgKindInternal
-	if c.Kind != model.CaseKindInternal {
+	if c.Kind == model.CaseKindExternalOutgoing {
 		want = model.OrgKindExternal
 	}
 	data.Organizations = nil
@@ -294,8 +307,11 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Recipients: outgoing cases only (an incoming case's recipient
-	// is the registering organization itself and does not change).
+	// Recipients of every kind: an incoming case's responsible
+	// departments change here too. ValidateCaseParties enforces the
+	// kind's shape; existing carries the rows already on the case
+	// (sender and consolidating unit included) so inactive ones
+	// survive an edit that keeps them.
 	var recipientOrgs []int64
 	for _, v := range r.Form["recipient_org_id"] {
 		if id, err := strconv.ParseInt(v, 10, 64); err == nil && id > 0 {

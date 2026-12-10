@@ -1,137 +1,196 @@
 package store
 
-import "shokai/internal/model"
+import (
+	"fmt"
+
+	"shokai/internal/model"
+)
 
 // Dashboard queries (S-02, as concretized by J-06). The dashboard
-// has fixed parts (periodic due items are in periodic.go); every query goes through the same
-// U-03 / C-09 visibility scope as the case list (visibility.go), so
-// the dashboard never surfaces a case the user could not open from
-// the list.
+// has fixed parts (periodic due items are in periodic.go); every
+// query goes through the same U-03 / C-09 visibility scope as the
+// case list (visibility.go), so the dashboard never surfaces a case
+// the user could not open from the list.
+//
+// Work sections show open work only. Terminal cases （締切・完了 /
+// 提出済） stay in the case list as the record, but they never sit
+// on the dashboard: after five years the landing page would
+// otherwise be nothing but finished cases, and the ledger would be
+// abandoned for a spreadsheet. The periodic prompts are the one
+// exception — a finished latest edition is exactly what says the
+// next one is due.
+//
+// Every section returns its total alongside the limited rows, so
+// the page can say 全N件中M件 instead of truncating silently. The
+// conditions are shared with the case-list filter (filters.go), so
+// each section's "see all" link lands on the same set.
+
+// DashboardSectionLimit caps each dashboard work section.
+const DashboardSectionLimit = 20
+
+// DashboardUpcomingDays is the dashboard's 今後14日 window. It is
+// fixed at 14 days on purpose, separate from the case list's
+// configurable 期限間近 threshold: the landing page answers "what
+// lands in the next two weeks", whatever that setting says.
+const DashboardUpcomingDays = 14
+
+// deadlineOrder sorts by effective deadline, no-deadline last.
+const deadlineOrder = ` ORDER BY (` + effectiveDeadlineExpr + ` = '') ASC, ` + effectiveDeadlineExpr + ` ASC, c.id DESC`
 
 // PendingCase is a case awaiting approval, with the number of
-// recipients still waiting for the sender's confirmation. The count
-// is only meaningful for outgoing cases; incoming cases in 承認手続き中
-// carry 0.
+// recipients still waiting for the consolidating unit's
+// confirmation. An incoming case in 承認手続き中 with nothing left
+// to confirm carries 0.
 type PendingCase struct {
 	Case    model.Case
 	Pending int
 }
 
-// ListMyCases returns visible cases the user is in charge of: cases
-// they own (owner_user_id) and cases where one of their
-// organization's recipient rows is assigned to them. Ordered by
-// deadline (cases without a deadline last), then newest first.
-func (s *Store) ListMyCases(orgID, userID int64) ([]model.Case, error) {
-	rows, err := s.db.Query(caseSelect+`
-		WHERE `+visibleCaseCondition+`
-		  AND (c.owner_user_id = ?
-		       OR EXISTS (SELECT 1 FROM case_recipients r
-		                  WHERE r.case_id = c.id AND r.assigned_user_id = ?))
-		ORDER BY (COALESCE(c.deadline, '') = '') ASC, c.deadline ASC, c.id DESC
-		LIMIT 20`, orgID, orgID, userID, userID, userID)
+// ActionItem is one 自部署の対応待ち row: the case plus the user's
+// own unit's recipient row, so the dashboard can link straight to
+// that row's submission / answer page and name its assignee (or
+// the lack of one).
+type ActionItem struct {
+	Case      model.Case
+	Recipient model.Recipient
+}
+
+// queryDashboardCases runs one section: the total count of the
+// condition, then the limited rows in deadline order. where is a
+// condition on cases c (without WHERE); args are its arguments.
+func (s *Store) queryDashboardCases(where string, args []any) ([]model.Case, int, error) {
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM cases c WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := s.db.Query(caseSelect+` WHERE `+where+deadlineOrder+fmt.Sprintf(` LIMIT %d`, DashboardSectionLimit), args...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	var out []model.Case
 	for rows.Next() {
 		c, err := scanCase(rows)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		out = append(out, c)
 	}
-	return out, rows.Err()
+	return out, total, rows.Err()
+}
+
+// ListActionWaiting returns the dashboard's first section,
+// 自部署の対応待ち: the user's own unit's recipient rows that still
+// need action (actionWaitingCondition in filters.go — sent /
+// drafting / returned, case neither terminal nor draft, unassigned
+// rows included), in effective-deadline order with no-deadline
+// last. This is the unit's worklist, not the person's: an inquiry
+// nobody has picked up must be visible to everyone in the unit,
+// viewers included (they just cannot submit).
+func (s *Store) ListActionWaiting(orgID int64) ([]ActionItem, int, error) {
+	// One row per recipient row; a unit has at most one row per
+	// case, so this matches the case-list waiting filter's set.
+	where := `c.status NOT IN ` + terminalCaseStatuses + ` AND c.status <> 'draft'
+		AND r.org_id = ? AND r.status IN ('sent', 'drafting', 'returned')`
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM cases c JOIN case_recipients r ON r.case_id = c.id WHERE `+where, orgID).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := s.db.Query(`SELECT c.id, r.id FROM cases c JOIN case_recipients r ON r.case_id = c.id
+		WHERE `+where+deadlineOrder+fmt.Sprintf(` LIMIT %d`, DashboardSectionLimit), orgID)
+	if err != nil {
+		return nil, 0, err
+	}
+	var ids [][2]int64
+	for rows.Next() {
+		var pair [2]int64
+		if err := rows.Scan(&pair[0], &pair[1]); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		ids = append(ids, pair)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, 0, err
+	}
+	rows.Close() // one SQLite connection: finish rows before the lookups
+	out := make([]ActionItem, 0, len(ids))
+	for _, pair := range ids {
+		c, err := s.GetCase(pair[0])
+		if err != nil {
+			return nil, 0, err
+		}
+		rec, err := s.GetRecipient(pair[1])
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, ActionItem{Case: c, Recipient: rec})
+	}
+	return out, total, nil
+}
+
+// ListMyCases returns the user's still-open cases
+// (myOpenCasesCondition): cases they own and cases whose recipient
+// row is assigned to them, terminal cases excluded.
+func (s *Store) ListMyCases(orgID, userID int64) ([]model.Case, int, error) {
+	return s.queryDashboardCases(visibleCaseCondition+` AND `+myOpenCasesCondition,
+		[]any{orgID, orgID, userID, userID, userID})
 }
 
 // ListPendingApprovals returns the cases awaiting approval by the
 // user's side, using the same predicate as the case list's review
-// filter (pendingApprovalCondition in filters.go):
-//   - outgoing cases sent by the user's organization that have
-//     recipients in 回答済 / 確認中 — the sender's confirmation is
-//     the approval step of the 発照会 flow;
-//   - incoming cases in 承認手続き中 addressed to the user's organization
-//     — the internal approval before the answer goes out.
-//
-// Ordered by deadline (no-deadline last), then newest first.
-func (s *Store) ListPendingApprovals(orgID, userID int64) ([]PendingCase, error) {
-	rows, err := s.db.Query(caseSelect+`
-		WHERE `+visibleCaseCondition+`
-		  AND `+pendingApprovalCondition+`
-		ORDER BY (COALESCE(c.deadline, '') = '') ASC, c.deadline ASC, c.id DESC
-		LIMIT 20`, orgID, orgID, userID, orgID, orgID)
+// filter (pendingApprovalCondition in filters.go). Terminal cases
+// are excluded there, so a closed case's answered rows do not keep
+// it in 確認待ち.
+func (s *Store) ListPendingApprovals(orgID, userID int64) ([]PendingCase, int, error) {
+	cases, total, err := s.queryDashboardCases(visibleCaseCondition+` AND `+pendingApprovalCondition,
+		[]any{orgID, orgID, userID, orgID, orgID})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	defer rows.Close()
-	var out []PendingCase
-	for rows.Next() {
-		c, err := scanCase(rows)
-		if err != nil {
-			return nil, err
+	out := make([]PendingCase, 0, len(cases))
+	for _, c := range cases {
+		item := PendingCase{Case: c}
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM case_recipients WHERE case_id=? AND status IN ('answered','reviewing')`, c.ID).Scan(&item.Pending); err != nil {
+			return nil, 0, err
 		}
-		out = append(out, PendingCase{Case: c})
+		out = append(out, item)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	rows.Close() // one SQLite connection: finish rows before count queries
-	for i := range out {
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM case_recipients WHERE case_id=? AND status IN ('answered','reviewing')`, out[i].Case.ID).Scan(&out[i].Pending); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
+	return out, total, nil
 }
 
-// ListDeadlineCases returns visible, still-open cases whose
-// deadline is overdue or near: deadline <= soonLimit (an ISO date),
-// which covers both overdue (deadline < today) and due-soon cases.
-// Overdue is a derived display state, never a stored status (D-02).
-// Terminal cases （締切・完了 / 回答済） are excluded — no work is
-// pending on them. Ordered by deadline, nearest first.
-func (s *Store) ListDeadlineCases(orgID, userID int64, soonLimit string) ([]model.Case, error) {
-	rows, err := s.db.Query(caseSelect+`
-		WHERE `+visibleCaseCondition+`
-		  AND (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) <> '' AND (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) <= ?
-		  AND c.status NOT IN `+terminalCaseStatuses+`
-		ORDER BY (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) ASC, c.id DESC
-		LIMIT 20`, orgID, orgID, userID, soonLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []model.Case
-	for rows.Next() {
-		c, err := scanCase(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
+// ListOverdueCases returns visible, still-open cases whose
+// effective deadline is before today (an ISO date). Overdue is a
+// derived display state, never a stored status (D-02).
+func (s *Store) ListOverdueCases(orgID, userID int64, today string) ([]model.Case, int, error) {
+	return s.queryDashboardCases(visibleCaseCondition+`
+		AND `+effectiveDeadlineExpr+` <> '' AND `+effectiveDeadlineExpr+` < ?
+		AND c.status NOT IN `+terminalCaseStatuses,
+		[]any{orgID, orgID, userID, today})
 }
 
-// ListSentProgress returns the outgoing cases sent by the user's
-// organization, newest first, for the dashboard's progress summary
-// （発照会の進捗要約）. The sender organization is by construction
-// involved in these cases, so they are inside the visibility scope.
-func (s *Store) ListSentProgress(orgID int64) ([]model.Case, error) {
-	rows, err := s.db.Query(caseSelect+`
-		WHERE c.owner_org_id = ?
-		ORDER BY c.id DESC
-		LIMIT 20`, orgID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []model.Case
-	for rows.Next() {
-		c, err := scanCase(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
+// ListUpcomingCases returns visible, still-open cases whose
+// effective deadline falls in [today, limit] — the dashboard's
+// 今後14日 (the caller passes today + DashboardUpcomingDays).
+// Overdue cases are their own section, never mixed in here: one
+// list where last month's misses bury next week's deadlines helps
+// nobody.
+func (s *Store) ListUpcomingCases(orgID, userID int64, today, limit string) ([]model.Case, int, error) {
+	return s.queryDashboardCases(visibleCaseCondition+`
+		AND `+effectiveDeadlineExpr+` <> '' AND `+effectiveDeadlineExpr+` >= ? AND `+effectiveDeadlineExpr+` <= ?
+		AND c.status NOT IN `+terminalCaseStatuses,
+		[]any{orgID, orgID, userID, today, limit})
+}
+
+// ListSentProgress returns the still-open cases consolidated by the
+// user's organization, in effective-deadline order, for the
+// dashboard's progress summary （取りまとめ案件の進捗要約）. Closed and
+// submitted cases drop out: their progress is history, readable in
+// the case list. Drafts stay — issuing them is open work. The
+// consolidating unit is by construction involved in these cases,
+// so they are inside the visibility scope.
+func (s *Store) ListSentProgress(orgID int64) ([]model.Case, int, error) {
+	return s.queryDashboardCases(`c.owner_org_id = ? AND c.status NOT IN `+terminalCaseStatuses,
+		[]any{orgID})
 }

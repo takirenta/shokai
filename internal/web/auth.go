@@ -129,7 +129,10 @@ func (srv *Server) authenticate(next http.Handler) http.Handler {
 		}
 		sess, user, ok := srv.sessionUser(w, r)
 		if !ok {
-			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			// A pasted link to a case survives the login wall
+			// (return_to.go); anything that is not one of this
+			// application's GET pages just goes to /login.
+			http.Redirect(w, r, withNext("/login", requestReturnTo(r)), http.StatusSeeOther)
 			return
 		}
 		if r.Method == http.MethodPost && !validCSRF(r, sess.CSRFToken) {
@@ -138,7 +141,7 @@ func (srv *Server) authenticate(next http.Handler) http.Handler {
 		}
 		r = withAuthCtx(r, user, sess.CSRFToken, sess.ID)
 		if user.MustChangePassword && r.URL.Path != "/password" && r.URL.Path != "/logout" {
-			http.Redirect(w, r, "/password", http.StatusSeeOther)
+			http.Redirect(w, r, withNext("/password", requestReturnTo(r)), http.StatusSeeOther)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -315,15 +318,17 @@ func (l *loginLimiter) reset(key string) {
 type loginData struct {
 	Error     string
 	CSRFToken string
+	Next      string // validated return-to (return_to.go), may be ""
 }
 
 // loginForm serves GET /login.
 func (srv *Server) loginForm(w http.ResponseWriter, r *http.Request) {
+	next := safeReturnTo(r.URL.Query().Get("next"))
 	if currentUser(r).ID > 0 {
-		http.Redirect(w, r, "/dashboard", http.StatusSeeOther)
+		http.Redirect(w, r, returnOrDashboard(next), http.StatusSeeOther)
 		return
 	}
-	srv.renderLogin(w, loginData{CSRFToken: csrfToken(r)})
+	srv.renderLogin(w, loginData{CSRFToken: csrfToken(r), Next: next})
 }
 
 func (srv *Server) renderLogin(w http.ResponseWriter, data loginData) {
@@ -344,10 +349,13 @@ func (srv *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	loginID := strings.TrimSpace(r.FormValue("login_id"))
 	password := r.FormValue("password")
+	// Re-validated here, never trusted from the form: the hidden
+	// field is as attacker-controllable as the query was.
+	next := safeReturnTo(r.FormValue("next"))
 	key := loginKey(loginID, r)
 
 	failLogin := func(msg string) {
-		srv.renderLogin(w, loginData{Error: msg, CSRFToken: csrfToken(r)})
+		srv.renderLogin(w, loginData{Error: msg, CSRFToken: csrfToken(r), Next: next})
 	}
 	if srv.limiter.locked(key) {
 		failLogin("ログイン試行が続いたため、一時的にロックされています。しばらく待ってから再度お試しください")
@@ -382,10 +390,10 @@ func (srv *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = srv.store.Audit(user.ID, "auth.login", "user", user.ID, "ログイン")
 	if user.MustChangePassword {
-		http.Redirect(w, r, "/password", http.StatusSeeOther)
+		http.Redirect(w, r, withNext("/password", next), http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, "/dashboard", http.StatusSeeOther)
+	http.Redirect(w, r, returnOrDashboard(next), http.StatusSeeOther)
 }
 
 // logout handles POST /logout: the server-side session is destroyed
@@ -404,19 +412,22 @@ func (srv *Server) logout(w http.ResponseWriter, r *http.Request) {
 
 type passwordData struct {
 	Error string
+	Next  string // validated return-to carried through a forced change
 }
 
 // passwordForm serves GET /password (change password).
 func (srv *Server) passwordForm(w http.ResponseWriter, r *http.Request) {
-	srv.render(w, r, "password.html", "パスワード変更", passwordData{})
+	srv.render(w, r, "password.html", "パスワード変更",
+		passwordData{Next: safeReturnTo(r.URL.Query().Get("next"))})
 }
 
 // changePassword handles POST /password. On success the session is
 // reissued and all other sessions of the user are dropped (§3.3).
 func (srv *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
+	nextPage := safeReturnTo(r.FormValue("next"))
 	renderErr := func(msg string) {
-		srv.render(w, r, "password.html", "パスワード変更", passwordData{Error: msg})
+		srv.render(w, r, "password.html", "パスワード変更", passwordData{Error: msg, Next: nextPage})
 	}
 	current := r.FormValue("current_password")
 	next := r.FormValue("new_password")
@@ -453,7 +464,7 @@ func (srv *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = srv.store.Audit(user.ID, "auth.password_change", "user", user.ID, "パスワードを変更")
-	http.Redirect(w, r, "/dashboard", http.StatusSeeOther)
+	http.Redirect(w, r, returnOrDashboard(nextPage), http.StatusSeeOther)
 }
 
 // --- DEV ONLY user switcher (SHOKAI_DEV_AUTH=1) -------------------------

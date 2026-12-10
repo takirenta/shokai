@@ -29,6 +29,7 @@
     {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
     <form method="post" action="/login">
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      {{if .Next}}<input type="hidden" name="next" value="{{.Next}}">{{end}}
       <label for="login_id">ログインID（メールアドレス）</label>
       <input type="text" id="login_id" name="login_id" autocomplete="username" required>
       <label for="password">パスワード</label>

@@ -244,7 +244,47 @@ type Case struct {
 	OwnerName      string
 	ApproverName   string
 	RecipientTotal int
-	RecipientDone  int // answered + done
+	// RecipientDone is the progress-bar numerator: answered +
+	// reviewing + done, i.e. everyone who has submitted and has
+	// not been sent back. Reviewing must be in it — otherwise a
+	// submission the consolidating unit starts checking would
+	// make the bar move backwards. A return does move it back,
+	// deliberately: that recipient has to submit again.
+	RecipientDone int
+
+	// Progress buckets (filled by the same store query as the two
+	// counts above, so every case list can show the breakdown).
+	// Not-sent rows of a draft count as unsubmitted: the five
+	// buckets always add up to RecipientTotal.
+	ProgressUnsubmitted int // not_sent + sent + drafting （未提出）
+	ProgressSubmitted   int // answered （提出済み）
+	ProgressReviewing   int // reviewing （確認中）
+	ProgressReturned    int // returned （差し戻し）
+	ProgressCompleted   int // done （完了）
+}
+
+// ProgressBreakdown is the compact one-line breakdown shown next
+// to the progress bar, e.g. "未提出2・提出済み1・確認中1・差し戻し1・完了1".
+// Zero buckets are omitted; a case with no recipients (or one built
+// by hand without the counts) returns "".
+func (c Case) ProgressBreakdown() string {
+	parts := []struct {
+		label string
+		n     int
+	}{
+		{"未提出", c.ProgressUnsubmitted},
+		{"提出済み", c.ProgressSubmitted},
+		{"確認中", c.ProgressReviewing},
+		{"差し戻し", c.ProgressReturned},
+		{"完了", c.ProgressCompleted},
+	}
+	var out []string
+	for _, p := range parts {
+		if p.n > 0 {
+			out = append(out, fmt.Sprintf("%s%d", p.label, p.n))
+		}
+	}
+	return strings.Join(out, "・")
 }
 
 // IsPeriodicCase reports whether the case is periodic for display
@@ -510,15 +550,16 @@ type Comment struct {
 // Notification kinds (requirement N-01). The event → recipients
 // mapping is fixed; there is no per-user configuration.
 const (
-	NotifyCaseSent         = "case_sent"           // 照会が発出された
-	NotifyAnswerSubmitted  = "answer_submitted"    // 回答が提出された
-	NotifyAnswerReturned   = "answer_returned"     // 回答が差し戻された
-	NotifyRecipientDone    = "recipient_done"      // 確認が完了した
-	NotifyComment          = "comment"             // 案件コメントが投稿された
-	NotifyThreadComment    = "thread_comment"      // 質疑スレッドに投稿された
-	NotifyDeadlineReminder = "deadline_reminder"   // 期限リマインド（別機能が生成）
-	NotifyExtensionAsked   = "extension_requested" // 延長依頼が提出された
-	NotifyExtensionDecided = "extension_decided"   // 延長依頼が承認／却下された
+	NotifyCaseSent          = "case_sent"           // 照会が発出された
+	NotifyAnswerSubmitted   = "answer_submitted"    // 回答が提出された
+	NotifyAnswerReturned    = "answer_returned"     // 回答が差し戻された
+	NotifyRecipientDone     = "recipient_done"      // 確認が完了した
+	NotifyComment           = "comment"             // 案件コメントが投稿された
+	NotifyThreadComment     = "thread_comment"      // 質疑スレッドに投稿された
+	NotifyDeadlineReminder  = "deadline_reminder"   // 期限リマインド（別機能が生成）
+	NotifyExtensionAsked    = "extension_requested" // 延長依頼が提出された
+	NotifyExtensionDecided  = "extension_decided"   // 延長依頼が承認／却下された
+	NotifyAssignmentChanged = "assignment_changed"  // 案件担当者・担当先担当者が変更された
 )
 
 // NotificationKindLabel returns the Japanese label for a
@@ -543,6 +584,8 @@ func NotificationKindLabel(kind string) string {
 		return "延長依頼"
 	case NotifyExtensionDecided:
 		return "延長依頼の決定"
+	case NotifyAssignmentChanged:
+		return "担当者変更"
 	}
 	return kind
 }

@@ -18,6 +18,18 @@
       <option value="staff" {{if eq .Data.Role "staff"}}selected{{end}}>利用者</option>
       <option value="viewer" {{if eq .Data.Role "viewer"}}selected{{end}}>閲覧者</option>
     </select>
+    {{if .Data.WatcherTotal}}
+    <fieldset>
+      <legend>関係者として登録されている案件（{{.Data.WatcherTotal}} 件）</legend>
+      {{range .Data.WatcherCases}}
+      <p><a href="/cases/{{.ID}}">{{.Title}}</a> <span class="uid">{{.UID}}</span></p>
+      {{end}}
+      {{if .Data.WatcherHidden}}<p class="muted">ほかに、あなたが閲覧できない案件が {{.Data.WatcherHidden}} 件あります（件名は表示しません）。</p>{{end}}
+      <p class="muted">関係者は部署をまたいで案件を読めます。所属部署を変えるときは、この登録をどうするか必ず選んでください。所属を変えないときは、この選択は使われません。</p>
+      <label style="font-weight:normal"><input type="radio" name="watcher_action" value="keep" {{if eq .Data.WatcherAction "keep"}}checked{{end}}> 関係者の登録を維持する（新しい部署でも上の案件を読めます）</label>
+      <label style="font-weight:normal"><input type="radio" name="watcher_action" value="remove" {{if eq .Data.WatcherAction "remove"}}checked{{end}}> 関係者の登録をすべて外す</label>
+    </fieldset>
+    {{end}}
     {{if .Data.Disabled}}<p class="muted">このアカウントは現在無効化されています。</p>{{end}}
     <p class="muted">役割または所属部署を変更すると、その利用者のログイン中セッションは無効化され、再ログインが必要になります。パスワードはここでは変更できません（再発行はユーザー一覧の「パスワード再発行」から行ってください）。</p>
     <p>

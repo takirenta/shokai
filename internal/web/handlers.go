@@ -1,6 +1,7 @@
 package web
 
 import (
+	"errors"
 	"fmt"
 	"mime/multipart"
 	"net/http"
@@ -544,7 +545,20 @@ type caseDetailData struct {
 	Editions          []model.Case
 	LinkCandidates    []model.Case
 	CanManagePeriodic bool
+	// InternalUsers are the enabled workers who may be named as a
+	// recipient row's assignee from this page: every internal unit's
+	// for the consolidating unit, only the viewer's own unit's for a
+	// recipient setting its own row. OwnerCandidates are the
+	// consolidating unit's enabled workers. OwnerInvalid /
+	// AssigneeInvalid mark a current holder who is no longer an
+	// eligible candidate (disabled, moved away, viewer), so the
+	// forms can show them as 要確認 instead of silently defaulting
+	// to 未指定 (see handover_people.go).
 	InternalUsers     []model.User
+	OwnerCandidates   []model.User
+	OwnerInvalid      bool
+	AssigneeInvalid   map[int64]bool
+	CanWork           bool
 	CanManageCase     bool
 	Submissions       map[int64][]model.Submission
 	LatestSubmissions map[int64]*model.Submission
@@ -600,13 +614,42 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	data.CanManageCase = hasRole(user, model.RoleAdmin, model.RoleStaff) && caseOwnedByOrg(c, nil, user.OrgID)
+	data.CanWork = hasRole(user, model.RoleAdmin, model.RoleStaff)
 	if data.CanManageCase {
 		handoff := buildHandoffTexts(c, recipients, caseAbsoluteURL(r, c.ID))
 		data.Handoff = &handoff
-		users, _ := srv.store.ListUsers()
-		for _, u := range users {
-			if model.EffectiveRole(u.Role) != model.RoleViewer {
+	}
+	// Assignee and owner candidates (handover_people.go). The
+	// consolidating unit may name any internal row's assignee; a
+	// recipient unit may name its own row's, so it is offered only
+	// its own people. Disabled accounts are never candidates.
+	if data.CanWork && (data.CanManageCase || data.MyRecipient != nil) {
+		workers, _ := srv.store.ListEnabledWorkers()
+		for _, u := range workers {
+			if data.CanManageCase || u.OrgID == user.OrgID {
 				data.InternalUsers = append(data.InternalUsers, u)
+			}
+			if data.CanManageCase && u.OrgID == user.OrgID {
+				data.OwnerCandidates = append(data.OwnerCandidates, u)
+			}
+		}
+		// A holder outside the candidate set of their unit — disabled,
+		// moved away, or a viewer. Eligibility alone is not enough:
+		// an enabled worker of another unit is still the wrong name
+		// on this unit's work.
+		inUnit := func(userID, orgID int64) bool {
+			for _, u := range workers {
+				if u.ID == userID && u.OrgID == orgID {
+					return true
+				}
+			}
+			return false
+		}
+		data.OwnerInvalid = data.CanManageCase && c.OwnerUserID > 0 && !inUnit(c.OwnerUserID, user.OrgID)
+		data.AssigneeInvalid = map[int64]bool{}
+		for _, rec := range recipients {
+			if rec.AssignedUserID > 0 && !inUnit(rec.AssignedUserID, rec.OrgID) {
+				data.AssigneeInvalid[rec.ID] = true
 			}
 		}
 	}
@@ -1446,6 +1489,15 @@ func answerAuditText(data answerData, action string) string {
 	return fmt.Sprintf("%s が回答を%s", data.Recipient.OrgName, action)
 }
 
+// assignRecipient handles POST /cases/{id}/recipients/{rid}/assign:
+// set or clear one internal recipient row's assignee. Two units may
+// do it — the consolidating unit, and the recipient unit itself for
+// its own row, because who answers inside a unit is that unit's
+// decision and its April transfers are invisible to the sender.
+// Anyone else, watchers included, gets a 404. External rows have no
+// assignee: nobody there logs in. The assignee must be an enabled
+// worker of the recipient unit. The change is audit-logged against
+// the case (its activity stream) and the new assignee is notified.
 func (srv *Server) assignRecipient(w http.ResponseWriter, r *http.Request) {
 	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
@@ -1454,30 +1506,59 @@ func (srv *Server) assignRecipient(w http.ResponseWriter, r *http.Request) {
 	rid, _ := pathID(r, "rid")
 	user := currentUser(r)
 	c, err := srv.store.GetCaseInvolved(caseID, user.OrgID)
-	if err != nil || !caseOwnedByOrg(c, nil, user.OrgID) {
-		fail(w, 404, "案件が見つかりません")
+	if err != nil {
+		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
 	}
 	rec, err := srv.store.GetRecipient(rid)
-	if err != nil || rec.CaseID != caseID || rec.OrgKind != model.OrgKindInternal {
-		fail(w, 404, "宛先が見つかりません")
+	if err != nil || rec.CaseID != caseID || rec.OrgKind != model.OrgKindInternal ||
+		(!caseOwnedByOrg(c, nil, user.OrgID) && rec.OrgID != user.OrgID) {
+		fail(w, http.StatusNotFound, "宛先が見つかりません")
 		return
 	}
 	_ = r.ParseForm()
-	uid, _ := strconv.ParseInt(r.FormValue("assigned_user_id"), 10, 64)
+	raw := r.FormValue("assigned_user_id")
+	if raw == "current" {
+		// Placeholder for a current assignee who is no longer an
+		// eligible candidate; submitting it changes nothing.
+		http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
+		return
+	}
+	uid, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || uid < 0 {
+		fail(w, http.StatusBadRequest, "担当部署の担当者を選んでください")
+		return
+	}
+	if uid == rec.AssignedUserID {
+		http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
+		return
+	}
 	name := "未指定"
 	if uid > 0 {
-		u, err := srv.store.GetUser(uid)
-		if err != nil || u.OrgID != rec.OrgID || model.EffectiveRole(u.Role) == model.RoleViewer {
-			fail(w, 400, "担当部署の担当者を選んでください")
+		u, err := srv.store.EligibleWorker(uid, rec.OrgID)
+		if errors.Is(err, store.ErrInvalidPerson) {
+			fail(w, http.StatusBadRequest, "担当者は、担当部署の有効な利用者から選んでください")
+			return
+		}
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "利用者の確認に失敗しました")
 			return
 		}
 		name = u.Name
 	}
 	if err := srv.store.AssignRecipientUser(rid, uid); err != nil {
-		fail(w, 500, "担当者の保存に失敗しました")
+		fail(w, http.StatusInternalServerError, "担当者の保存に失敗しました")
 		return
 	}
-	_ = srv.store.Audit(user.ID, "recipient.assign", "case", caseID, fmt.Sprintf("%s の担当者を%sに設定", rec.OrgName, name))
-	http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), 303)
+	oldName := rec.AssignedUserName
+	if oldName == "" {
+		oldName = "未指定"
+	}
+	_ = srv.store.Audit(user.ID, "recipient.assign", "case", caseID,
+		fmt.Sprintf("%s の担当者を変更：%s→%s", rec.OrgName, oldName, name))
+	if uid > 0 {
+		srv.notifyUsers([]int64{uid}, caseID, notifyAssignmentChanged,
+			fmt.Sprintf("照会「%s」の%sの担当者があなたに変更されました", c.Title, rec.OrgName), user.ID)
+	}
+	http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
 }

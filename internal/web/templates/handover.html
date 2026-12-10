@@ -1,0 +1,100 @@
+{{define "handoverTable"}}
+<table>
+  <tr><th>役割</th><th>案件</th><th>状態</th><th>担当者</th><th>期限</th></tr>
+  {{range .}}
+  <tr>
+    <td>{{.RoleLabel}}</td>
+    <td><a data-kbd-item href="/cases/{{.Case.ID}}">{{.Case.Title}}</a><br><span class="uid">{{.Case.UID}}</span>
+      <span class="muted">{{.Case.KindLabel}}{{if .Case.CadenceLabel}}／{{.Case.CadenceLabel}}{{end}}</span></td>
+    <td>{{.StatusLabel}}{{if .RecipientStatusLabel}}<br><span class="muted">担当先：{{.RecipientStatusLabel}}</span>{{end}}</td>
+    <td>{{if .PersonName}}{{.PersonName}}{{else}}－{{end}}{{if .Problem}}<br><span class="badge returned">{{.Problem}}</span>{{end}}</td>
+    <td>{{if .Case.EffectiveDeadline}}{{.Case.EffectiveDeadline}}{{else}}－{{end}}{{if .Overdue}} <span class="badge returned">期限超過</span>{{end}}</td>
+  </tr>
+  {{else}}
+  <tr><td colspan="5" class="muted">ありません。</td></tr>
+  {{end}}
+</table>
+{{end}}
+
+{{define "content"}}
+<h1>引き継ぎ{{if .Data.UnitName}}（{{.Data.UnitName}}）{{end}}</h1>
+{{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
+{{if .Data.Moved}}<p class="card">開いている案件 {{.Data.Moved}} 件の案件担当者を移管しました。各案件の履歴に残り、新しい担当者に通知しています。</p>{{end}}
+
+<p class="muted">自部署が取りまとめる開いている案件と、自部署が担当先の開いている行の一覧です。人が替わるときに、抱えている仕事と、担当者がいなくなった案件を確かめるためのものです。個人の順位や遅延率は出しません。</p>
+
+<form method="get" action="/handover" class="card">
+  <label>対象</label>
+  <select name="user">
+    <option value="0">自部署全体</option>
+    {{range .Data.People}}
+    <option value="{{.ID}}" {{if and $.Data.Person (eq .ID $.Data.Person.ID)}}selected{{end}}>{{.Name}}{{if .Disabled}}（無効化）{{end}}{{if not .InUnit}}（現在の所属：{{.OrgName}}）{{end}}</option>
+    {{end}}
+  </select>
+  <p class="muted">無効化された人と、別の部署へ移ったあとも自部署の開いている仕事が名前のまま残っている人も選べます。</p>
+  <p>
+    <button class="btn" type="submit">表示する</button>
+    <a class="btn sub" href="/handover/export.csv{{if .Data.Person}}?user={{.Data.Person.ID}}{{end}}">この一覧をCSVで出力</a>
+  </p>
+</form>
+
+{{if .Data.Confirm}}{{$cf := .Data.Confirm}}
+<div class="card">
+  <h2 style="margin-top:0">一括移管の確認</h2>
+  {{if $cf.Cases}}
+  <p><strong>{{$cf.From.Name}}</strong> が案件担当者の、開いている案件 <strong>{{len $cf.Cases}} 件</strong>を <strong>{{$cf.To.Name}}</strong> に移管します。締切・完了と提出済の案件は移管しません。担当先として回答する行も移管しません（下の一覧から案件ごとに担当者を替えてください）。</p>
+  <table>
+    <tr><th>案件</th><th>状態</th><th>期限</th></tr>
+    {{range $cf.Cases}}
+    <tr><td><a href="/cases/{{.ID}}">{{.Title}}</a><br><span class="uid">{{.UID}}</span></td>
+    <td>{{caseLabel .}}</td><td>{{if .EffectiveDeadline}}{{.EffectiveDeadline}}{{else}}－{{end}}</td></tr>
+    {{end}}
+  </table>
+  <form method="post" action="/handover/transfer">
+    <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+    <input type="hidden" name="from_user_id" value="{{$cf.From.ID}}">
+    <input type="hidden" name="to_user_id" value="{{$cf.To.ID}}">
+    <input type="hidden" name="expected" value="{{len $cf.Cases}}">
+    <label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> 上の {{len $cf.Cases}} 件を {{$cf.To.Name}} に移管します</label>
+    <p><button class="btn" type="submit">一括移管する</button>
+    <a class="btn sub" href="/handover?user={{$cf.From.ID}}">やめる</a></p>
+  </form>
+  {{else}}
+  <p class="muted">{{$cf.From.Name}} が案件担当者の開いている案件はありません。移管するものはありません。</p>
+  {{end}}
+</div>
+{{end}}
+
+{{if and .Data.Person .Data.CanWork .Data.Owned .Data.Targets (not .Data.Confirm)}}
+<div class="card">
+  <h2 style="margin-top:0">開いている案件の一括移管</h2>
+  <p class="muted">{{.Data.Person.Name}} が案件担当者の開いている案件（{{len .Data.Owned}} 件）を、自部署の別の人にまとめて移管します。実行の前に、対象案件の確認画面が出ます。</p>
+  <form method="get" action="/handover">
+    <input type="hidden" name="user" value="{{.Data.Person.ID}}">
+    <label>移管先</label>
+    <select name="transfer_to">
+      {{range .Data.Targets}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+    </select>
+    <p><button class="btn" type="submit">移管内容を確認する</button></p>
+  </form>
+</div>
+{{end}}
+
+<h2>担当者の要確認（{{len .Data.Problems}} 件）</h2>
+<p class="muted">担当者が未指定、無効化、別の部署、または閲覧者のまま開いている仕事です。</p>
+{{template "handoverTable" .Data.Problems}}
+
+<h2>期限超過（{{len .Data.Overdue}} 件）</h2>
+{{template "handoverTable" .Data.Overdue}}
+
+<h2>下書きの定期案件（{{len .Data.DraftPeriodic}} 件）</h2>
+<p class="muted">まだ発出していない定期照会です。引き継ぎで落ちやすいので分けて出します。</p>
+{{template "handoverTable" .Data.DraftPeriodic}}
+
+<h2>開いている案件・取りまとめ担当（{{len .Data.Owned}} 件）</h2>
+{{template "handoverTable" .Data.Owned}}
+
+<h2>開いている担当先（{{len .Data.Assigned}} 件）</h2>
+<p class="muted">自部署が担当先の行です。完了した行と、まだ発出されていない下書きは含みません。回答済・確認中の行は、差し戻しがありうるので残します。</p>
+{{template "handoverTable" .Data.Assigned}}
+{{end}}

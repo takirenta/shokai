@@ -39,6 +39,10 @@
     <option value="soon" {{if eq .Data.Filter.Deadline "soon"}}selected{{end}}>期限間近のみ</option>
   </select>
   <label><input type="checkbox" name="review" value="1" {{if .Data.Filter.Review}}checked{{end}}> 確認待ち・承認手続き中のみ</label>
+  {{if .Data.Filter.Waiting}}<input type="hidden" name="waiting" value="1">{{end}}
+  {{if .Data.Filter.Mine}}<input type="hidden" name="mine" value="1">{{end}}
+  {{if .Data.Filter.Consolidating}}<input type="hidden" name="consolidating" value="1">{{end}}
+  {{if .Data.Filter.SoonDays}}<input type="hidden" name="days" value="{{.Data.Filter.SoonDays}}">{{end}}
   <p>
     <button class="btn" type="submit">絞り込む</button>
     <a href="/cases">条件をクリア</a>
@@ -74,6 +78,10 @@
     <input type="hidden" name="owner" value="{{if .Data.Filter.OwnerUserID}}{{.Data.Filter.OwnerUserID}}{{end}}">
     <input type="hidden" name="deadline" value="{{.Data.Filter.Deadline}}">
     {{if .Data.Filter.Review}}<input type="hidden" name="review" value="1">{{end}}
+  {{if .Data.Filter.Waiting}}<input type="hidden" name="waiting" value="1">{{end}}
+  {{if .Data.Filter.Mine}}<input type="hidden" name="mine" value="1">{{end}}
+  {{if .Data.Filter.Consolidating}}<input type="hidden" name="consolidating" value="1">{{end}}
+  {{if .Data.Filter.SoonDays}}<input type="hidden" name="days" value="{{.Data.Filter.SoonDays}}">{{end}}
     <label>現在の条件を保存</label>
     <input type="text" name="name" placeholder="フィルタ名（例：今週期限の未回答）">
     <label><input type="checkbox" name="shared" value="1"> 部署内で共有する</label>
@@ -104,7 +112,7 @@
     <td>
       {{if .RecipientTotal}}
       <div class="progress"><div style="width: {{progress .Case}}%"></div></div>
-      <span class="muted">{{.RecipientDone}} / {{.RecipientTotal}} 件（{{progress .Case}}%）</span>
+      <span class="muted">{{.RecipientDone}} / {{.RecipientTotal}} 件（{{progress .Case}}%）{{with .ProgressBreakdown}}<br>{{.}}{{end}}</span>
       {{else}}<span class="muted">宛先なし</span>{{end}}
     </td>
     <td>{{.OwnerName}}</td>

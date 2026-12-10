@@ -181,8 +181,10 @@ func TestUnauthenticatedRedirectToLogin(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Errorf("unauthenticated GET /cases status = %d, want 303", resp.StatusCode)
 	}
-	if loc := resp.Header.Get("Location"); loc != "/login" {
-		t.Errorf("unauthenticated GET /cases Location = %q, want /login", loc)
+	// The page asked for rides along as the login return-to
+	// (return_to_test.go covers the validation).
+	if loc := resp.Header.Get("Location"); loc != "/login?next=%2Fcases" {
+		t.Errorf("unauthenticated GET /cases Location = %q, want /login?next=%%2Fcases", loc)
 	}
 }
 

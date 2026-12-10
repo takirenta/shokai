@@ -45,10 +45,15 @@ SELECT c.id, c.direction, c.kind, COALESCE(c.owner_org_id,0), c.title, c.descrip
        c.created_at, c.updated_at,
        COALESCE(NULLIF(o.path,''), o.name, ''), COALESCE(o.kind,''), COALESCE(NULLIF(oo.path,''), oo.name, ''), COALESCE(u.name, ''),
        (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id),
-       (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status IN ('answered', 'done')),
+       (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status IN ('answered', 'reviewing', 'done')),
        c.basis, c.doc_number, COALESCE(c.sent_date, ''),
        COALESCE(c.approver_user_id, 0), COALESCE(au.name, ''),
-       COALESCE(c.previous_case_id, 0), COALESCE(c.series_id, 0), c.is_periodic, c.response_method, c.cadence, c.deadline_anchor_day, c.internal_deadline_anchor_day
+       COALESCE(c.previous_case_id, 0), COALESCE(c.series_id, 0), c.is_periodic, c.response_method, c.cadence, c.deadline_anchor_day, c.internal_deadline_anchor_day,
+       (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status IN ('not_sent', 'sent', 'drafting')),
+       (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status = 'answered'),
+       (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status = 'reviewing'),
+       (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status = 'returned'),
+       (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status = 'done')
 FROM cases c
 LEFT JOIN organizations o ON o.id = c.sender_org_id
 LEFT JOIN organizations oo ON oo.id = c.owner_org_id
@@ -63,7 +68,8 @@ func scanCase(row interface{ Scan(...any) error }) (model.Case, error) {
 		&c.OwnerUserID, &c.Deadline, &c.InternalDeadline, &c.Status, &created, &updated,
 		&c.SenderOrgName, &c.SenderOrgKind, &c.OwnerOrgName, &c.OwnerName, &c.RecipientTotal, &c.RecipientDone,
 		&c.Basis, &c.DocNumber, &c.SentDate, &c.ApproverUserID, &c.ApproverName,
-		&c.PreviousCaseID, &c.SeriesID, &periodic, &c.ResponseMethod, &c.Cadence, &c.DeadlineAnchorDay, &c.InternalDeadlineAnchorDay)
+		&c.PreviousCaseID, &c.SeriesID, &periodic, &c.ResponseMethod, &c.Cadence, &c.DeadlineAnchorDay, &c.InternalDeadlineAnchorDay,
+		&c.ProgressUnsubmitted, &c.ProgressSubmitted, &c.ProgressReviewing, &c.ProgressReturned, &c.ProgressCompleted)
 	c.IsPeriodic = periodic != 0
 	c.CreatedAt = ParseTime(created)
 	c.UpdatedAt = ParseTime(updated)
