@@ -6,7 +6,10 @@
 <label>コード（部署コード／外部組織コード）</label><input type="text" name="code" value="{{.Data.Code}}" required>
 <label>親部署（自組織の部署のみ。階層がなければ「なし」）</label><select name="parent_id"><option value="0">なし（最上位）</option>{{$p:=.Data.ParentID}}{{range .Data.Parents}}<option value="{{.ID}}" {{if eq .ID $p}}selected{{end}}>{{.DisplayName}}{{if not .Active}}（廃止）{{end}}</option>{{end}}</select>
 <label>表示順</label><input type="number" name="sort_order" value="{{.Data.SortOrder}}">
-<label><input type="checkbox" name="active" value="1" {{if .Data.Active}}checked{{end}}> 有効（外すと廃止。過去案件には残り、新規割当には出ません）</label>
+<label><input type="checkbox" name="active" value="1" {{if .Data.Active}}checked{{end}}> 有効（部署の廃止は「組織改編・廃止」から行います。再び有効にすると後継部署の記録は外れます）</label>
+{{if .Data.SuccessorName}}<p class="muted">後継部署：{{.Data.SuccessorName}}</p>{{end}}
+{{if and .Data.ID (eq .Data.Kind "internal")}}<p><a class="btn sub small" href="/admin/orgs/{{.Data.ID}}/restructure">組織改編・廃止</a></p>{{end}}
+{{if .Data.FormerNames}}<h2>旧名</h2><table><tr><th>旧名（当時の階層）</th><th>変更後</th><th>変更日時</th><th>変更者</th></tr>{{range .Data.FormerNames}}<tr><td>{{.OldPath}}</td><td>{{.NewName}}</td><td>{{jstTime .ChangedAt}}</td><td>{{.ChangedByName}}</td></tr>{{end}}</table>{{end}}
 <fieldset><legend>連絡先（外部組織のみ・1件。記録のみで、アカウントは作らず、送信もしません）</legend>
 <label>担当部署</label><input type="text" name="contact_department" value="{{.Data.ContactDepartment}}">
 <label>担当者名</label><input type="text" name="contact_name" value="{{.Data.ContactName}}">

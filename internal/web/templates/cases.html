@@ -15,8 +15,9 @@
     <option value="external_incoming" {{if eq .Data.Filter.Kind "external_incoming"}}selected{{end}}>外部からの受照会</option>
     <option value="external_outgoing" {{if eq .Data.Filter.Kind "external_outgoing"}}selected{{end}}>外部への発照会（記録）</option>
   </select>
-  <label>件名・UIDキーワード</label>
+  <label>キーワード（空白区切りで、すべてに合う案件）</label>
   <input type="text" name="q" data-case-search aria-keyshortcuts="/ Control+k" value="{{.Data.Filter.Query}}">
+  <p class="muted">件名、UID（全部または一部）、文書・依頼番号、根拠・参考、説明、関係する部署・組織の名前（旧名も含みます）、自分が見られるファイル名を探します。提出ファイル名は取りまとめ部署と提出した部署だけ、コメントや質疑の本文は探しません。</p>
   <label>ステータス</label>
   <select name="status">
     <option value="" {{if eq .Data.Filter.Status ""}}selected{{end}}>すべて</option>
@@ -38,7 +39,23 @@
     <option value="overdue" {{if eq .Data.Filter.Deadline "overdue"}}selected{{end}}>期限超過のみ</option>
     <option value="soon" {{if eq .Data.Filter.Deadline "soon"}}selected{{end}}>期限間近のみ</option>
   </select>
+  <label>取りまとめ部署</label>
+  <select name="owner_org">
+    <option value="" {{if eq .Data.Filter.OwnerOrgID 0}}selected{{end}}>すべて</option>
+    {{range .Data.InternalUnits}}<option value="{{.ID}}" {{if eq $.Data.Filter.OwnerOrgID .ID}}selected{{end}}>{{.DisplayName}}{{if not .Active}}（廃止）{{end}}</option>{{end}}
+  </select>
+  <label>担当先</label>
+  <select name="recipient_org">
+    <option value="" {{if eq .Data.Filter.RecipientOrgID 0}}selected{{end}}>すべて</option>
+    {{range .Data.Organizations}}<option value="{{.ID}}" {{if eq $.Data.Filter.RecipientOrgID .ID}}selected{{end}}>{{.DisplayName}}{{if not .Active}}（廃止）{{end}}</option>{{end}}
+  </select>
+  <label>期限の期間（作成日ではありません。外部からの受照会で組織内期限がある案件は組織内期限）</label>
+  <input type="date" name="from" value="{{.Data.Filter.DeadlineFrom}}"> から
+  <input type="date" name="to" value="{{.Data.Filter.DeadlineTo}}"> まで
+  <label><input type="checkbox" name="undated" value="1" {{if .Data.Filter.IncludeUndated}}checked{{end}}> 期間を指定したとき、期限のない案件も含む</label>
+  <label><input type="checkbox" name="open" value="1" {{if .Data.Filter.OpenOnly}}checked{{end}}> 終了していない案件だけ（下書きを含み、締切・完了／提出済／中止・無効を除く）</label>
   <label><input type="checkbox" name="review" value="1" {{if .Data.Filter.Review}}checked{{end}}> 確認待ち・承認手続き中のみ</label>
+  {{if .Data.Filter.Direction}}<input type="hidden" name="direction" value="{{.Data.Filter.Direction}}">{{end}}
   {{if .Data.Filter.Waiting}}<input type="hidden" name="waiting" value="1">{{end}}
   {{if .Data.Filter.Mine}}<input type="hidden" name="mine" value="1">{{end}}
   {{if .Data.Filter.Consolidating}}<input type="hidden" name="consolidating" value="1">{{end}}
@@ -78,6 +95,13 @@
     <input type="hidden" name="owner" value="{{if .Data.Filter.OwnerUserID}}{{.Data.Filter.OwnerUserID}}{{end}}">
     <input type="hidden" name="deadline" value="{{.Data.Filter.Deadline}}">
     {{if .Data.Filter.Review}}<input type="hidden" name="review" value="1">{{end}}
+    {{if .Data.Filter.Direction}}<input type="hidden" name="direction" value="{{.Data.Filter.Direction}}">{{end}}
+    {{if .Data.Filter.OpenOnly}}<input type="hidden" name="open" value="1">{{end}}
+    <input type="hidden" name="from" value="{{.Data.Filter.DeadlineFrom}}">
+    <input type="hidden" name="to" value="{{.Data.Filter.DeadlineTo}}">
+    {{if .Data.Filter.IncludeUndated}}<input type="hidden" name="undated" value="1">{{end}}
+    <input type="hidden" name="owner_org" value="{{if .Data.Filter.OwnerOrgID}}{{.Data.Filter.OwnerOrgID}}{{end}}">
+    <input type="hidden" name="recipient_org" value="{{if .Data.Filter.RecipientOrgID}}{{.Data.Filter.RecipientOrgID}}{{end}}">
   {{if .Data.Filter.Waiting}}<input type="hidden" name="waiting" value="1">{{end}}
   {{if .Data.Filter.Mine}}<input type="hidden" name="mine" value="1">{{end}}
   {{if .Data.Filter.Consolidating}}<input type="hidden" name="consolidating" value="1">{{end}}
@@ -95,6 +119,7 @@
   <a href="/export/cases.csv?enc=sjis{{if .Data.Direction}}&direction={{.Data.Direction}}{{end}}">案件一覧CSV（Shift_JIS）</a>
   <a href="/export/all.json">全データJSON</a>
 </p>
+{{template "casePaging" .Data.Paging}}
 <table>
   <tr>
     <th>区分</th><th>UID</th><th>件名</th><th>文書・依頼番号</th><th>発出元</th><th>期限</th>
@@ -129,4 +154,17 @@
   <tr><td colspan="10">条件に合う案件はありません。</td></tr>
   {{end}}
 </table>
+{{template "casePaging" .Data.Paging}}
+{{end}}
+
+{{define "casePaging"}}
+<p class="tabs">
+  {{if .Total}}<strong>全{{.Total}}件</strong> <span class="muted">{{.First}}〜{{.Last}}件目／{{.Page}}ページ目（全{{.Pages}}ページ、1ページ{{.PerPage}}件）</span>
+  {{else}}<strong>全0件</strong>{{end}}
+  {{if gt .Pages 1}}
+  {{if .FirstURL}}<a href="{{.FirstURL}}">最初</a> <a data-shortcut="[" aria-keyshortcuts="[" href="{{.PrevURL}}">前へ</a>{{end}}
+  {{range .Links}}{{if .Number}}{{if .Current}}<strong aria-current="page">{{.Number}}</strong>{{else}}<a href="{{.URL}}">{{.Number}}</a>{{end}}{{else}}<span class="muted">…</span>{{end}} {{end}}
+  {{if .NextURL}}<a data-shortcut="]" aria-keyshortcuts="]" href="{{.NextURL}}">次へ</a> <a href="{{.LastURL}}">最後</a>{{end}}
+  {{end}}
+</p>
 {{end}}

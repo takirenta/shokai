@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"shokai/internal/model"
@@ -221,6 +222,14 @@ func (srv *Server) saveUploadedFile(caseID int64, header *multipart.FileHeader) 
 
 // uploadAttachment handles POST /cases/{id}/attachments
 // (multipart/form-data, file field "file").
+//
+// Kind authority (0019): any involved unit may add a reference, as
+// before; templates and originals are the consolidating unit's,
+// because "this is the form to fill in" is its statement to make. A
+// template upload may name one live current template it replaces,
+// with a required reason; the store marks that row old in the same
+// transaction that registers the new one, and unfinished units are
+// notified (bulk.go).
 func (srv *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
@@ -240,6 +249,42 @@ func (srv *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "中止・無効の案件には添付できません")
 		return
 	}
+	kind := r.FormValue("kind")
+	if kind == "" {
+		kind = model.AttachmentReference
+	}
+	if !model.ValidAttachmentKind(kind) {
+		fail(w, http.StatusBadRequest, "添付の種類が不正です")
+		return
+	}
+	if kind != model.AttachmentReference && !caseOwnedByOrg(c, nil, user.OrgID) {
+		fail(w, http.StatusForbidden, "様式・原本を登録できるのは取りまとめ部署だけです（参考資料は担当先も追加できます）")
+		return
+	}
+	var replacesID int64
+	reason := strings.TrimSpace(r.FormValue("replacement_reason"))
+	if v := r.FormValue("replaces_attachment_id"); v != "" && v != "0" {
+		replacesID, err = strconv.ParseInt(v, 10, 64)
+		if err != nil || replacesID <= 0 {
+			fail(w, http.StatusBadRequest, "差し替える現行様式が不正です")
+			return
+		}
+		if kind != model.AttachmentTemplate {
+			fail(w, http.StatusBadRequest, "様式の差し替えは、種類が様式のときだけできます")
+			return
+		}
+		if reason == "" {
+			fail(w, http.StatusBadRequest, "様式を差し替えるときは理由が必要です（旧様式に残ります）")
+			return
+		}
+		// Checked before any bytes are written; the store re-reads
+		// the row inside its transaction.
+		old, err := srv.store.GetAttachment(replacesID)
+		if err != nil || old.CaseID != caseID || !old.IsCurrentTemplate() {
+			fail(w, http.StatusBadRequest, "差し替え先は、この案件の現行様式ではありません（旧様式・削除済みは差し替えられません）")
+			return
+		}
+	}
 	_, header, err := r.FormFile("file")
 	if err != nil {
 		fail(w, http.StatusBadRequest, "ファイルが選択されていません")
@@ -250,13 +295,113 @@ func (srv *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := srv.store.CreateAttachment(model.Attachment{CaseID: caseID, FileName: saved.FileName,
-		ContentType: saved.ContentType, Size: saved.Size, StorageName: saved.StorageName, UploadedBy: user.ID}); err != nil {
-		_ = os.Remove(saved.Path)
-		fail(w, http.StatusInternalServerError, "添付の登録に失敗しました")
+	att := model.Attachment{CaseID: caseID, FileName: saved.FileName,
+		ContentType: saved.ContentType, Size: saved.Size, StorageName: saved.StorageName,
+		UploadedBy: user.ID, Kind: kind}
+	if kind == model.AttachmentTemplate {
+		att.TemplateState = model.TemplateCurrent
+	}
+	if replacesID > 0 {
+		_, old, err := srv.store.CreateTemplateReplacement(att, replacesID, reason)
+		if err != nil {
+			_ = os.Remove(saved.Path)
+			if errors.Is(err, store.ErrTemplateNotCurrent) {
+				fail(w, http.StatusBadRequest, "差し替え先の状況が変わっています。何も登録していません。画面を再読み込みしてください")
+				return
+			}
+			fail(w, http.StatusInternalServerError, "添付の登録に失敗しました")
+			return
+		}
+		_ = srv.store.Audit(user.ID, "attachment.upload", "case", caseID,
+			fmt.Sprintf("現行様式「%s」を追加し、「%s」を旧様式にした（理由：%s）", saved.FileName, old.FileName, reason))
+	} else {
+		if _, err := srv.store.CreateAttachment(att); err != nil {
+			_ = os.Remove(saved.Path)
+			fail(w, http.StatusInternalServerError, "添付の登録に失敗しました")
+			return
+		}
+		_ = srv.store.Audit(user.ID, "attachment.upload", "case", caseID,
+			fmt.Sprintf("添付ファイル「%s」を追加（%s）", saved.FileName, att.KindLabel()))
+	}
+	if att.IsCurrentTemplate() {
+		srv.notifyTemplateUpdated(c, user.ID)
+	}
+	http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
+}
+
+// classifyAttachment handles
+// POST /cases/{id}/attachments/{aid}/classification: the
+// consolidating unit marks a live attachment template (current or
+// old), original or reference. This is how pre-0019 files, which the
+// migration left as references, become the current template, and
+// how a template is retired without a replacement. Marking old
+// always needs a reason; becoming a current template on an open
+// case notifies unfinished units, like an upload. Allowed on a
+// finished case too — next edition's carry-over reads the current
+// templates of a closed round — but not on a cancelled one.
+func (srv *Server) classifyAttachment(w http.ResponseWriter, r *http.Request) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
-	_ = srv.store.Audit(user.ID, "attachment.upload", "case", caseID, fmt.Sprintf("添付ファイル「%s」を追加", saved.FileName))
+	caseID, err := pathID(r, "id")
+	if err != nil {
+		fail(w, http.StatusBadRequest, "不正な案件IDです")
+		return
+	}
+	attID, err := pathID(r, "aid")
+	if err != nil {
+		fail(w, http.StatusBadRequest, "不正な添付IDです")
+		return
+	}
+	user := currentUser(r)
+	c, err := srv.store.GetCaseInvolved(caseID, user.OrgID)
+	if err != nil || !caseOwnedByOrg(c, nil, user.OrgID) {
+		fail(w, http.StatusNotFound, "案件が見つかりません")
+		return
+	}
+	if c.Status == model.CaseCancelled {
+		fail(w, http.StatusBadRequest, "中止・無効の案件の添付は変更できません")
+		return
+	}
+	att, err := srv.store.GetAttachment(attID)
+	if err != nil || att.CaseID != caseID || !att.DeletedAt.IsZero() {
+		fail(w, http.StatusNotFound, "添付ファイルが見つかりません")
+		return
+	}
+	// One select, four plain choices; kind and state cannot arrive
+	// in a combination the model does not have.
+	kind, state := "", ""
+	switch r.FormValue("classification") {
+	case "template_current":
+		kind, state = model.AttachmentTemplate, model.TemplateCurrent
+	case "template_old":
+		kind, state = model.AttachmentTemplate, model.TemplateOld
+	case model.AttachmentOriginal, model.AttachmentReference:
+		kind = r.FormValue("classification")
+	default:
+		fail(w, http.StatusBadRequest, "添付の種類が不正です")
+		return
+	}
+	reason := strings.TrimSpace(r.FormValue("reason"))
+	if state == model.TemplateOld && reason == "" {
+		fail(w, http.StatusBadRequest, "旧様式にするときは理由が必要です（旧様式に残ります）")
+		return
+	}
+	was := att.IsCurrentTemplate()
+	ok, err := srv.store.ClassifyAttachment(attID, kind, state, reason)
+	if err != nil || !ok {
+		fail(w, http.StatusInternalServerError, "添付の種類の変更に失敗しました")
+		return
+	}
+	att.Kind, att.TemplateState = kind, state
+	detail := fmt.Sprintf("添付ファイル「%s」を%sにした", att.FileName, att.KindLabel())
+	if state == model.TemplateOld {
+		detail += "（理由：" + reason + "）"
+	}
+	_ = srv.store.Audit(user.ID, "attachment.classify", "case", caseID, detail)
+	if att.IsCurrentTemplate() && !was {
+		srv.notifyTemplateUpdated(c, user.ID)
+	}
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
 }
 
@@ -361,7 +506,7 @@ func (srv *Server) deleteAttachment(w http.ResponseWriter, r *http.Request) {
 // can leave a row pointing at a removed file; that needs the
 // database to fail twice, and the download handler answers 404
 // for a missing file.)
-func (srv *Server) attachCreatedCaseFiles(caseID, userID int64, headers []*multipart.FileHeader) error {
+func (srv *Server) attachCreatedCaseFiles(caseID, userID int64, kind string, headers []*multipart.FileHeader) error {
 	var saved []savedUpload
 	cleanup := func() {
 		for _, s := range saved {
@@ -378,8 +523,12 @@ func (srv *Server) attachCreatedCaseFiles(caseID, userID int64, headers []*multi
 	}
 	var registered []int64
 	for _, s := range saved {
-		id, err := srv.store.CreateAttachment(model.Attachment{CaseID: caseID, FileName: s.FileName,
-			ContentType: s.ContentType, Size: s.Size, StorageName: s.StorageName, UploadedBy: userID})
+		att := model.Attachment{CaseID: caseID, FileName: s.FileName,
+			ContentType: s.ContentType, Size: s.Size, StorageName: s.StorageName, UploadedBy: userID, Kind: kind}
+		if kind == model.AttachmentTemplate {
+			att.TemplateState = model.TemplateCurrent
+		}
+		id, err := srv.store.CreateAttachment(att)
 		if err != nil {
 			for _, rid := range registered {
 				_ = srv.store.DeleteAttachment(rid)

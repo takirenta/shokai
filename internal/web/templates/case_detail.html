@@ -24,6 +24,18 @@
         <textarea class="copy-text" id="handoff-reminder" readonly>{{$h.Reminder}}</textarea>
         <p><button class="btn small" type="button" data-copy-target="handoff-reminder">催促文をコピー</button>
         <span class="muted" data-copy-status="handoff-reminder" aria-live="polite"></span></p>
+        <div data-reminder-record hidden>
+          <form method="post" action="/cases/{{$c.ID}}/recipients/bulk-remind">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <input type="hidden" name="scope" value="all_missing">
+            <p class="muted">コピーした文面で実際に連絡したら、その時点でまだ未提出・対応中の担当先すべてに催促として記録できます（送信時にサーバが対象を数え直すので、直前に提出した部署は入りません）。Shokaiは送信しません。</p>
+            <select name="method"><option value="mail">メール</option><option value="other">その他（チャット等）</option><option value="phone">電話</option></select>
+            <input type="text" name="note" placeholder="メモ（任意）" style="width:180px">
+            <label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> 実際に連絡しました</label>
+            <button class="btn small" type="submit">未提出の全担当先に催促を記録する</button>
+          </form>
+        </div>
+        <noscript><style>[data-reminder-record]{display:block !important}</style></noscript>
         {{else}}
         <p class="muted" data-handoff-no-reminder>催促対象はありません（未提出・対応中の担当先がないか、まだ発出していません）。</p>
         {{end}}
@@ -42,6 +54,10 @@
           var status = document.querySelector('[data-copy-status="' + id + '"]');
           function done(ok) {
             status.textContent = ok ? "コピーしました" : "選択しました。Ctrl/Cmd+Cでコピーしてください";
+            if (id === "handoff-reminder") {
+              var rec = document.querySelector("[data-reminder-record]");
+              if (rec) { rec.hidden = false; }
+            }
           }
           function fallback() {
             ta.focus(); ta.select();
@@ -83,13 +99,30 @@
     <div class="card">
       {{range .Data.Attachments}}
       <p>
+        <span class="badge {{if .IsOldTemplate}}returned{{else if .IsCurrentTemplate}}reviewing{{end}}">{{.KindLabel}}</span>
         <a href="/cases/{{$c.ID}}/attachments/{{.ID}}/download">{{.FileName}}</a>
         <span class="muted">{{fileSize .Size}} ／ {{.UploaderName}} ／ {{.CreatedAt.Format "2006-01-02 15:04"}}</span>
+        {{if .IsOldTemplate}}<br><span class="muted">旧様式にした理由：{{.SupersededReason}}</span>{{end}}
+        {{if .ReplacesFileName}}<br><span class="muted">「{{.ReplacesFileName}}」の差し替え</span>{{end}}
         {{if .CanDelete}}
         <form method="post" action="/cases/{{$c.ID}}/attachments/{{.ID}}/delete" class="inline-form">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
           <button class="btn small sub" type="submit">削除</button>
         </form>
+        {{end}}
+        {{if and $.Data.CanManageCase (ne $c.Status "cancelled")}}
+        <details><summary class="muted">種類・現行／旧を変更（取りまとめ部署）</summary>
+        <form method="post" action="/cases/{{$c.ID}}/attachments/{{.ID}}/classification" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <select name="classification">
+            <option value="template_current" {{if .IsCurrentTemplate}}selected{{end}}>現行様式</option>
+            <option value="template_old" {{if .IsOldTemplate}}selected{{end}}>旧様式（理由必須）</option>
+            <option value="original" {{if eq .Kind "original"}}selected{{end}}>原本</option>
+            <option value="reference" {{if eq .Kind "reference"}}selected{{end}}>参考資料</option>
+          </select>
+          <input type="text" name="reason" placeholder="旧様式にする理由" style="width:200px">
+          <button class="btn small sub" type="submit">変更する</button>
+        </form></details>
         {{end}}
       </p>
       {{else}}
@@ -108,6 +141,23 @@
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <label>ファイルを追加（PDF・Office文書・テキスト・画像、20MBまで）</label>
         <input type="file" name="file" required>
+        {{if .Data.CanManageCase}}
+        <label>種類</label>
+        <select name="kind">
+          <option value="template">様式（現行様式として追加）</option>
+          <option value="original">原本（依頼文書など）</option>
+          <option value="reference" selected>参考資料</option>
+        </select>
+        {{if .Data.CurrentTemplates}}
+        <label>様式の差し替え（任意。選ぶと、その現行様式は旧様式になります）</label>
+        <select name="replaces_attachment_id">
+          <option value="0">差し替えではない（様式を追加する）</option>
+          {{range .Data.CurrentTemplates}}<option value="{{.ID}}">「{{.FileName}}」を差し替える</option>{{end}}
+        </select>
+        <input type="text" name="replacement_reason" placeholder="差し替えの理由（差し替えるときは必須）">
+        {{end}}
+        <p class="muted">現行様式を追加・差し替えると、終わっていない担当先（完了・該当なし・対象外・外部組織を除く）と関係者に通知します。旧様式は理由つきで残ります。</p>
+        {{else}}<p class="muted">担当先が追加できるのは参考資料です。様式・原本は取りまとめ部署が登録します。</p>{{end}}
         <p><button class="btn small" type="submit">添付する</button></p>
       </form>
       {{end}}
@@ -118,7 +168,7 @@
       <tr><th>担当部署・外部組織</th><th>担当者</th><th>ステータス</th><th>回答日時</th><th>催促</th>{{if not $c.IsForm}}<th>最新の提出</th>{{end}}<th>操作</th></tr>
       {{range $recRow := .Data.Recipients}}
       <tr>
-        <td>{{.OrgName}}{{if not .OrgActive}} <span class="badge returned">廃止</span>{{end}}</td>
+        <td>{{.OrgName}}{{if not .OrgActive}} <span class="badge returned">廃止</span>{{end}}{{with index $.Data.FormerNames .OrgID}}<br><span class="muted">旧名：{{range $i, $h := .}}{{if $i}}、{{end}}{{$h.OldPath}}{{end}}</span>{{end}}</td>
         <td>{{.AssignedUserName}}</td>
         <td><span class="badge {{.Status}}">{{recipientLabel .Status}}</span>{{if .StatusReason}}<br>理由：{{.StatusReason}}<br><span class="muted">{{.StatusSetByName}}／{{jstTime .StatusSetAt}}</span>{{end}}</td>
         <td>{{if .RespondedAt}}{{.RespondedAt}}{{else}}－{{end}}</td>
@@ -192,6 +242,51 @@
       {{end}}
     </table>
     <p class="muted">該当なしは担当先自身の申告（外部組織分は取りまとめ部署が記録）、対象外は取りまとめ部署の決定です。どちらも理由が要り、催促・進捗の対象分・集約からは外れますが、完了や提出とは別に表示されます。担当先は削除しません。外すときは対象外にしてください。</p>
+    {{if and .Data.CanManageCase $c.IsOpenForWork}}
+    <div class="card" data-bulk>
+      <h3 style="margin-top:0">まとめて処理する（取りまとめ部署）</h3>
+      <p class="muted">一括でできるのは確認中・完了・催促の記録だけです。差し戻し・該当なし・対象外・再開は、担当先ごとの判断と理由が要るので1件ずつ行ってください。対象にできない担当先が混ざっていたり、状況が変わっていたりしたら、全部を取りやめます。履歴は担当先ごとに残ります。</p>
+      {{if .Data.BulkReview}}
+      <form method="post" action="/cases/{{$c.ID}}/recipients/bulk-status">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <input type="hidden" name="status" value="reviewing">
+        <label>提出済みをまとめて確認中にする</label>
+        {{range .Data.BulkReview}}<div><label style="font-weight:normal; margin:2px 0;"><input type="checkbox" name="recipient_id" value="{{.ID}}"> {{.OrgName}}（{{recipientLabel .Status}}）</label></div>{{end}}
+        <label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> 選んだ担当先すべてを確認中にします</label>
+        <p><button class="btn small" type="submit">まとめて確認中にする</button></p>
+      </form>
+      {{end}}
+      {{if .Data.BulkComplete}}
+      <form method="post" action="/cases/{{$c.ID}}/recipients/bulk-status">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <input type="hidden" name="status" value="done">
+        <label>まとめて完了にする（完了・該当なし・対象外は対象外です）</label>
+        {{range .Data.BulkComplete}}<div><label style="font-weight:normal; margin:2px 0;"><input type="checkbox" name="recipient_id" value="{{.ID}}"> {{.OrgName}}（{{recipientLabel .Status}}{{if not .HasResponse}}／提出物・回答なし{{end}}）</label></div>{{end}}
+        <input type="text" name="reason" placeholder="提出物・回答がない担当先を含むときの理由（その担当先だけに残ります）">
+        <label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> 選んだ担当先すべてを完了にします</label>
+        <p><button class="btn small" type="submit">まとめて完了にする</button></p>
+      </form>
+      {{end}}
+      {{if .Data.BulkRemind}}
+      <form method="post" action="/cases/{{$c.ID}}/recipients/bulk-remind">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <label>まとめて催促を記録する（未提出・作成中・差し戻しのみ。Shokaiは送信しません）</label>
+        {{range .Data.BulkRemind}}<div><label style="font-weight:normal; margin:2px 0;"><input type="checkbox" name="recipient_id" value="{{.ID}}"> {{.OrgName}}（{{recipientLabel .Status}}）</label></div>{{end}}
+        <select name="method"><option value="mail">メール</option><option value="phone">電話</option><option value="system">システム内通知</option><option value="other">その他（チャット等）</option></select>
+        <input type="text" name="note" placeholder="メモ（任意）" style="width:180px">
+        <label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> 選んだ担当先すべてに実際に連絡しました</label>
+        <p><button class="btn small" type="submit">まとめて催促を記録する</button></p>
+      </form>
+      {{end}}
+      <form method="post" action="/cases/{{$c.ID}}/notices">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <label>共通連絡（取りまとめ部署から全員へ）</label>
+        <textarea name="body" style="min-height:64px" required></textarea>
+        <p class="muted">案件を見られる全員（関係者を含む）に表示され、終わっていない担当先（完了・該当なし・対象外・外部組織を除く。担当者がいれば担当者、いなければその部署の利用者）と関係者に通知します。1つの担当先だけの話は、その担当先との質疑へ書いてください。共通連絡に書いたことは全員に見えます。</p>
+        <p><button class="btn small" type="submit">共通連絡を投稿する</button></p>
+      </form>
+    </div>
+    {{end}}
     {{if .Data.RecipientCandidates}}
     <div class="card">
       <form method="post" action="/cases/{{$c.ID}}/recipients">
@@ -308,8 +403,8 @@
         <tr><th>種類</th><td>{{$c.KindLabel}}</td></tr>
         <tr><th>回答方法</th><td>{{$c.ResponseMethodLabel}}</td></tr>
         <tr><th>ステータス</th><td><span class="badge {{$c.Status}}">{{caseLabel $c}}</span>{{if $c.StatusReason}}<br>理由：{{$c.StatusReason}}<br><span class="muted">{{$c.StatusSetByName}}／{{jstTime $c.StatusSetAt}}</span>{{end}}</td></tr>
-        <tr><th>発出元</th><td>{{$c.SenderOrgName}}</td></tr>
-        <tr><th>取りまとめ部署</th><td>{{$c.OwnerOrgName}}</td></tr>
+        <tr><th>発出元</th><td>{{$c.SenderOrgName}}{{with index .Data.FormerNames $c.SenderOrgID}}<br><span class="muted">旧名：{{range $i, $h := .}}{{if $i}}、{{end}}{{$h.OldPath}}{{end}}</span>{{end}}</td></tr>
+        <tr><th>取りまとめ部署</th><td>{{$c.OwnerOrgName}}{{with index .Data.FormerNames $c.OwnerOrgID}}<br><span class="muted">旧名：{{range $i, $h := .}}{{if $i}}、{{end}}{{$h.OldPath}}{{end}}</span>{{end}}</td></tr>
         <tr><th>担当者</th><td>{{if $c.OwnerName}}{{$c.OwnerName}}{{else}}－{{end}}</td></tr>
         <tr><th>承認者（記録のみ）</th><td>{{if $c.ApproverName}}{{$c.ApproverName}}{{else}}－{{end}}</td></tr>
         <tr><th>文書・依頼番号</th><td>{{if $c.DocNumber}}{{$c.DocNumber}}{{else}}－{{end}}</td></tr>
@@ -379,14 +474,14 @@
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <p><button class="btn sub" type="submit">この案件を複写する</button></p>
       </form>
-      <p class="muted">調査項目と宛先を引き継いだ下書きが新規に作成されます（回答・履歴は引き継ぎません）。</p>
+      <p class="muted">調査項目と宛先を引き継いだ下書きが新規に作成されます（様式・担当者・関係者・回答・履歴は引き継ぎません。同じ照会の次回分は「次回分を作成」から）。</p>
       {{end}}
       <p><a data-shortcut="a" aria-keyshortcuts="a" class="btn sub" href="/cases/{{$c.ID}}/aggregate">{{if $c.IsForm}}集計を見る{{else}}提出物一覧を見る{{end}}</a></p>
       <p><a class="btn sub" href="/cases/{{$c.ID}}/export/answers.csv">{{if $c.IsForm}}回答CSVを出力{{else}}提出状況CSVを出力{{end}}</a></p>
       <p><a class="btn sub" href="/cases/{{$c.ID}}/export/package.json">案件パッケージJSON</a></p>
     </div>
 
-    <div class="card">
+    <div class="card" id="periodic">
       <h2 style="margin-top:0">定期照会・過去の回</h2>
       {{if .Data.Previous}}<p>前回分：<a data-shortcut="p" aria-keyshortcuts="p [" href="/cases/{{.Data.Previous.ID}}">{{.Data.Previous.Title}}</a> <span class="uid">{{.Data.Previous.UID}}</span>
       <a data-shortcut="[" hidden href="/cases/{{.Data.Previous.ID}}">前回分</a></p>{{end}}
@@ -396,11 +491,12 @@
       {{range .Data.Editions}}<tr><td>{{if eq .ID $c.ID}}<strong>{{.Title}}</strong>{{else}}<a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a>{{end}}<br><span class="uid">{{.UID}}</span></td>
       <td>{{if .Deadline}}{{.Deadline}}{{else if .SentDate}}{{.SentDate}}{{else}}{{.CreatedAt.Format "2006-01-02"}}{{end}}</td>
       <td>{{caseLabel .}}</td><td>{{.RecipientDone}}/{{.ApplicableRecipients}}{{with .ProgressBreakdown}}<br><span class="muted">{{.}}</span>{{end}}</td></tr>{{end}}</table>
+      {{if gt .Data.EditionsTotal (len .Data.Editions)}}<p class="muted">自分が見られる全{{.Data.EditionsTotal}}回のうち直近{{len .Data.Editions}}回を表示しています。<a href="/cases/{{$c.ID}}?editions=all#periodic">全{{.Data.EditionsTotal}}回を表示</a></p>
+      {{else if and .Data.EditionsAll (gt .Data.EditionsTotal 12)}}<p class="muted">自分が見られる全{{.Data.EditionsTotal}}回を表示しています。<a href="/cases/{{$c.ID}}#periodic">直近12回に戻す</a></p>{{end}}
       {{else}}<p class="muted">定期照会として結び付けられていません。</p>{{end}}
       {{if and .Data.CanDuplicate (not .Data.Next)}}
-      <form method="post" action="/cases/{{$c.ID}}/next-edition"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-      <p><button class="btn" type="submit">次回分を作成</button></p></form>
-      <p class="muted">{{if $c.CadenceLabel}}定期区分（{{$c.CadenceLabel}}）の分だけ、件名のはっきりした年月・四半期と期限を進めます。{{else}}単発案件から作ると年次になり、件名の年と期限を1年進めます。{{end}}調査項目・宛先・根拠・承認者（記録のみ）を引き継ぎ、回答・提出物・コメント・質疑・添付・履歴は引き継ぎません。</p>{{end}}
+      <p><a class="btn" href="/cases/{{$c.ID}}/next-edition">次回分を作成</a></p>
+      <p class="muted">{{if $c.CadenceLabel}}定期区分（{{$c.CadenceLabel}}）の分だけ、件名のはっきりした年月・四半期と期限を進めます。{{else}}単発案件から作ると年次になり、件名の年と期限を1年進めます。{{end}}確認画面で、廃止・新規・担当者交代を見て、現行様式・担当先・担当者・関係者の引き継ぎを選びます。回答・提出物・コメント・質疑・旧様式・履歴は引き継ぎません。</p>{{end}}
       {{if .Data.CanManagePeriodic}}
       <form method="post" action="/cases/{{$c.ID}}/periodic"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
       <label>定期照会</label>

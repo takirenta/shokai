@@ -2,6 +2,7 @@ package store
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 
 	"shokai/internal/model"
@@ -26,37 +27,148 @@ func NewStorageName() (string, error) {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }
 
+// The replaced row's name joins only while that row is live, so a
+// deleted attachment never comes back through its replacement.
 const attachmentSelect = `
 SELECT a.id, a.case_id, a.file_name, a.content_type, a.size, a.storage_name,
        COALESCE(a.uploaded_by, 0), a.created_at, COALESCE(a.deleted_at, ''),
-       COALESCE(u.name, '')
+       COALESCE(u.name, ''), a.kind, a.template_state, a.superseded_reason,
+       COALESCE(a.replaces_attachment_id, 0), COALESCE(old.file_name, '')
 FROM attachments a
-LEFT JOIN users u ON u.id = a.uploaded_by`
+LEFT JOIN users u ON u.id = a.uploaded_by
+LEFT JOIN attachments old ON old.id = a.replaces_attachment_id AND old.deleted_at IS NULL`
 
 func scanAttachment(row interface{ Scan(...any) error }) (model.Attachment, error) {
 	var a model.Attachment
 	var created, deleted string
 	err := row.Scan(&a.ID, &a.CaseID, &a.FileName, &a.ContentType, &a.Size, &a.StorageName,
-		&a.UploadedBy, &created, &deleted, &a.UploaderName)
+		&a.UploadedBy, &created, &deleted, &a.UploaderName, &a.Kind, &a.TemplateState,
+		&a.SupersededReason, &a.ReplacesAttachmentID, &a.ReplacesFileName)
 	a.CreatedAt = ParseTime(created)
 	a.DeletedAt = ParseTime(deleted)
 	return a, err
 }
 
-// CreateAttachment inserts one attachment metadata row and returns
-// its ID.
-func (s *Store) CreateAttachment(a model.Attachment) (int64, error) {
-	var uploader any
+// normalizeAttachment keeps kind and state coherent whatever the
+// caller handed in: no kind is a reference, a template with no
+// state is current, and only an old template carries a superseded
+// reason.
+func normalizeAttachment(a *model.Attachment) {
+	if !model.ValidAttachmentKind(a.Kind) {
+		a.Kind = model.AttachmentReference
+	}
+	if a.Kind != model.AttachmentTemplate {
+		a.TemplateState, a.SupersededReason, a.ReplacesAttachmentID = "", "", 0
+		return
+	}
+	if a.TemplateState != model.TemplateOld {
+		a.TemplateState, a.SupersededReason = model.TemplateCurrent, ""
+	}
+}
+
+func insertAttachment(q querier, a model.Attachment) (int64, error) {
+	normalizeAttachment(&a)
+	var uploader, replaces any
 	if a.UploadedBy > 0 {
 		uploader = a.UploadedBy
 	}
-	res, err := s.db.Exec(`INSERT INTO attachments (case_id, file_name, content_type, size, storage_name, uploaded_by)
-		VALUES (?, ?, ?, ?, ?, ?)`,
-		a.CaseID, a.FileName, a.ContentType, a.Size, a.StorageName, uploader)
+	if a.ReplacesAttachmentID > 0 {
+		replaces = a.ReplacesAttachmentID
+	}
+	res, err := q.Exec(`INSERT INTO attachments (case_id, file_name, content_type, size, storage_name, uploaded_by,
+		kind, template_state, superseded_reason, replaces_attachment_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.CaseID, a.FileName, a.ContentType, a.Size, a.StorageName, uploader,
+		a.Kind, a.TemplateState, a.SupersededReason, replaces)
 	if err != nil {
 		return 0, fmt.Errorf("insert attachment: %w", err)
 	}
 	return res.LastInsertId()
+}
+
+// CreateAttachment inserts one attachment metadata row and returns
+// its ID.
+func (s *Store) CreateAttachment(a model.Attachment) (int64, error) {
+	return insertAttachment(s.db, a)
+}
+
+// ErrTemplateNotCurrent: the row a replacement named is not a live
+// current template of the case (already old, deleted, another
+// case, or not a template). Nothing is registered.
+var ErrTemplateNotCurrent = errors.New("replaced attachment is not a live current template")
+
+// CreateTemplateReplacement registers a new current template and
+// marks the current template it replaces old, with the reason, in
+// one transaction — the case never shows both as current, and never
+// neither. The old row is re-read inside the transaction.
+func (s *Store) CreateTemplateReplacement(a model.Attachment, replacesID int64, reason string) (int64, model.Attachment, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, model.Attachment{}, err
+	}
+	defer tx.Rollback()
+	old, err := scanAttachment(tx.QueryRow(attachmentSelect+` WHERE a.id = ?`, replacesID))
+	if err != nil || old.CaseID != a.CaseID || !old.IsCurrentTemplate() {
+		return 0, model.Attachment{}, ErrTemplateNotCurrent
+	}
+	a.Kind, a.TemplateState, a.ReplacesAttachmentID = model.AttachmentTemplate, model.TemplateCurrent, replacesID
+	id, err := insertAttachment(tx, a)
+	if err != nil {
+		return 0, model.Attachment{}, err
+	}
+	if _, err := tx.Exec(`UPDATE attachments SET template_state = ?, superseded_reason = ? WHERE id = ?`,
+		model.TemplateOld, reason, replacesID); err != nil {
+		return 0, model.Attachment{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, model.Attachment{}, err
+	}
+	return id, old, nil
+}
+
+// ClassifyAttachment sets a live attachment's kind and, for a
+// template, its current/old state and superseded reason. It reports
+// whether a live row matched; authority and the reason rules are
+// the web layer's. The replaces link is left as history.
+func (s *Store) ClassifyAttachment(id int64, kind, state, reason string) (bool, error) {
+	a := model.Attachment{Kind: kind, TemplateState: state, SupersededReason: reason}
+	normalizeAttachment(&a)
+	res, err := s.db.Exec(`UPDATE attachments SET kind = ?, template_state = ?, superseded_reason = ?
+		WHERE id = ? AND deleted_at IS NULL`, a.Kind, a.TemplateState, a.SupersededReason, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// ListCurrentTemplates returns a case's live current templates,
+// oldest first. This is the hook a later next-edition carry-over
+// reads: current templates only, never old, deleted, original or
+// reference rows, and the caller decides what copying the bytes
+// into the new case means.
+func (s *Store) ListCurrentTemplates(caseID int64) ([]model.Attachment, error) {
+	return listCurrentTemplatesQ(s.db, caseID)
+}
+
+func listCurrentTemplatesQ(q querier, caseID int64) ([]model.Attachment, error) {
+	rows, err := q.Query(attachmentSelect+`
+		WHERE a.case_id = ? AND a.deleted_at IS NULL
+		  AND a.kind = 'template' AND a.template_state = 'current'
+		ORDER BY a.id ASC`, caseID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Attachment
+	for rows.Next() {
+		a, err := scanAttachment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 // ListAttachments returns a case's live (not logically deleted)
@@ -77,7 +189,14 @@ func (s *Store) listAttachments(caseID int64, includeDeleted bool) ([]model.Atta
 	if !includeDeleted {
 		q += ` AND a.deleted_at IS NULL`
 	}
-	q += ` ORDER BY a.id ASC`
+	// Current templates first, then originals and references, old
+	// templates last: the file to fill in is never below the file
+	// not to use.
+	q += ` ORDER BY CASE
+		WHEN a.kind = 'template' AND a.template_state = 'current' THEN 0
+		WHEN a.kind = 'original' THEN 1
+		WHEN a.kind = 'reference' THEN 2
+		ELSE 3 END, a.id ASC`
 	rows, err := s.db.Query(q, caseID)
 	if err != nil {
 		return nil, err

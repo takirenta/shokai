@@ -56,12 +56,7 @@ func (s *Store) SetCaseStatusWithReason(caseID int64, status, reason string, act
 // draft nobody else may even read would be a lie, so that closure
 // needs a reason like any other empty one.
 func (s *Store) RecipientHasResponse(recipientID int64) (bool, error) {
-	var n int
-	err := s.db.QueryRow(`SELECT
-		(SELECT COUNT(*) FROM submissions WHERE case_recipient_id = ?) +
-		(SELECT COUNT(*) FROM answers WHERE case_recipient_id = ? AND value <> '')`,
-		recipientID, recipientID).Scan(&n)
-	return n > 0, err
+	return recipientHasResponse(s.db, recipientID)
 }
 
 // AddRecipients adds recipient rows to an issued case, in one

@@ -20,7 +20,11 @@ LEFT JOIN users a ON a.id = w.added_by`
 // ListWatchers returns a case's watchers, in the order they were
 // added.
 func (s *Store) ListWatchers(caseID int64) ([]model.Watcher, error) {
-	rows, err := s.db.Query(watcherSelect+` WHERE w.case_id = ? ORDER BY w.created_at, w.user_id`, caseID)
+	return listWatchersQ(s.db, caseID)
+}
+
+func listWatchersQ(q querier, caseID int64) ([]model.Watcher, error) {
+	rows, err := q.Query(watcherSelect+` WHERE w.case_id = ? ORDER BY w.created_at, w.user_id`, caseID)
 	if err != nil {
 		return nil, err
 	}

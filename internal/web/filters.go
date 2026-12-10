@@ -67,6 +67,23 @@ func caseFilterFromValues(v url.Values) store.CaseFilter {
 		f.Deadline = dl
 	}
 	f.Review = v.Get("review") != ""
+	f.OpenOnly = v.Get("open") != ""
+	// The deadline period: plain ISO dates only, anything else
+	// dropped. Ends given the wrong way round are swapped and the
+	// form shows the period actually applied, rather than an empty
+	// list that looks like missing cases.
+	f.DeadlineFrom = isoDateOrEmpty(v.Get("from"))
+	f.DeadlineTo = isoDateOrEmpty(v.Get("to"))
+	if f.DeadlineFrom != "" && f.DeadlineTo != "" && f.DeadlineFrom > f.DeadlineTo {
+		f.DeadlineFrom, f.DeadlineTo = f.DeadlineTo, f.DeadlineFrom
+	}
+	f.IncludeUndated = v.Get("undated") != ""
+	if id, err := strconv.ParseInt(v.Get("owner_org"), 10, 64); err == nil && id > 0 {
+		f.OwnerOrgID = id
+	}
+	if id, err := strconv.ParseInt(v.Get("recipient_org"), 10, 64); err == nil && id > 0 {
+		f.RecipientOrgID = id
+	}
 	f.Waiting = v.Get("waiting") != ""
 	f.Mine = v.Get("mine") != ""
 	f.Consolidating = v.Get("consolidating") != ""
@@ -105,6 +122,24 @@ func caseFilterValues(f store.CaseFilter) url.Values {
 	if f.Review {
 		v.Set("review", "1")
 	}
+	if f.OpenOnly {
+		v.Set("open", "1")
+	}
+	if f.DeadlineFrom != "" {
+		v.Set("from", f.DeadlineFrom)
+	}
+	if f.DeadlineTo != "" {
+		v.Set("to", f.DeadlineTo)
+	}
+	if f.IncludeUndated {
+		v.Set("undated", "1")
+	}
+	if f.OwnerOrgID > 0 {
+		v.Set("owner_org", strconv.FormatInt(f.OwnerOrgID, 10))
+	}
+	if f.RecipientOrgID > 0 {
+		v.Set("recipient_org", strconv.FormatInt(f.RecipientOrgID, 10))
+	}
 	if f.Waiting {
 		v.Set("waiting", "1")
 	}
@@ -126,6 +161,84 @@ func caseListURL(f store.CaseFilter) string {
 		return "/cases?" + q
 	}
 	return "/cases"
+}
+
+// isoDateOrEmpty keeps a list parameter only when it is a real
+// calendar date in the stored form.
+func isoDateOrEmpty(s string) string {
+	s = strings.TrimSpace(s)
+	if _, err := time.Parse("2006-01-02", s); err != nil {
+		return ""
+	}
+	return s
+}
+
+// caseListPageURL is the same filtered list at one page. The page
+// is not part of the filter: a saved filter stores conditions, and
+// applying one starts at the first page of whatever matches now.
+func caseListPageURL(f store.CaseFilter, page int) string {
+	v := caseFilterValues(f)
+	if page > 1 {
+		v.Set("page", strconv.Itoa(page))
+	}
+	if q := v.Encode(); q != "" {
+		return "/cases?" + q
+	}
+	return "/cases"
+}
+
+// caseListPageLink is one numbered page link; Number 0 is the gap
+// mark between the pages around the current one and the ends.
+type caseListPageLink struct {
+	Number  int
+	URL     string
+	Current bool
+}
+
+// caseListPaging is what the list states and offers: the total, the
+// rows shown, and first / previous / numbered / next / last links
+// carrying every condition, dashboard link-only ones included.
+type caseListPaging struct {
+	store.CasePage
+	Links    []caseListPageLink
+	FirstURL string
+	PrevURL  string
+	NextURL  string
+	LastURL  string
+}
+
+// makeCaseListPaging numbers the first and last page and the two
+// pages either side of the current one — enough to walk five years
+// without a hundred links under the table.
+func makeCaseListPaging(f store.CaseFilter, p store.CasePage) caseListPaging {
+	out := caseListPaging{CasePage: p}
+	if p.Page > 1 {
+		out.FirstURL = caseListPageURL(f, 1)
+		out.PrevURL = caseListPageURL(f, p.Page-1)
+	}
+	if p.Page < p.Pages {
+		out.NextURL = caseListPageURL(f, p.Page+1)
+		out.LastURL = caseListPageURL(f, p.Pages)
+	}
+	shown := map[int]bool{1: true, p.Pages: true}
+	for n := p.Page - 2; n <= p.Page+2; n++ {
+		if n >= 1 && n <= p.Pages {
+			shown[n] = true
+		}
+	}
+	previous := 0
+	for n := 1; n <= p.Pages; n++ {
+		if !shown[n] {
+			continue
+		}
+		if previous > 0 && n > previous+1 {
+			out.Links = append(out.Links, caseListPageLink{})
+		}
+		out.Links = append(out.Links, caseListPageLink{
+			Number: n, URL: caseListPageURL(f, n), Current: n == p.Page})
+		previous = n
+	}
+	return out
 }
 
 // saveFilter handles POST /filters: store the submitted list

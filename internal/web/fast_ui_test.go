@@ -368,7 +368,7 @@ func TestAttachCreatedCaseFilesRollsBack(t *testing.T) {
 	if err := r.ParseMultipartForm(1 << 20); err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.attachCreatedCaseFiles(999999, 0, r.MultipartForm.File["template_files"]); err == nil {
+	if err := srv.attachCreatedCaseFiles(999999, 0, model.AttachmentTemplate, r.MultipartForm.File["template_files"]); err == nil {
 		t.Fatal("expected failure")
 	}
 	left, _ := filepath.Glob(filepath.Join(filepath.Dir(st.AttachmentFilePath(999999, "x")), "*"))

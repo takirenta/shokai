@@ -1,0 +1,62 @@
+{{define "content"}}
+{{$p := .Data.Plan}}
+<h1>定期照会の次回分を作成</h1>
+{{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
+<p>前回分：<a href="/cases/{{$p.Source.ID}}">{{$p.Source.Title}}</a> <span class="uid">{{$p.Source.UID}}</span></p>
+<table>
+<tr><th>次回分の件名</th><td>{{$p.Title}}</td></tr>
+<tr><th>回答期限</th><td>{{if $p.Deadline}}{{$p.Deadline}}{{else}}－{{end}}{{if $p.InternalDeadline}}（組織内期限 {{$p.InternalDeadline}}）{{end}}</td></tr>
+<tr><th>取りまとめ部署</th><td>{{$p.OwnerOrg.DisplayName}}</td></tr>
+</table>
+<p class="muted">調査項目・根拠と、下で選んだ現行様式・担当先・担当者・関係者を引き継ぎます。旧様式・原本・参考資料、提出物・回答・コメント・質疑・催促・履歴は引き継ぎません。件名と期限は作成後の下書きで直せます。</p>
+{{range $p.Warnings}}<p class="error">{{.}}</p>{{end}}
+
+<form method="post" action="/cases/{{$p.Source.ID}}/next-edition">
+<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+<input type="hidden" name="fingerprint" value="{{$p.Fingerprint}}">
+
+<h2>案件担当者</h2>
+<select name="owner_user_id">
+<option value="0" {{if not $p.DefaultOwnerID}}selected{{end}}>未指定</option>
+{{range $p.OwnerCandidates}}<option value="{{.ID}}" {{if eq .ID $p.DefaultOwnerID}}selected{{end}}>{{.Name}}</option>{{end}}
+</select>
+
+<h2>担当先</h2>
+<table><tr><th>前回分の担当先</th><th>変わったこと・担当者</th><th>次回分</th></tr>
+{{range $p.Recipients}}
+<tr>
+<td>{{.Org.DisplayName}}{{if not .Org.Active}}<br><span class="badge excluded">廃止・無効</span>{{end}}</td>
+<td>{{range .Warnings}}<div>{{.}}</div>{{end}}{{if .SuccessorNote}}<div>{{.SuccessorNote}}</div>{{end}}{{if .AssigneeNote}}<div class="muted">{{.AssigneeNote}}</div>{{end}}</td>
+<td>
+{{if and .Successor (not .SuccessorNote)}}<label style="font-weight:normal"><input type="radio" name="recipient_{{.Recipient.ID}}" value="successor" {{if eq .DefaultAction "successor"}}checked{{end}} required> 後継部署「{{.Successor.DisplayName}}」へ替える</label>{{end}}
+<label style="font-weight:normal"><input type="radio" name="recipient_{{.Recipient.ID}}" value="keep" {{if eq .DefaultAction "keep"}}checked{{end}} required> このまま残す{{if not .Org.Active}}（廃止・無効のまま）{{end}}</label>
+<label style="font-weight:normal"><input type="radio" name="recipient_{{.Recipient.ID}}" value="drop" required> 外す</label>
+</td></tr>
+{{end}}</table>
+
+{{if $p.NewUnits}}
+<h2>前回分以降にできた・再び有効になった部署</h2>
+<p class="muted">前回分を作ったあとにできた、または再び有効になったものだけです。担当先に入れるものにチェックしてください。</p>
+{{range $p.NewUnits}}<label style="font-weight:normal"><input type="checkbox" name="add_org_id" value="{{.ID}}"> {{.DisplayName}}</label>{{end}}
+{{end}}
+
+<h2>現行様式</h2>
+{{if $p.Templates}}
+{{range $p.Templates}}
+<label style="font-weight:normal"><input type="checkbox" name="template_id" value="{{.Attachment.ID}}" {{if .Missing}}disabled{{else}}checked{{end}}> {{.Attachment.FileName}}（{{fileSize .Attachment.Size}}）{{if .Missing}}<strong>ファイルが見つからない、または大きさが記録と違うため引き継げません</strong>{{end}}</label>
+{{end}}
+<p class="muted">ファイルは次回分へ複写します。前回分の様式を差し替えても、次回分は変わりません。</p>
+{{else}}<p class="muted">前回分に現行様式はありません。</p>{{end}}
+
+<h2>関係者</h2>
+{{if $p.Watchers}}
+<p class="muted">現在の部署を表示しています。異動した人はここで確認してください。</p>
+{{range $p.Watchers}}
+<label style="font-weight:normal"><input type="checkbox" name="watcher_user_id" value="{{.Watcher.UserID}}" {{if .Valid}}checked{{else}}disabled{{end}}> {{.Watcher.UserName}}（{{.Watcher.OrgName}}）{{if .Problem}}<strong>引き継げません：{{.Problem}}</strong>{{end}}</label>
+{{end}}
+{{else}}<p class="muted">前回分に関係者はいません。</p>{{end}}
+
+<label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> 上の内容を確認しました</label>
+<p><button class="btn" type="submit">次回分を作成する</button> <a class="btn sub" href="/cases/{{$p.Source.ID}}">キャンセル</a></p>
+</form>
+{{end}}

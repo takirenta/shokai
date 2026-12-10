@@ -166,6 +166,30 @@ type Organization struct {
 	ContactDepartment string // 担当部署
 	ContactEmail      string
 	ContactPhone      string
+
+	// Restructuring (migration 0020). SuccessorOrgID is the active
+	// internal unit an administrator named when this internal unit
+	// was deactivated; 0 = none named. It is a pointer for formal
+	// transfer and next-edition suggestions only — never inherited
+	// case visibility, and never a rewrite of closed history.
+	SuccessorOrgID int64
+	SuccessorName  string // joined current path of the successor
+	ActivatedAt    time.Time
+	DeactivatedAt  time.Time
+}
+
+// OrganizationNameHistory is one former name of an organization
+// (migration 0020), internal or external. Rows, not a display
+// string, so search can join old_name / old_path directly.
+type OrganizationNameHistory struct {
+	ID            int64
+	OrgID         int64
+	OldName       string
+	OldPath       string // hierarchy as it read at the rename
+	NewName       string
+	ChangedBy     int64 // 0 = system / unknown caller
+	ChangedByName string
+	ChangedAt     time.Time
 }
 
 func (o Organization) DisplayName() string {
@@ -625,10 +649,23 @@ type Answer struct {
 // organization never see them (watchers see case-level comments
 // only). Comments are append-only (M-03): no edit, no delete;
 // corrections are new posts.
+// Comment kinds (migration 0019). A notice is still a case-level
+// comment row — same visibility (everyone who can see the case,
+// watchers included), same append-only rule, same accident hiding —
+// marked as the consolidating unit speaking to everyone, so it can
+// be labelled as such and notified to unfinished units. Q&A thread
+// posts are always plain comments: a notice never carries a
+// recipient, so it cannot become a second private channel.
+const (
+	CommentPlain  = "comment" // コメント・質疑投稿
+	CommentNotice = "notice"  // 共通連絡（取りまとめ部署から全員へ）
+)
+
 type Comment struct {
 	ID          int64
 	CaseID      int64
-	RecipientID int64 // 0 = case-level comment
+	RecipientID int64  // 0 = case-level comment
+	Kind        string // CommentPlain or CommentNotice
 	AuthorID    int64
 	Body        string
 	CreatedAt   time.Time
@@ -658,6 +695,8 @@ const (
 	NotifyRecipientExcepted = "recipient_exception" // 該当なし・対象外になった
 	NotifyProxySubmission   = "proxy_submission"    // 取りまとめ部署が代理登録した
 	NotifyCaseCancelled     = "case_cancelled"      // 案件が中止・無効になった
+	NotifyCommonNotice      = "common_notice"       // 取りまとめ部署の共通連絡
+	NotifyTemplateUpdated   = "template_updated"    // 現行様式の追加・差し替え
 )
 
 // NotificationKindLabel returns the Japanese label for a
@@ -692,6 +731,10 @@ func NotificationKindLabel(kind string) string {
 		return "代理登録"
 	case NotifyCaseCancelled:
 		return "中止・無効"
+	case NotifyCommonNotice:
+		return "共通連絡"
+	case NotifyTemplateUpdated:
+		return "様式"
 	}
 	return kind
 }
@@ -795,13 +838,40 @@ type ReminderTarget struct {
 	Recipient Recipient
 }
 
+// Case attachment kinds (migration 0019). Only a template has a
+// current/old state: an original （依頼文書など) and a reference do
+// not go stale in the same way, and inventing states for them would
+// be settings sprawl. Attachments that predate 0019 are references —
+// the migration does not guess which old file was the form people
+// were meant to fill in; the consolidating unit classifies them.
+const (
+	AttachmentTemplate  = "template"  // 様式（記入して提出するもの）
+	AttachmentOriginal  = "original"  // 原本（依頼文書など）
+	AttachmentReference = "reference" // 参考資料
+	TemplateCurrent     = "current"   // 現行様式
+	TemplateOld         = "old"       // 旧様式（使わない）
+)
+
+func ValidAttachmentKind(k string) bool {
+	return k == AttachmentTemplate || k == AttachmentOriginal || k == AttachmentReference
+}
+
 // Attachment is one file attached to a case (C-05: 依頼文書PDF、
-// 参考資料等）. The database holds metadata only; the bytes live on
+// 様式、参考資料等）. The database holds metadata only; the bytes live on
 // disk under the data directory at attachments/<case_id>/<StorageName>
 // (architecture doc §2.3). Attachments are case-level only — the
 // requirements' Attachment entity has no recipient-assignment link.
 // Deletion is logical (DeletedAt), per the requirements' general
 // rule; the add/delete history lives in the audit log.
+//
+// Template marking is deliberately not version management: several
+// current templates may coexist (a round often has more than one
+// form), an old one stays readable and clearly labelled instead of
+// disappearing, and the only link kept is which current template a
+// replacement superseded, with the reason on the superseded row.
+// Case attachments are not accident-hidden (0018 covers submitted
+// files and comments); a mistaken case attachment leaves by logical
+// deletion, and deleted rows are offered nowhere as templates.
 type Attachment struct {
 	ID          int64
 	CaseID      int64
@@ -813,7 +883,42 @@ type Attachment struct {
 	CreatedAt   time.Time
 	DeletedAt   time.Time // zero = live
 
+	Kind string // one of the Attachment* kind constants
+	// TemplateState is TemplateCurrent / TemplateOld for templates,
+	// "" otherwise. SupersededReason is why a template is old
+	// (required when it is marked old; "" while current).
+	TemplateState    string
+	SupersededReason string
+	// ReplacesAttachmentID, on a replacement, is the current
+	// template it superseded; 0 = it replaced nothing in particular.
+	ReplacesAttachmentID int64
+
 	UploaderName string // joined
+	// ReplacesFileName is joined only while the replaced row is
+	// live: a deleted attachment's name does not come back through
+	// its replacement.
+	ReplacesFileName string
+}
+
+func (a Attachment) IsCurrentTemplate() bool {
+	return a.Kind == AttachmentTemplate && a.TemplateState == TemplateCurrent && a.DeletedAt.IsZero()
+}
+func (a Attachment) IsOldTemplate() bool {
+	return a.Kind == AttachmentTemplate && a.TemplateState == TemplateOld
+}
+
+// KindLabel is the badge on the case page: current and old templates
+// must be tellable apart at a glance, which is the whole feature.
+func (a Attachment) KindLabel() string {
+	switch {
+	case a.Kind == AttachmentTemplate && a.TemplateState == TemplateOld:
+		return "旧様式（使わないでください）"
+	case a.Kind == AttachmentTemplate:
+		return "現行様式"
+	case a.Kind == AttachmentOriginal:
+		return "原本"
+	}
+	return "参考資料"
 }
 
 // How a proxy-registered submission actually arrived. Shokai

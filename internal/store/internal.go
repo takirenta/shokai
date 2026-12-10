@@ -92,13 +92,24 @@ type InternalUnitImport struct {
 // so parent rows may appear after children. It deliberately does not
 // import people or external organizations.
 func (s *Store) ImportInternalUnits(rows []InternalUnitImport) (int, error) {
+	return s.ImportInternalUnitsBy(0, rows)
+}
+
+// ImportInternalUnitsBy records the actor on former-name rows. A
+// row that would deactivate an existing active unit is refused
+// before anything is written: deactivation is the restructuring
+// preview's decision (successor, open work, watchers), never a
+// side effect of a spreadsheet column. Creating a row already
+// inactive, and reactivating, stay ordinary import work.
+func (s *Store) ImportInternalUnitsBy(actorID int64, rows []InternalUnitImport) (int, error) {
 	seen := map[string]bool{}
 	for _, r := range rows {
 		if r.Code == "" || r.Name == "" || seen[r.Code] {
 			return 0, ErrInvalidOrganization
 		}
 		seen[r.Code] = true
-		if o, err := s.GetOrganizationByCode(r.Code); err == nil && o.Kind != model.OrgKindInternal {
+		if o, err := s.GetOrganizationByCode(r.Code); err == nil &&
+			(o.Kind != model.OrgKindInternal || (o.Active && !r.Active)) {
 			return 0, ErrInvalidOrganization
 		}
 	}
@@ -107,7 +118,7 @@ func (s *Store) ImportInternalUnits(rows []InternalUnitImport) (int, error) {
 			o.Name = r.Name
 			o.SortOrder = r.SortOrder
 			o.Active = r.Active
-			if err := s.UpdateOrganizationFull(o); err != nil {
+			if err := s.UpdateOrganizationFullBy(actorID, o); err != nil {
 				return 0, err
 			}
 		} else if _, err := s.CreateOrganizationFull(model.Organization{Name: r.Name, Code: r.Code, Kind: model.OrgKindInternal, SortOrder: r.SortOrder, Active: r.Active}); err != nil {
@@ -124,7 +135,7 @@ func (s *Store) ImportInternalUnits(rows []InternalUnitImport) (int, error) {
 			}
 			o.ParentID = p.ID
 		}
-		if err := s.UpdateOrganizationFull(o); err != nil {
+		if err := s.UpdateOrganizationFullBy(actorID, o); err != nil {
 			return 0, err
 		}
 	}

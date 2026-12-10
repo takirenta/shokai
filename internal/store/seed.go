@@ -131,7 +131,7 @@ func (s *Store) seedGovernment() (bool, error) {
 		}
 	}
 	if tmpl, err := s.writeSeedFile(case1, "食品ロス削減取組状況調査_様式.csv", "取組の有無,昨年度の実績量（トン）,関連予算額（円）,概要・課題\n"); err == nil {
-		_, _ = s.CreateAttachment(model.Attachment{CaseID: case1, FileName: tmpl.FileName, ContentType: tmpl.ContentType, Size: tmpl.Size, StorageName: tmpl.StorageName, UploadedBy: yamada})
+		_, _ = s.CreateAttachment(model.Attachment{CaseID: case1, FileName: tmpl.FileName, ContentType: tmpl.ContentType, Size: tmpl.Size, StorageName: tmpl.StorageName, UploadedBy: yamada, Kind: model.AttachmentTemplate, TemplateState: model.TemplateCurrent})
 	}
 	for _, rec := range recs {
 		switch rec.OrgID {
@@ -264,12 +264,12 @@ func (s *Store) seedCompany() (bool, error) {
 		}
 		return nil
 	}
-	attach := func(caseID int64, name, body string) error {
+	attach := func(caseID int64, kind, name, body string) error {
 		f, err := s.writeSeedFile(caseID, name, body)
 		if err != nil {
 			return err
 		}
-		_, err = s.CreateAttachment(model.Attachment{CaseID: caseID, FileName: f.FileName, ContentType: f.ContentType, Size: f.Size, StorageName: f.StorageName, UploadedBy: aoki})
+		_, err = s.CreateAttachment(model.Attachment{CaseID: caseID, FileName: f.FileName, ContentType: f.ContentType, Size: f.Size, StorageName: f.StorageName, UploadedBy: aoki, Kind: kind})
 		return err
 	}
 	submitFile := func(caseID int64, org string, by int64, note string, proxy bool, name, body string) error {
@@ -304,7 +304,7 @@ func (s *Store) seedCompany() (bool, error) {
 	if err := assignSiteUsers(security); err != nil {
 		return false, err
 	}
-	if err := attach(security, "情報セキュリティ点検_様式.csv", "点検項目,実施状況,未実施の理由・対応予定\n端末の棚卸し,,\nアクセス権の確認,,\n"); err != nil {
+	if err := attach(security, model.AttachmentTemplate, "情報セキュリティ点検_様式.csv", "点検項目,実施状況,未実施の理由・対応予定\n端末の棚卸し,,\nアクセス権の確認,,\n"); err != nil {
 		return false, err
 	}
 	if err := submitFile(security, "east", users["east"], "デモ提出", false, "東日本支店_情報セキュリティ点検.csv",
@@ -359,7 +359,7 @@ func (s *Store) seedCompany() (bool, error) {
 	if err := assignSiteUsers(monthly); err != nil {
 		return false, err
 	}
-	if err := attach(monthly, "月次業務報告_様式.csv", "項目,今月実績,前月との差,コメント\n"); err != nil {
+	if err := attach(monthly, model.AttachmentTemplate, "月次業務報告_様式.csv", "項目,今月実績,前月との差,コメント\n"); err != nil {
 		return false, err
 	}
 	if err := submitFile(monthly, "factory", users["factory"], "デモ提出", false, "北関東工場_月次業務報告.csv",
@@ -378,7 +378,7 @@ func (s *Store) seedCompany() (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("seed company audit: %w", err)
 	}
-	if err := attach(audit, "監査証憑依頼リスト.csv", "依頼番号,証憑,担当部門\n1,売上明細（デモ）,経理部\n2,システム利用者一覧（デモ）,情報システム部\n"); err != nil {
+	if err := attach(audit, model.AttachmentOriginal, "監査証憑依頼リスト.csv", "依頼番号,証憑,担当部門\n1,売上明細（デモ）,経理部\n2,システム利用者一覧（デモ）,情報システム部\n"); err != nil {
 		return false, err
 	}
 	if err := submitFile(audit, "accounting", users["accounting"], "デモ提出", false, "経理部_監査証憑.csv",

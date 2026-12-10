@@ -76,7 +76,7 @@
 {{if .Periodic}}<table><tr><th>前回分</th><th>目安</th><th>根拠</th><th>操作</th></tr>
 {{range .Periodic}}<tr><td><a data-kbd-item href="/cases/{{.Case.ID}}">{{.Case.Title}}</a><br><span class="uid">{{.Case.UID}}</span> <span class="badge">{{.Case.CadenceLabel}}</span></td>
 <td>{{.Anniversary}}（{{if lt .Days 0}}目安を過ぎています{{else if eq .Days 0}}本日{{else}}あと{{.Days}}日{{end}}）</td><td>{{.Basis}} {{.BasisDate}}</td>
-<td>{{if .CanCreate}}<form method="post" action="/cases/{{.Case.ID}}/next-edition" class="inline-form"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><button class="btn small" type="submit">次回分を作成</button></form>{{end}}</td></tr>{{end}}</table>
+<td>{{if .CanCreate}}<a class="btn small" href="/cases/{{.Case.ID}}/next-edition">次回分を作成</a>{{end}}</td></tr>{{end}}</table>
 <p class="muted">最新回の回答期限、なければ発出日、なければ作成日から次回分の日付を目安にします。月次は10日前後、四半期は21日前後、年次は45日前から30日後まで表示します。次回分は自動では作られません。</p>
 {{else}}<p class="muted">時期が近い定期照会はありません。</p>{{end}}
 

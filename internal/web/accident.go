@@ -195,7 +195,8 @@ func (srv *Server) restoreAttachment(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, "この操作を行う権限がありません")
 		return
 	}
-	if _, err := srv.store.GetCaseInvolved(caseID, user.OrgID); err != nil {
+	c, err := srv.store.GetCaseInvolved(caseID, user.OrgID)
+	if err != nil {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
 	}
@@ -214,5 +215,10 @@ func (srv *Server) restoreAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = srv.store.Audit(user.ID, "attachment.restore", "case", caseID,
 		fmt.Sprintf("削除されていた添付ファイル「%s」を復元", att.FileName))
+	// A current template coming back changes the set unfinished
+	// units should use, exactly like an upload.
+	if att.Kind == model.AttachmentTemplate && att.TemplateState == model.TemplateCurrent {
+		srv.notifyTemplateUpdated(c, user.ID)
+	}
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
 }

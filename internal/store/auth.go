@@ -63,7 +63,7 @@ func (s *Store) CreateUser(orgID int64, name, loginID, role, passwordHash string
 // CreateOrganization inserts an organization and returns its ID.
 // Used by the create-admin CLI when the database is still empty.
 func (s *Store) CreateOrganization(name, code string) (int64, error) {
-	res, err := s.db.Exec(`INSERT INTO organizations (name, code, kind, active, path) VALUES (?, ?, 'internal', 1, ?)`, name, code, name)
+	res, err := s.db.Exec(`INSERT INTO organizations (name, code, kind, active, path, activated_at) VALUES (?, ?, 'internal', 1, ?, ?)`, name, code, name, Now())
 	if err != nil {
 		return 0, fmt.Errorf("create organization: %w", err)
 	}

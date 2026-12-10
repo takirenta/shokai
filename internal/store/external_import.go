@@ -253,11 +253,15 @@ func (s *Store) ApplyExternalImport(data []byte, actorID int64, expected string)
 		case ImportUnchanged:
 			continue
 		case ImportNew:
+			var activated any
+			if r.Active {
+				activated = Now()
+			}
 			res, err := tx.Exec(`INSERT INTO organizations
-				(name,code,kind,parent_id,sort_order,active,path,contact_name,contact_department,contact_email,contact_phone)
-				VALUES (?,?,'external',NULL,?,?,?,?,?,?,?)`,
+				(name,code,kind,parent_id,sort_order,active,path,contact_name,contact_department,contact_email,contact_phone,activated_at)
+				VALUES (?,?,'external',NULL,?,?,?,?,?,?,?,?)`,
 				r.Name, r.Code, r.SortOrder, active, r.Name,
-				r.ContactName, r.ContactDepartment, r.ContactEmail, r.ContactPhone)
+				r.ContactName, r.ContactDepartment, r.ContactEmail, r.ContactPhone, activated)
 			if err != nil {
 				return plan, fmt.Errorf("%d行目: %w", r.Line, err)
 			}
@@ -268,12 +272,29 @@ func (s *Store) ApplyExternalImport(data []byte, actorID int64, expected string)
 			}
 		default:
 			// kind stays external and parent stays NULL: the plan
-			// already refused internal codes.
+			// already refused internal codes. A rename keeps its
+			// former name here too (0020), in the same transaction.
+			old, err := getOrganizationQ(tx, r.OrgID)
+			if err != nil {
+				return plan, err
+			}
+			if err := recordOrganizationRename(tx, actorID, old, r.Name); err != nil {
+				return plan, err
+			}
+			activated, deactivated := timeOrNil(old.ActivatedAt), timeOrNil(old.DeactivatedAt)
+			if r.Active && !old.Active {
+				activated, deactivated = Now(), nil
+			}
+			if !r.Active && old.Active {
+				deactivated = Now()
+			}
 			if _, err := tx.Exec(`UPDATE organizations SET name=?, sort_order=?, active=?, path=?,
-				contact_name=?, contact_department=?, contact_email=?, contact_phone=?
+				contact_name=?, contact_department=?, contact_email=?, contact_phone=?,
+				activated_at=?, deactivated_at=?
 				WHERE id=? AND kind='external'`,
 				r.Name, r.SortOrder, active, r.Name,
-				r.ContactName, r.ContactDepartment, r.ContactEmail, r.ContactPhone, r.OrgID); err != nil {
+				r.ContactName, r.ContactDepartment, r.ContactEmail, r.ContactPhone,
+				activated, deactivated, r.OrgID); err != nil {
 				return plan, fmt.Errorf("%d行目: %w", r.Line, err)
 			}
 			if err := importAudit(tx, actorID, "admin.org_update", "organization", r.OrgID,

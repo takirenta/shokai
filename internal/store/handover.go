@@ -252,8 +252,10 @@ func personProblem(people map[int64]model.User, userID, unitID int64) string {
 // usersByID loads the basic person facts (unit, name, role, disabled)
 // the handover lists judge owners and assignees by. No password hash,
 // as in the plain user queries.
-func (s *Store) usersByID() (map[int64]model.User, error) {
-	rows, err := s.db.Query(`SELECT id, org_id, name, email, role, disabled FROM users`)
+func (s *Store) usersByID() (map[int64]model.User, error) { return usersByIDQ(s.db) }
+
+func usersByIDQ(q querier) (map[int64]model.User, error) {
+	rows, err := q.Query(`SELECT id, org_id, name, email, role, disabled FROM users`)
 	if err != nil {
 		return nil, err
 	}

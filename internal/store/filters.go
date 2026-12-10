@@ -141,12 +141,17 @@ const myOpenCasesCondition = `(c.status NOT IN ` + terminalCaseStatuses + ` AND 
 	             AND mr.status NOT IN ` + resolvedRecipientStatuses + `)))`
 
 // CaseFilter carries the case-list conditions of S-01: direction,
-// title keyword, status, owner, and deadline state. Deadline is "",
+// keyword, status, owner, and deadline state. Deadline is "",
 // "overdue" or "soon"; Review selects cases awaiting the user's
 // side's approval （確認待ち・承認手続き中， the same predicate as the dashboard's
 // approval part, J-06). Today and SoonLimit are ISO dates
 // ("2006-01-02") bounding the deadline conditions; they are part of
 // the filter so stored queries stay deterministic for the caller.
+//
+// Query is whitespace-separated keywords, all of which must match
+// (AND; see keywordTermCondition for the fields and the privacy
+// rules). There is no query language: no OR, no field syntax, no
+// wildcards — % and _ are ordinary characters.
 type CaseFilter struct {
 	Direction   string
 	Kind        string
@@ -155,6 +160,29 @@ type CaseFilter struct {
 	OwnerUserID int64
 	Deadline    string
 	Review      bool
+	// OpenOnly drops the terminal statuses （締切・完了 / 提出済 /
+	// 中止・無効）. Drafts stay: an unissued draft is open work, and
+	// hiding it here would lose exactly the case somebody is
+	// looking for. The list labels it that way.
+	OpenOnly bool
+	// DeadlineFrom / DeadlineTo bound the EFFECTIVE deadline (the
+	// internal deadline of an external incoming case when one is
+	// set, else the deadline — the same date overdue / due-soon
+	// chase), inclusive, ISO dates, either end optional. It is a
+	// deadline period, not a creation period, and the list says so.
+	// A case with no effective deadline is outside any period
+	// unless IncludeUndated asks for it too; IncludeUndated alone,
+	// with no period, changes nothing.
+	DeadlineFrom   string
+	DeadlineTo     string
+	IncludeUndated bool
+	// OwnerOrgID is the consolidating unit （取りまとめ部署）,
+	// RecipientOrgID a unit the case is addressed to （担当先）.
+	// Both only ever narrow the visibility scope; naming a unit
+	// whose cases the user cannot read returns nothing, never that
+	// unit's cases.
+	OwnerOrgID     int64
+	RecipientOrgID int64
 	// Dashboard work-list conditions, so a truncated dashboard
 	// section can link to exactly the same set in the case list.
 	// All three exclude terminal cases.
@@ -192,11 +220,131 @@ const pendingApprovalCondition = `(c.status NOT IN ` + terminalCaseStatuses + ` 
 	OR (c.direction = 'incoming' AND c.status = 'in_review' AND c.owner_org_id = ?)
 ))`
 
-// SearchCases returns the cases visible to the user (the U-03 /
-// C-09 visibility scope of ListCases) that also match the filter,
-// newest first.
-func (s *Store) SearchCases(f CaseFilter, orgID, userID int64) ([]model.Case, error) {
-	q := caseSelect + ` WHERE ` + visibleCaseCondition
+// --- Keyword search --------------------------------------------------
+
+// caseUIDExpr is model.Case.UID in SQL, so the keyword can be one
+// visibility-scoped query instead of loading every visible case
+// into Go. It must stay in step with UID() and IsPeriodicCase():
+// periodic is a cadence, the legacy flag, or a series / previous
+// link, and a periodic case with no series yet uses its own ID.
+const caseUIDExpr = `(CASE WHEN c.cadence <> '' OR c.is_periodic <> 0
+		OR COALESCE(c.series_id, 0) <> 0 OR COALESCE(c.previous_case_id, 0) <> 0
+	THEN 'SHK-P' || COALESCE(NULLIF(c.series_id, 0), c.id) || '-' || printf('%06d', c.id)
+	ELSE 'SHK-' || printf('%06d', c.id) END)`
+
+// maskedCaseUIDCondition also accepts the UID an export prints when
+// the series-root case is not visible to this user (export.go
+// exportCaseUID: the P part falls back to the case's own ID), so a
+// UID copied out of a JSON export still finds its case. Only then:
+// while the root is visible the in-app UID is the one UID, and
+// P<own id> must not quietly match a case of another series. The
+// root check is the read-visibility rule of visibility.go written
+// against the root row. Arguments: orgID, orgID, userID, pattern.
+const maskedCaseUIDCondition = `(COALESCE(c.series_id, 0) <> 0 AND c.series_id <> c.id
+	AND NOT EXISTS (
+		SELECT 1 FROM cases rc WHERE rc.id = c.series_id AND (
+			? IN (rc.sender_org_id, rc.owner_org_id)
+			OR EXISTS (SELECT 1 FROM case_recipients rvr
+				WHERE rvr.case_id = rc.id AND rvr.org_id = ?)
+			OR EXISTS (SELECT 1 FROM case_watchers rvw
+				WHERE rvw.case_id = rc.id AND rvw.user_id = ?)
+		)
+	)
+	AND ('SHK-P' || c.id || '-' || printf('%06d', c.id)) LIKE ? ESCAPE '\')`
+
+// likePattern turns one keyword into a literal partial-match
+// pattern: % and _ in a document number or filename are ordinary
+// characters, never wildcards. SQLite LIKE is case-insensitive for
+// ASCII, which is what UIDs and filenames need; Japanese has no
+// case to fold.
+func likePattern(term string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + r.Replace(term) + "%"
+}
+
+// orgNameMatch is one organization row matching a keyword by its
+// current name, its current hierarchy path, or a former name /
+// former path (migration 0020's organization_name_history, joined
+// as rows exactly as that migration intended). A renamed parent
+// changes every descendant's current path, so a descendant is
+// findable by the parent's new name through its path and by its own
+// former names through the history; only the renamed row carries
+// the old name itself. Arguments: pattern x4.
+func orgNameMatch(alias string) string {
+	return `(` + alias + `.name LIKE ? ESCAPE '\' OR ` + alias + `.path LIKE ? ESCAPE '\'
+		OR EXISTS (SELECT 1 FROM organization_name_history qh
+			WHERE qh.org_id = ` + alias + `.id
+			  AND (qh.old_name LIKE ? ESCAPE '\' OR qh.old_path LIKE ? ESCAPE '\')))`
+}
+
+// keywordTermCondition is one keyword against one case. The caller
+// ANDs one of these per keyword, always inside the read-visibility
+// scope — visibility first, so an invisible case cannot be found,
+// counted or probed by any field.
+//
+// Fields: title, UID (partial, case-insensitive, P series
+// included, plus the masked export UID above), document / request
+// number, basis, description, the names of the case's own units
+// (sender, consolidating unit, recipients; current and former),
+// and filenames the user may actually see.
+//
+// Filename privacy is the point of the last two legs, and each leg
+// repeats the rule of the screen it mirrors rather than trusting
+// the case scope:
+//   - case attachments are readable by every case viewer, so a
+//     live attachment's name matches for them; a logically deleted
+//     attachment never matches anyone (its name must not come back
+//     through search any more than through its replacement);
+//   - a submitted file is readable only by the consolidating unit
+//     and the submitting unit (web canSeeSubmission, owner falling
+//     back to sender exactly as there), so its name matches only
+//     for them — never for a watcher or another recipient, who
+//     could otherwise confirm a guessed filename one keyword at a
+//     time. An accident-hidden file (0018) never matches anyone,
+//     consolidating unit included.
+//
+// Comments and Q&A bodies, submission notes, links and hashes are
+// deliberately not searched: the private threads stay private, a
+// hidden comment has nothing to leak through, and this stays a
+// ledger search, not full-text infrastructure.
+//
+// The submitted-file leg is a CROSS JOIN on purpose: it fixes the
+// join order at this case's recipient rows first. Left to itself
+// the planner may start from every unhidden submission file in the
+// database, once per case.
+func keywordTermCondition(term string, orgID, userID int64) (string, []any) {
+	p := likePattern(term)
+	q := `(c.title LIKE ? ESCAPE '\'
+		OR ` + caseUIDExpr + ` LIKE ? ESCAPE '\'
+		OR ` + maskedCaseUIDCondition + `
+		OR c.doc_number LIKE ? ESCAPE '\'
+		OR c.basis LIKE ? ESCAPE '\'
+		OR c.description LIKE ? ESCAPE '\'
+		OR EXISTS (SELECT 1 FROM organizations qo
+			WHERE qo.id IN (c.sender_org_id, c.owner_org_id) AND ` + orgNameMatch("qo") + `)
+		OR EXISTS (SELECT 1 FROM case_recipients qr
+			JOIN organizations qro ON qro.id = qr.org_id
+			WHERE qr.case_id = c.id AND ` + orgNameMatch("qro") + `)
+		OR EXISTS (SELECT 1 FROM attachments qa
+			WHERE qa.case_id = c.id AND qa.deleted_at IS NULL
+			  AND qa.file_name LIKE ? ESCAPE '\')
+		OR EXISTS (SELECT 1 FROM case_recipients qsr
+			CROSS JOIN submissions qs ON qs.case_recipient_id = qsr.id
+			CROSS JOIN submission_files qf ON qf.submission_id = qs.id
+			WHERE qsr.case_id = c.id AND qf.hidden_at IS NULL
+			  AND (COALESCE(NULLIF(c.owner_org_id, 0), c.sender_org_id) = ? OR qsr.org_id = ?)
+			  AND qf.file_name LIKE ? ESCAPE '\'))`
+	args := []any{p, p, orgID, orgID, userID, p, p, p, p,
+		p, p, p, p, p, p, p, p, p, orgID, orgID, p}
+	return q, args
+}
+
+// caseFilterWhere builds the WHERE body shared by the count, the
+// page and the unpaged list, so the three can never disagree about
+// the set. It always starts from the read-visibility scope
+// (visibility.go); every condition after it only narrows.
+func caseFilterWhere(f CaseFilter, orgID, userID int64) (string, []any) {
+	q := visibleCaseCondition
 	args := []any{orgID, orgID, userID}
 	if f.Direction != "" {
 		q += ` AND c.direction = ?`
@@ -213,6 +361,34 @@ func (s *Store) SearchCases(f CaseFilter, orgID, userID int64) ([]model.Case, er
 	if f.OwnerUserID > 0 {
 		q += ` AND c.owner_user_id = ?`
 		args = append(args, f.OwnerUserID)
+	}
+	if f.OpenOnly {
+		q += ` AND c.status NOT IN ` + terminalCaseStatuses
+	}
+	if f.OwnerOrgID > 0 {
+		q += ` AND COALESCE(NULLIF(c.owner_org_id, 0), c.sender_org_id) = ?`
+		args = append(args, f.OwnerOrgID)
+	}
+	if f.RecipientOrgID > 0 {
+		q += ` AND EXISTS (SELECT 1 FROM case_recipients fr
+			WHERE fr.case_id = c.id AND fr.org_id = ?)`
+		args = append(args, f.RecipientOrgID)
+	}
+	if f.DeadlineFrom != "" || f.DeadlineTo != "" {
+		period := effectiveDeadlineExpr + ` <> ''`
+		if f.DeadlineFrom != "" {
+			period += ` AND ` + effectiveDeadlineExpr + ` >= ?`
+			args = append(args, f.DeadlineFrom)
+		}
+		if f.DeadlineTo != "" {
+			period += ` AND ` + effectiveDeadlineExpr + ` <= ?`
+			args = append(args, f.DeadlineTo)
+		}
+		if f.IncludeUndated {
+			q += ` AND (` + effectiveDeadlineExpr + ` = '' OR (` + period + `))`
+		} else {
+			q += ` AND (` + period + `)`
+		}
 	}
 	switch f.Deadline {
 	case "overdue":
@@ -240,37 +416,92 @@ func (s *Store) SearchCases(f CaseFilter, orgID, userID int64) ([]model.Case, er
 		q += ` AND c.owner_org_id = ? AND c.status NOT IN ` + terminalCaseStatuses
 		args = append(args, orgID)
 	}
-	q += ` ORDER BY c.id DESC`
-	rows, err := s.db.Query(q, args...)
-	if err != nil {
-		return nil, err
+	// Keywords AND: strings.Fields also splits on the full-width
+	// space a Japanese IME produces, so 「環境　調査」 is two
+	// keywords, not one unmatchable phrase.
+	for _, term := range strings.Fields(f.Query) {
+		cond, termArgs := keywordTermCondition(term, orgID, userID)
+		q += ` AND ` + cond
+		args = append(args, termArgs...)
 	}
-	defer rows.Close()
-	var out []model.Case
-	for rows.Next() {
-		c, err := scanCase(rows)
-		if err != nil {
-			return nil, err
-		}
-		if f.Query == "" || caseMatchesQuery(c, f.Query) {
-			out = append(out, c)
-		}
-	}
-	return out, rows.Err()
+	return q, args
 }
 
-// caseMatchesQuery applies the keyword after the visibility-scoped
-// SQL query. Keeping this in Go lets search use model.Case.UID
-// itself, rather than duplicating UID derivation in SQL. Matching
-// is literal, partial and case-insensitive across title, document
-// number, basis and UID (so P42, SHK-P42, 000123 and a full UID all
-// work, and % or _ are ordinary characters).
-func caseMatchesQuery(c model.Case, query string) bool {
-	q := strings.ToLower(query)
-	for _, v := range []string{c.Title, c.DocNumber, c.Basis, c.UID()} {
-		if strings.Contains(strings.ToLower(v), q) {
-			return true
-		}
+// SearchCases returns every case visible to the user (the U-03 /
+// C-09 visibility scope of ListCases) that also matches the filter,
+// newest first. The board and the exports want the whole set; the
+// case list goes through SearchCasesPage.
+func (s *Store) SearchCases(f CaseFilter, orgID, userID int64) ([]model.Case, error) {
+	where, args := caseFilterWhere(f, orgID, userID)
+	return s.queryCases(caseSelect+` WHERE `+where+` ORDER BY c.id DESC`, args...)
+}
+
+// CaseListPerPage is the case list's page size. Fixed on purpose:
+// five years of cases is a few thousand rows, and a page-size
+// setting is one more thing to explain, not a need.
+const CaseListPerPage = 50
+
+// CasePage is one page of the case list with the counts the screen
+// states. Page is the page actually returned: a request past the
+// end (a stale link, a filter that shrank) lands on the last page
+// instead of an empty table that looks like no results.
+type CasePage struct {
+	Cases   []model.Case
+	Total   int
+	Page    int // 1-based, clamped
+	PerPage int
+	Pages   int // at least 1, so an empty list is page 1 of 1
+}
+
+// First and Last are the 1-based positions of the rows shown, 0
+// when nothing matched.
+func (p CasePage) First() int {
+	if len(p.Cases) == 0 {
+		return 0
 	}
-	return false
+	return (p.Page-1)*p.PerPage + 1
+}
+
+func (p CasePage) Last() int {
+	if len(p.Cases) == 0 {
+		return 0
+	}
+	return p.First() + len(p.Cases) - 1
+}
+
+// SearchCasesPage is SearchCases counted and paged in the database:
+// one COUNT over the bare cases table, then one limited page of the
+// full case rows, so the progress subqueries of caseSelect run for
+// a page of cases, not for five years of them, and the list handler
+// needs no per-row query at all.
+func (s *Store) SearchCasesPage(f CaseFilter, orgID, userID int64, page, perPage int) (CasePage, error) {
+	if perPage <= 0 {
+		perPage = CaseListPerPage
+	}
+	where, args := caseFilterWhere(f, orgID, userID)
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM cases c WHERE `+where, args...).Scan(&total); err != nil {
+		return CasePage{}, err
+	}
+	pages := (total + perPage - 1) / perPage
+	if pages < 1 {
+		pages = 1
+	}
+	if page < 1 {
+		page = 1
+	}
+	if page > pages {
+		page = pages
+	}
+	out := CasePage{Total: total, Page: page, PerPage: perPage, Pages: pages}
+	if total == 0 {
+		return out, nil
+	}
+	cases, err := s.queryCases(caseSelect+` WHERE `+where+` ORDER BY c.id DESC LIMIT ? OFFSET ?`,
+		append(args, perPage, (page-1)*perPage)...)
+	if err != nil {
+		return CasePage{}, err
+	}
+	out.Cases = cases
+	return out, nil
 }

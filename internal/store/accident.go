@@ -22,9 +22,11 @@ import (
 //     (visibility.go), so the path is by exact reported ID and the
 //     lookup returns no title, filename, body, author or unit —
 //     only enough to confirm the report names a real row. Content
-//     is masked here in the store, so UI, downloads, ZIP, CSV, JSON
-//     and search (which never indexed content) cannot leak what
-//     they never received. Notifications never carried comment or
+//     is masked here in the store, so UI, downloads, ZIP, CSV and
+//     JSON cannot leak what they never received; search reads the
+//     rows themselves and excludes hidden files in its filename leg
+//     (filters.go), and never searches a body at all. Notifications
+//     never carried comment or
 //     file content either, with one exception handled below: a
 //     差し戻し reason is copied into the thread, the recipient's
 //     status_reason, the audit detail and the notification, so

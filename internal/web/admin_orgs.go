@@ -17,10 +17,11 @@ import (
 // list, create and edit. Organizations carry a 団体コード
 // (organizations.code, the 全国地方公共団体コード, UNIQUE).
 //
-// The organizations table has no disabled flag, so — unlike user
-// accounts (U-06) — there is deliberately no disable/delete here:
-// an organization's cases and accounts stay attached to it. All
-// operations are written to the audit log.
+// Deactivating an internal unit is not this form's work: it goes
+// through the restructuring preview (restructuring.go), where a
+// successor, open work, watchers and children are decided. A
+// rename keeps its former name (0020). All operations are written
+// to the audit log.
 
 // adminListOrgs serves GET /admin/orgs.
 func (srv *Server) adminListOrgs(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +60,9 @@ type adminOrgFormData struct {
 	Parents   []model.Organization
 	// One recorded contact set, external rows only (0017).
 	ContactName, ContactDepartment, ContactEmail, ContactPhone string
+	ID                                                         int64
+	SuccessorName                                              string
+	FormerNames                                                []model.OrganizationNameHistory
 }
 
 // adminNewOrgForm serves GET /admin/orgs/new.
@@ -145,7 +149,8 @@ func (srv *Server) adminEditOrgForm(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	srv.render(w, r, "admin_org_form.html", "部署・外部組織を編集", srv.orgForm(adminOrgFormData{Heading: "部署・外部組織を編集", Action: fmt.Sprintf("/admin/orgs/%d", org.ID), Name: org.Name, Code: org.Code, Kind: org.Kind, ParentID: org.ParentID, SortOrder: org.SortOrder, Active: org.Active, ContactName: org.ContactName, ContactDepartment: org.ContactDepartment, ContactEmail: org.ContactEmail, ContactPhone: org.ContactPhone}))
+	former, _ := srv.store.ListOrganizationNameHistory(org.ID)
+	srv.render(w, r, "admin_org_form.html", "部署・外部組織を編集", srv.orgForm(adminOrgFormData{Heading: "部署・外部組織を編集", Action: fmt.Sprintf("/admin/orgs/%d", org.ID), Name: org.Name, Code: org.Code, Kind: org.Kind, ParentID: org.ParentID, SortOrder: org.SortOrder, Active: org.Active, ContactName: org.ContactName, ContactDepartment: org.ContactDepartment, ContactEmail: org.ContactEmail, ContactPhone: org.ContactPhone, ID: org.ID, SuccessorName: org.SuccessorName, FormerNames: former}))
 }
 
 // adminUpdateOrg handles POST /admin/orgs/{id}.
@@ -163,12 +168,19 @@ func (srv *Server) adminUpdateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	form := srv.orgForm(parseOrgForm(r, adminOrgFormData{Heading: "部署・外部組織を編集", Action: fmt.Sprintf("/admin/orgs/%d", org.ID)}))
+	form.ID, form.SuccessorName = org.ID, org.SuccessorName
+	form.FormerNames, _ = srv.store.ListOrganizationNameHistory(org.ID)
+	if org.Kind == model.OrgKindInternal && org.Active && !form.Active {
+		form.Error = "部署の廃止はこの画面ではできません。「組織改編・廃止」から、後継部署と開いている案件・利用者の扱いを確認して行ってください"
+		srv.render(w, r, "admin_org_form.html", "組織を編集", form)
+		return
+	}
 	if msg := srv.validateOrgFields(form, org.ID); msg != "" {
 		form.Error = msg
 		srv.render(w, r, "admin_org_form.html", "組織を編集", form)
 		return
 	}
-	if err := srv.store.UpdateOrganizationFull(form.organization(org.ID)); err != nil {
+	if err := srv.store.UpdateOrganizationFullBy(actor.ID, form.organization(org.ID)); err != nil {
 		form.Error = "更新に失敗しました。コードの重複、親部署、循環、アカウントの有無を確認してください"
 		srv.render(w, r, "admin_org_form.html", "組織を編集", form)
 		return
@@ -269,9 +281,9 @@ func (srv *Server) adminImportUnits(w http.ResponseWriter, r *http.Request) {
 		active := strings.TrimSpace(rec[4])
 		rows = append(rows, store.InternalUnitImport{Code: strings.TrimSpace(rec[0]), Name: strings.TrimSpace(rec[1]), ParentCode: strings.TrimSpace(rec[2]), SortOrder: order, Active: active == "1" || strings.EqualFold(active, "true")})
 	}
-	n, err := srv.store.ImportInternalUnits(rows)
+	n, err := srv.store.ImportInternalUnitsBy(currentUser(r).ID, rows)
 	if err != nil {
-		fail(w, 400, "部署CSVを取り込めません。コード・親部署・循環を確認してください")
+		fail(w, 400, "部署CSVを取り込めません。コード・親部署・循環を確認してください。既存部署の廃止はCSVではできません（組織改編・廃止の画面から行ってください）")
 		return
 	}
 	_ = srv.store.Audit(currentUser(r).ID, "admin.org_import", "organization", 0, fmt.Sprintf("部署CSVを%d件取り込み", n))

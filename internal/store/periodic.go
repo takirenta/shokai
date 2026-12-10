@@ -276,58 +276,27 @@ func (s *Store) nextCaseID(id int64) (int64, error) {
 	return n, err
 }
 
-// CreateNextEdition is DuplicateCase plus durable periodic linkage:
-// clear title markers and both deadlines advance one edition of the
-// cadence (a one-off case becomes annual, the old behaviour),
-// questions remember their source, and both cases carry the cadence.
-// Answers, submissions, comments, threads, reminders, watchers,
-// attachments and history are not copied. A person always creates
-// the next edition; nothing is scheduled or sent.
+// CreateNextEdition is the programmatic next edition: the
+// preview's defaults (next_edition.go). The web flow always goes
+// through PlanNextEdition and a person's choices; this path exists
+// for seed data and tests, and keeps an abolished recipient with no
+// usable successor rather than dropping what nobody decided to
+// drop. Clear title markers and both deadlines advance one edition
+// of the cadence (a one-off case becomes annual), questions
+// remember their source, and current templates, valid people and
+// watchers cross over. Answers, submissions, comments, threads,
+// reminders and history never do. Nothing is scheduled or sent.
 func (s *Store) CreateNextEdition(srcID, ownerUserID int64) (int64, error) {
-	src, err := s.GetCase(srcID)
-	if err != nil {
-		return 0, err
-	}
 	if n, err := s.nextCaseID(srcID); err != nil {
 		return 0, err
 	} else if n != 0 {
 		return 0, ErrNextEditionExists
 	}
-	qs, err := s.ListQuestions(srcID)
+	plan, err := s.PlanNextEdition(srcID, ownerUserID)
 	if err != nil {
 		return 0, err
 	}
-	for i := range qs {
-		qs[i].PreviousQuestionID = qs[i].ID
-		qs[i].ID = 0
-	}
-	recs, err := s.ListRecipients(srcID)
-	if err != nil {
-		return 0, err
-	}
-	orgs := make([]int64, 0, len(recs))
-	for _, r := range recs {
-		orgs = append(orgs, r.OrgID)
-	}
-	series := src.SeriesID
-	if series == 0 {
-		series = src.ID
-	}
-	cadence := src.EffectiveCadence()
-	if cadence == "" {
-		cadence = model.CadenceAnnual
-	}
-	if _, err = s.db.Exec(`UPDATE cases SET series_id=?, is_periodic=1, cadence=?, updated_at=? WHERE id=?`, series, cadence, Now(), srcID); err != nil {
-		return 0, err
-	}
-	status := model.CaseDraft
-	if src.Direction == model.DirectionIncoming {
-		status = model.CaseNotStarted
-	}
-	return s.CreateCase(NewCase{Direction: src.Direction, Kind: src.Kind, OwnerOrgID: src.OwnerOrgID, Title: AdvanceTitle(src.Title, cadence), Description: src.Description,
-		SenderOrgID: src.SenderOrgID, OwnerUserID: ownerUserID, Deadline: AdvanceDateByCadence(src.Deadline, cadence, src.DeadlineAnchorDay), InternalDeadline: AdvanceDateByCadence(src.InternalDeadline, cadence, src.InternalDeadlineAnchorDay), Status: status,
-		Questions: qs, RecipientOrg: orgs, ResponseMethod: src.ResponseMethod, Basis: src.Basis, ApproverUserID: src.ApproverUserID,
-		PreviousCaseID: srcID, SeriesID: series, Cadence: cadence, DeadlineAnchorDay: src.DeadlineAnchorDay, InternalDeadlineAnchorDay: src.InternalDeadlineAnchorDay})
+	return s.CreateNextEditionWithChoices(srcID, ownerUserID, plan.DefaultChoices())
 }
 
 // VisibleEditions returns only editions the user may read. Invisible
@@ -362,6 +331,34 @@ func (s *Store) VisibleEditions(c model.Case, orgID, userID int64) ([]model.Case
 	})
 	return out, nil
 }
+
+// EditionHistoryDefault is how many editions the case page's
+// periodic table shows before it is expanded: a year of a monthly
+// report. After five years that table is sixty rows under every
+// monthly case, which is the ledger burying the case it is about.
+const EditionHistoryDefault = 12
+
+// LatestVisibleEditions is the newest limit visible editions, still
+// in edition order, with the total number of VISIBLE editions —
+// the count the screen offers to expand to. Invisible editions are
+// in neither: the total must not tell a watcher of one edition how
+// many editions they cannot read. limit <= 0 means all of them.
+//
+// The whole visible series is read and then cut, on purpose: a
+// series is tens of rows, the edition order is the basis date
+// (deadline, else sent date, else creation), and one ordering rule
+// in one place is worth more than a second one in SQL.
+func (s *Store) LatestVisibleEditions(c model.Case, orgID, userID int64, limit int) ([]model.Case, int, error) {
+	all, err := s.VisibleEditions(c, orgID, userID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if limit > 0 && len(all) > limit {
+		return all[len(all)-limit:], len(all), nil
+	}
+	return all, len(all), nil
+}
+
 func (s *Store) PreviousVisible(c model.Case, orgID, userID int64) (*model.Case, error) {
 	if c.PreviousCaseID == 0 {
 		return nil, nil

@@ -9,7 +9,13 @@ import "shokai/internal/model"
 // answers, comments, Q&A threads, reminders, watchers and history
 // all start empty, and attachments are not copied either (they are
 // documents of the original round; J-07 names questions and
-// recipients only).
+// recipients only). That stays true after template marking (0019)
+// and next-edition carry-over (0020): an ordinary copy is a new,
+// unlinked case that may be about something else entirely, and
+// quietly attaching another case's current form to it is how a
+// wrong form gets issued. The next edition, which is the same
+// inquiry again, is the path that carries templates and people,
+// on a preview.
 //
 // The copy starts in the direction's initial state — 下書き (draft)
 // for outgoing cases, 未着手 (not_started) for incoming ones — and

@@ -155,6 +155,26 @@ type NewCase struct {
 // CreateCase inserts a case with its questions and recipient rows in
 // one transaction and returns the new case ID.
 func (s *Store) CreateCase(nc NewCase) (int64, error) {
+	nc, err := normalizeNewCase(nc)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	id, err := insertCaseQ(tx, nc)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+func normalizeNewCase(nc NewCase) (NewCase, error) {
 	if nc.Kind == "" {
 		if nc.Direction == model.DirectionIncoming {
 			nc.Kind = model.CaseKindExternalIncoming
@@ -182,7 +202,7 @@ func (s *Store) CreateCase(nc NewCase) (int64, error) {
 	}
 	cadence, err := normalizeCadence(nc.Cadence, nc.IsPeriodic)
 	if err != nil {
-		return 0, err
+		return nc, err
 	}
 	nc.Cadence = cadence
 	if nc.DeadlineAnchorDay == 0 {
@@ -191,12 +211,13 @@ func (s *Store) CreateCase(nc NewCase) (int64, error) {
 	if nc.InternalDeadlineAnchorDay == 0 {
 		nc.InternalDeadlineAnchorDay = dateAnchorDay(nc.InternalDeadline)
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
+	return nc, nil
+}
 
+// insertCaseQ inserts a normalized case with its questions and
+// recipient rows. Split out so next-edition creation can add
+// assignees, watchers and template rows in the same transaction.
+func insertCaseQ(tx querier, nc NewCase) (int64, error) {
 	var owner any
 	if nc.OwnerUserID > 0 {
 		owner = nc.OwnerUserID
@@ -267,9 +288,6 @@ func (s *Store) CreateCase(nc NewCase) (int64, error) {
 			return 0, fmt.Errorf("insert recipient: %w", err)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
 	return caseID, nil
 }
 
@@ -311,7 +329,11 @@ func scanRecipient(row interface{ Scan(...any) error }) (model.Recipient, error)
 }
 
 func (s *Store) ListRecipients(caseID int64) ([]model.Recipient, error) {
-	rows, err := s.db.Query(recipientSelect+` WHERE r.case_id = ? ORDER BY r.id`, caseID)
+	return listRecipientsQ(s.db, caseID)
+}
+
+func listRecipientsQ(q querier, caseID int64) ([]model.Recipient, error) {
+	rows, err := q.Query(recipientSelect+` WHERE r.case_id = ? ORDER BY r.id`, caseID)
 	if err != nil {
 		return nil, err
 	}
@@ -367,7 +389,11 @@ func scanQuestion(row interface{ Scan(...any) error }) (model.Question, error) {
 }
 
 func (s *Store) ListQuestions(caseID int64) ([]model.Question, error) {
-	rows, err := s.db.Query(questionSelect+` WHERE case_id = ? ORDER BY position`, caseID)
+	return listQuestionsQ(s.db, caseID)
+}
+
+func listQuestionsQ(q querier, caseID int64) ([]model.Question, error) {
+	rows, err := q.Query(questionSelect+` WHERE case_id = ? ORDER BY position`, caseID)
 	if err != nil {
 		return nil, err
 	}
@@ -610,12 +636,24 @@ func (s *Store) ListAuditForCase(caseID int64) ([]model.AuditEntry, error) {
 // AddComment inserts a case-level comment on a case and returns its
 // ID.
 func (s *Store) AddComment(caseID, authorID int64, body string) (int64, error) {
+	return s.addCaseComment(caseID, authorID, body, model.CommentPlain)
+}
+
+// AddNotice inserts a common notice (migration 0019): a case-level
+// comment marked as the consolidating unit speaking to everyone.
+// There is no recipient parameter on purpose — a notice is never a
+// Q&A post, and a Q&A post is never a notice.
+func (s *Store) AddNotice(caseID, authorID int64, body string) (int64, error) {
+	return s.addCaseComment(caseID, authorID, body, model.CommentNotice)
+}
+
+func (s *Store) addCaseComment(caseID, authorID int64, body, kind string) (int64, error) {
 	var author any
 	if authorID > 0 {
 		author = authorID
 	}
-	res, err := s.db.Exec(`INSERT INTO comments (case_id, author_user_id, body) VALUES (?, ?, ?)`,
-		caseID, author, body)
+	res, err := s.db.Exec(`INSERT INTO comments (case_id, author_user_id, body, kind) VALUES (?, ?, ?, ?)`,
+		caseID, author, body, kind)
 	if err != nil {
 		return 0, err
 	}
@@ -639,7 +677,7 @@ func (s *Store) AddAssignmentComment(caseID, recipientID, authorID int64, body s
 
 var commentSelect = `
 SELECT c.id, c.case_id, COALESCE(c.case_recipient_id, 0), COALESCE(c.author_user_id, 0),
-       c.body, c.created_at, COALESCE(u.name, ''), COALESCE(NULLIF(o.path,''), o.name, ''), ` + hidingSelect("c") + `
+       c.body, c.created_at, c.kind, COALESCE(u.name, ''), COALESCE(NULLIF(o.path,''), o.name, ''), ` + hidingSelect("c") + `
 FROM comments c
 LEFT JOIN users u ON u.id = c.author_user_id
 LEFT JOIN users hu ON hu.id = c.hidden_by
@@ -653,7 +691,7 @@ func scanComments(rows *sql.Rows) ([]model.Comment, error) {
 		var created string
 		var hs hidingScan
 		if err := rows.Scan(&cm.ID, &cm.CaseID, &cm.RecipientID, &cm.AuthorID,
-			&cm.Body, &created, &cm.AuthorName, &cm.RecipientOrgName,
+			&cm.Body, &created, &cm.Kind, &cm.AuthorName, &cm.RecipientOrgName,
 			&hs.hidden, &cm.HiddenBy, &cm.HiddenReasonCategory, &hs.purged, &cm.HiddenByName); err != nil {
 			return nil, err
 		}

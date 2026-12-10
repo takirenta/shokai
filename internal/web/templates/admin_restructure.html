@@ -1,0 +1,73 @@
+{{define "content"}}
+{{$p := .Data.Preview}}{{$o := $p.Options}}
+<h1>組織改編・廃止：{{$p.Unit.DisplayName}}</h1>
+{{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
+<p class="muted">終了した案件と過去の担当先は、当時の部署のまま履歴に残します。移せるのは、開いている案件と未完了の担当先、有効な利用者だけです。管理者は案件の中身を読む立場ではないため、ここには件数と、移管できないもののUID・理由だけを表示します（件名は表示しません）。</p>
+
+<div class="card">
+<h2 style="margin-top:0">1. 後継部署と移すものを選ぶ</h2>
+<form method="get" action="/admin/orgs/{{$p.Unit.ID}}/restructure">
+<input type="hidden" name="preview" value="1">
+<label>後継部署（任意。有効な部署のみ。この部署自身と配下は選べません）</label>
+<select name="successor_id">
+<option value="0">なし（廃止だけ）</option>
+{{range .Data.Candidates}}<option value="{{.ID}}" {{if eq .ID $o.SuccessorID}}selected{{end}}>{{.DisplayName}}</option>{{end}}
+</select>
+<fieldset><legend>後継部署へ移すもの</legend>
+<label style="font-weight:normal"><input type="checkbox" name="transfer_users" value="1" {{if $o.TransferUsers}}checked{{end}}> 有効な利用者（{{$p.EnabledUsers}}件。無効化済み{{$p.DisabledUsers}}件は履歴として旧部署に残ります。移した利用者は再ログインが必要です）</label>
+<label style="font-weight:normal"><input type="checkbox" name="transfer_owned" value="1" {{if $o.TransferOwned}}checked{{end}}> 開いている取りまとめ案件（{{$p.OpenOwned}}件。下書きを含みます。外部からの受照会の発出元は変えません）</label>
+<label style="font-weight:normal"><input type="checkbox" name="transfer_recipients" value="1" {{if $o.TransferRecipients}}checked{{end}}> 開いている案件の未完了の担当先（{{$p.OpenRecipients}}件）</label>
+</fieldset>
+{{if $p.WatcherCount}}
+<fieldset><legend>関係者（有効な利用者の登録{{$p.WatcherCount}}件）</legend>
+<p class="muted">利用者を移すときは必須です。関係者は部署を越えて案件を読む登録のため、黙って引き継ぎも、黙って外しもしません。</p>
+<label style="font-weight:normal"><input type="radio" name="watcher_action" value="keep" {{if eq $o.WatcherAction "keep"}}checked{{end}}> 維持する</label>
+<label style="font-weight:normal"><input type="radio" name="watcher_action" value="remove" {{if eq $o.WatcherAction "remove"}}checked{{end}}> すべて外す</label>
+</fieldset>
+{{end}}
+{{if $p.Children}}
+<label>子部署（{{len $p.Children}}件：{{range $i, $c := $p.Children}}{{if $i}}、{{end}}{{$c.Name}}{{end}}）</label>
+<select name="child_mode">
+<option value="keep" {{if eq $o.ChildMode "keep"}}selected{{end}}>そのまま（廃止部署の下に残す）</option>
+<option value="successor" {{if eq $o.ChildMode "successor"}}selected{{end}}>後継部署の下へ</option>
+<option value="parent" {{if eq $o.ChildMode "parent"}}selected{{end}}>親部署の下へ（親がなければ最上位）</option>
+</select>
+{{end}}
+<p><button class="btn" type="submit">この内容で確認する</button> <a class="btn sub" href="/admin/orgs">キャンセル</a></p>
+</form>
+</div>
+
+<div class="card">
+<h2 style="margin-top:0">2. 内容</h2>
+<table>
+<tr><th>部署</th><td>{{$p.Unit.DisplayName}}（{{if $p.Unit.Active}}有効{{else}}廃止済み{{end}}）</td></tr>
+<tr><th>後継部署</th><td>{{if $p.Successor}}{{$p.Successor.DisplayName}}{{else}}なし{{end}}</td></tr>
+<tr><th>利用者</th><td>有効{{$p.EnabledUsers}}件／無効化済み{{$p.DisabledUsers}}件／関係者登録{{$p.WatcherCount}}件</td></tr>
+<tr><th>開いている取りまとめ案件</th><td>{{$p.OpenOwned}}件{{if $p.OwnedBlocked}}（うち移管できないもの{{$p.OwnedBlocked}}件）{{end}}{{if $p.OpenSenderOnly}}／発出元のみの旧データ{{$p.OpenSenderOnly}}件{{end}}</td></tr>
+<tr><th>未完了の担当先</th><td>{{$p.OpenRecipients}}件{{if $p.RecipientsBlocked}}（うち移管できないもの{{$p.RecipientsBlocked}}件）{{end}}</td></tr>
+<tr><th>履歴のまま残るもの</th><td>終了した取りまとめ案件{{$p.TerminalOwned}}件／過去の担当先{{$p.PastRecipientRows}}件</td></tr>
+</table>
+<p class="muted">移した案件・担当先の担当者は、後継部署の有効な担当者のときだけ残し、そうでなければ未指定に戻します（案件の履歴に残ります）。承認者（記録のみ）は変えません。後継部署が読めるようになるのは、実際に移した開いている案件だけです。</p>
+{{if $p.Blocked}}
+<h3>移管できないもの</h3>
+<table><tr><th>UID</th><th>区分</th><th>状態</th><th>立場</th><th>理由</th></tr>
+{{range $p.Blocked}}<tr><td><span class="uid">{{.UID}}</span></td><td>{{kindLabel .Kind}}</td><td>{{caseStatusLabel .Direction .Status}}</td><td>{{.Role}}</td><td>{{.Reason}}</td></tr>{{end}}
+</table>
+{{end}}
+{{if .Data.ShowApply}}
+<form method="post" action="/admin/orgs/{{$p.Unit.ID}}/restructure">
+<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+<input type="hidden" name="successor_id" value="{{$o.SuccessorID}}">
+{{if $o.TransferUsers}}<input type="hidden" name="transfer_users" value="1">{{end}}
+{{if $o.TransferOwned}}<input type="hidden" name="transfer_owned" value="1">{{end}}
+{{if $o.TransferRecipients}}<input type="hidden" name="transfer_recipients" value="1">{{end}}
+<input type="hidden" name="watcher_action" value="{{$o.WatcherAction}}">
+<input type="hidden" name="child_mode" value="{{$o.ChildMode}}">
+<input type="hidden" name="fingerprint" value="{{$p.Fingerprint}}">
+{{if $p.SelectedBlocked}}<label style="font-weight:normal"><input type="checkbox" name="leave_blocked" value="1"> 移管できない{{$p.SelectedBlocked}}件は旧部署に残して、移せるものだけ移す</label>{{end}}
+<label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> 上の内容を確認しました</label>
+<p><button class="btn" type="submit">廃止{{if $p.Successor}}と移管{{end}}を実行する</button></p>
+</form>
+{{else}}<p class="muted">選択して「この内容で確認する」を押すと、実行欄が出ます。</p>{{end}}
+</div>
+{{end}}

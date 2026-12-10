@@ -31,7 +31,7 @@ import (
 
 // exportFormatVersion is the version of the JSON export formats
 // produced by this file. Bump it when the shape changes.
-const exportFormatVersion = 6
+const exportFormatVersion = 7
 
 // jst is used for human-facing CSV timestamps. Japan has no DST, so
 // a fixed zone is exact and avoids a tzdata dependency.
@@ -66,6 +66,23 @@ type orgJSON struct {
 	Active    bool   `json:"active"`
 	Path      string `json:"path"`
 	CreatedAt string `json:"created_at"`
+	// Restructuring (0020). SuccessorName rides along because the
+	// successor unit itself may not be involved in the exported
+	// cases; former names are rows, as stored.
+	SuccessorOrgID int64            `json:"successor_org_id"`
+	SuccessorName  string           `json:"successor_name"`
+	ActivatedAt    string           `json:"activated_at"`
+	DeactivatedAt  string           `json:"deactivated_at"`
+	FormerNames    []formerNameJSON `json:"former_names"`
+}
+
+type formerNameJSON struct {
+	OldName       string `json:"old_name"`
+	OldPath       string `json:"old_path"`
+	NewName       string `json:"new_name"`
+	ChangedBy     int64  `json:"changed_by_user_id"`
+	ChangedByName string `json:"changed_by_name"`
+	ChangedAt     string `json:"changed_at"`
 }
 
 // userJSON deliberately has no credential field: the export format
@@ -204,6 +221,13 @@ type attachmentJSON struct {
 	UploaderName string `json:"uploader_name"`
 	CreatedAt    string `json:"created_at"`
 	DeletedAt    string `json:"deleted_at,omitempty"`
+	// Template marking (0019). Deleted rows keep their metadata
+	// here as they always have, so the deletion propagates; no read
+	// path offers a deleted row as a template.
+	Kind                 string `json:"kind"`           // template / original / reference
+	TemplateState        string `json:"template_state"` // current / old / ""
+	SupersededReason     string `json:"superseded_reason"`
+	ReplacesAttachmentID int64  `json:"replaces_attachment_id"`
 }
 
 func toAttachmentJSON(a model.Attachment) attachmentJSON {
@@ -212,6 +236,8 @@ func toAttachmentJSON(a model.Attachment) attachmentJSON {
 		Size: a.Size, StorageName: a.StorageName, UploadedBy: a.UploadedBy,
 		UploaderName: a.UploaderName, CreatedAt: formatTimeJSON(a.CreatedAt),
 		DeletedAt: formatTimeJSON(a.DeletedAt),
+		Kind:      a.Kind, TemplateState: a.TemplateState, SupersededReason: a.SupersededReason,
+		ReplacesAttachmentID: a.ReplacesAttachmentID,
 	}
 }
 
@@ -294,6 +320,7 @@ type commentJSON struct {
 	AuthorID   int64  `json:"author_user_id"`
 	AuthorName string `json:"author_name"`
 	Body       string `json:"body"`
+	Kind       string `json:"kind"` // comment / notice （共通連絡）
 	CreatedAt  string `json:"created_at"`
 	hidingJSON
 }
@@ -309,8 +336,17 @@ type auditJSON struct {
 	CreatedAt  string `json:"created_at"`
 }
 
-func toOrgJSON(o model.Organization) orgJSON {
-	return orgJSON{ID: o.ID, Name: o.Name, Code: o.Code, Kind: o.Kind, ParentID: o.ParentID, SortOrder: o.SortOrder, Active: o.Active, Path: o.DisplayName(), CreatedAt: formatTimeJSON(o.CreatedAt)}
+func toOrgJSON(o model.Organization, histories map[int64][]model.OrganizationNameHistory) orgJSON {
+	out := orgJSON{ID: o.ID, Name: o.Name, Code: o.Code, Kind: o.Kind, ParentID: o.ParentID, SortOrder: o.SortOrder, Active: o.Active, Path: o.DisplayName(), CreatedAt: formatTimeJSON(o.CreatedAt),
+		SuccessorOrgID: o.SuccessorOrgID, SuccessorName: o.SuccessorName,
+		ActivatedAt: formatTimeJSON(o.ActivatedAt), DeactivatedAt: formatTimeJSON(o.DeactivatedAt),
+		FormerNames: []formerNameJSON{}}
+	for _, h := range histories[o.ID] {
+		out.FormerNames = append(out.FormerNames, formerNameJSON{OldName: h.OldName, OldPath: h.OldPath,
+			NewName: h.NewName, ChangedBy: h.ChangedBy, ChangedByName: h.ChangedByName,
+			ChangedAt: formatTimeJSON(h.ChangedAt)})
+	}
+	return out
 }
 
 func toUserJSON(u model.User) userJSON {
@@ -398,7 +434,7 @@ func toAnswerJSONForViewer(a model.Answer, recipientOrg map[int64]int64, viewerO
 
 func toCommentJSON(c model.Comment) commentJSON {
 	return commentJSON{ID: c.ID, CaseID: c.CaseID, AuthorID: c.AuthorID, AuthorName: c.AuthorName,
-		Body: c.Body, CreatedAt: formatTimeJSON(c.CreatedAt), hidingJSON: toHidingJSON(c.AccidentHiding)}
+		Body: c.Body, Kind: c.Kind, CreatedAt: formatTimeJSON(c.CreatedAt), hidingJSON: toHidingJSON(c.AccidentHiding)}
 }
 
 func toAuditJSON(e model.AuditEntry) auditJSON {
@@ -542,10 +578,11 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "組織の取得に失敗しました")
 		return
 	}
+	histories, _ := srv.store.OrganizationNameHistories()
 	out.Organizations = make([]orgJSON, 0, len(orgs))
 	for _, o := range orgs {
 		if involvedOrgs[o.ID] {
-			out.Organizations = append(out.Organizations, toOrgJSON(o))
+			out.Organizations = append(out.Organizations, toOrgJSON(o, histories))
 		}
 	}
 
@@ -760,13 +797,14 @@ func (srv *Server) exportCasePackageJSON(w http.ResponseWriter, r *http.Request)
 	}
 
 	orgs, _ := srv.store.ListOrganizations()
+	histories, _ := srv.store.OrganizationNameHistories()
 	want := map[int64]bool{c.SenderOrgID: true, c.OwnerOrgID: true}
 	for _, rcp := range recipients {
 		want[rcp.OrgID] = true
 	}
 	for _, o := range orgs {
 		if want[o.ID] {
-			pkg.Organizations = append(pkg.Organizations, toOrgJSON(o))
+			pkg.Organizations = append(pkg.Organizations, toOrgJSON(o, histories))
 		}
 	}
 	user := currentUser(r)

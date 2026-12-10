@@ -75,6 +75,15 @@ type caseListData struct {
 	// plus their organization's shared ones (J-04).
 	SavedFilters  []store.SavedFilter
 	CurrentUserID int64
+	// Paging is the counted page the rows came from; the list
+	// states the total instead of rendering five years at once.
+	Paging caseListPaging
+	// InternalUnits are offered as the consolidating unit,
+	// Organizations (external records included) as a recipient.
+	// Abolished units stay in both, marked: their closed cases are
+	// exactly what a five-year search is for.
+	InternalUnits []model.Organization
+	Organizations []model.Organization
 }
 
 func statusOptions(direction string) []statusOption {
@@ -94,7 +103,8 @@ func statusOptions(direction string) []statusOption {
 func (srv *Server) listCases(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	f := caseFilterFromValues(r.URL.Query())
-	cases, err := srv.store.SearchCases(f, user.OrgID, user.ID)
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	found, err := srv.store.SearchCasesPage(f, user.OrgID, user.ID, page, store.CaseListPerPage)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "案件一覧の取得に失敗しました")
 		return
@@ -109,15 +119,28 @@ func (srv *Server) listCases(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "宛先情報の取得に失敗しました")
 		return
 	}
-	srv.render(w, r, "cases.html", "案件一覧", caseListData{
-		Cases:            caseViews(user, cases, recipientOf),
+	orgs, err := srv.store.ListOrganizations()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "組織一覧の取得に失敗しました")
+		return
+	}
+	data := caseListData{
+		Cases:            caseViews(user, found.Cases, recipientOf),
 		Direction:        f.Direction,
 		Filter:           f,
 		OutgoingStatuses: statusOptions(model.DirectionOutgoing),
 		IncomingStatuses: statusOptions(model.DirectionIncoming),
 		SavedFilters:     saved,
 		CurrentUserID:    user.ID,
-	})
+		Paging:           makeCaseListPaging(f, found),
+		Organizations:    orgs,
+	}
+	for _, o := range orgs {
+		if o.Kind == model.OrgKindInternal {
+			data.InternalUnits = append(data.InternalUnits, o)
+		}
+	}
+	srv.render(w, r, "cases.html", "案件一覧", data)
 }
 
 // --- Board (Kanban) ------------------------------------------------------
@@ -209,6 +232,18 @@ func (srv *Server) newCaseForm(w http.ResponseWriter, r *http.Request) {
 	}
 	users, _ := srv.store.ListUsers()
 	srv.render(w, r, "case_new.html", "案件を作成", makeNewCaseData(orgs, users, currentUser(r), r.URL.Query().Get("kind"), ""))
+}
+
+// createdAttachmentKind is the one kind the creation form applies
+// to every file riding along (default: current template, which is
+// what creation files usually are). A mixed set is reclassified on
+// the case page; per-file selects at creation would be a form
+// nobody fills in honestly.
+func createdAttachmentKind(r *http.Request) string {
+	if k := r.FormValue("attachment_kind"); model.ValidAttachmentKind(k) {
+		return k
+	}
+	return model.AttachmentTemplate
 }
 
 func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
@@ -381,7 +416,7 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = srv.store.Audit(user.ID, "case.create", "case", caseID,
 		fmt.Sprintf("%s案件「%s」を作成", model.CaseKindLabel(kind), title))
-	if err := srv.attachCreatedCaseFiles(caseID, user.ID, templateFiles); err != nil {
+	if err := srv.attachCreatedCaseFiles(caseID, user.ID, createdAttachmentKind(r), templateFiles); err != nil {
 		// The case exists and is usable; the template set was
 		// rolled back as a whole (see attachCreatedCaseFiles).
 		// Notifications are skipped so recipients are not called
@@ -415,12 +450,6 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 // recipients; answers, comments, threads, reminders, watchers,
 // history and attachments start empty (store.DuplicateCase).
 func (srv *Server) duplicateCase(w http.ResponseWriter, r *http.Request) {
-	srv.duplicateCaseMode(w, r, false)
-}
-func (srv *Server) nextEdition(w http.ResponseWriter, r *http.Request) {
-	srv.duplicateCaseMode(w, r, true)
-}
-func (srv *Server) duplicateCaseMode(w http.ResponseWriter, r *http.Request, next bool) {
 	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
@@ -443,27 +472,15 @@ func (srv *Server) duplicateCaseMode(w http.ResponseWriter, r *http.Request, nex
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
 	}
-	var newID int64
-	if next {
-		newID, err = srv.store.CreateNextEdition(id, user.ID)
-	} else {
-		newID, err = srv.store.DuplicateCase(id, user.ID)
-	}
+	newID, err := srv.store.DuplicateCase(id, user.ID)
 	if err != nil {
-		if next {
-			fail(w, http.StatusBadRequest, "次回分を作成できません。既に次回分が登録されている可能性があります")
-		} else {
-			fail(w, http.StatusInternalServerError, "案件の複写に失敗しました")
-		}
+		fail(w, http.StatusInternalServerError, "案件の複写に失敗しました")
 		return
 	}
 	// The duplication is recorded on BOTH cases' histories: the
 	// source shows where it was copied to, the copy shows where it
 	// came from.
 	what := "複写"
-	if next {
-		what = "定期照会の次回分"
-	}
 	_ = srv.store.Audit(user.ID, "case.duplicated", "case", id,
 		fmt.Sprintf("%sとして新規案件 #%d を作成", what, newID))
 	_ = srv.store.Audit(user.ID, "case.duplicated", "case", newID,
@@ -547,10 +564,14 @@ type caseDetailData struct {
 	ExtensionRequests []model.ExtensionRequest
 	// PendingExtension marks recipient rows with an undecided
 	// extension request (the filing form is hidden meanwhile).
-	PendingExtension  map[int64]bool
-	Previous          *model.Case
-	Next              *model.Case
-	Editions          []model.Case
+	PendingExtension map[int64]bool
+	Previous         *model.Case
+	Next             *model.Case
+	Editions         []model.Case
+	// EditionsTotal counts the editions this user may read, never
+	// the series; EditionsAll is the expanded table.
+	EditionsTotal     int
+	EditionsAll       bool
 	LinkCandidates    []model.Case
 	CanManagePeriodic bool
 	// InternalUsers are the enabled workers who may be named as a
@@ -576,6 +597,14 @@ type caseDetailData struct {
 	// RecipientCandidates are the organizations a manager may still
 	// add to this issued case (see exceptions.go); nil otherwise.
 	RecipientCandidates []model.Organization
+	// Bulk lists (bulk.go), populated only for a manager of an open
+	// case, each row already eligible for that one action.
+	BulkReview, BulkComplete, BulkRemind []bulkRecipientView
+	// CurrentTemplates are the live current templates a replacement
+	// upload may supersede.
+	CurrentTemplates []model.Attachment
+	// FormerNames of the case's own organizations only (0020).
+	FormerNames map[int64][]model.OrganizationNameHistory
 }
 
 func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
@@ -618,6 +647,15 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 		recipients[i].Remindable = caseOwnedByOrg(c, nil, user.OrgID) && c.IsOpenForWork() && remindableStatus(recipients[i].Status)
 	}
 	data := caseDetailData{Case: c, Questions: questions, QuestionGroups: groupQuestions(questions), Recipients: recipients}
+	if histories, err := srv.store.OrganizationNameHistories(); err == nil {
+		data.FormerNames = map[int64][]model.OrganizationNameHistory{}
+		for _, id := range []int64{c.SenderOrgID, c.OwnerOrgID} {
+			data.FormerNames[id] = histories[id]
+		}
+		for _, rec := range recipients {
+			data.FormerNames[rec.OrgID] = histories[rec.OrgID]
+		}
+	}
 	for i := range recipients {
 		if recipients[i].OrgID == user.OrgID {
 			data.MyRecipient = &recipients[i]
@@ -630,6 +668,9 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 		handoff := buildHandoffTexts(c, recipients, caseAbsoluteURL(r, c.ID))
 		data.Handoff = &handoff
 		data.RecipientCandidates = srv.recipientCandidates(c, recipients)
+		if c.IsOpenForWork() {
+			data.BulkReview, data.BulkComplete, data.BulkRemind = srv.bulkViews(recipients)
+		}
 	}
 	// Assignee and owner candidates (handover_people.go). The
 	// consolidating unit may name any internal row's assignee; a
@@ -676,7 +717,14 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 	data.CanDuplicate = duplicable(user, c, nil, data.MyRecipient != nil)
 	data.Previous, _ = srv.store.PreviousVisible(c, user.OrgID, user.ID)
 	data.Next, _ = srv.store.NextVisible(c, user.OrgID, user.ID)
-	data.Editions, _ = srv.store.VisibleEditions(c, user.OrgID, user.ID)
+	// The periodic table is the latest year of a monthly report by
+	// default; ?editions=all is the whole visible series.
+	data.EditionsAll = r.URL.Query().Get("editions") == "all"
+	editionLimit := store.EditionHistoryDefault
+	if data.EditionsAll {
+		editionLimit = 0
+	}
+	data.Editions, data.EditionsTotal, _ = srv.store.LatestVisibleEditions(c, user.OrgID, user.ID, editionLimit)
 	data.CanManagePeriodic = hasRole(user, model.RoleAdmin, model.RoleStaff) && caseOwnedByOrg(c, recipients, user.OrgID)
 	if data.CanManagePeriodic && c.PreviousCaseID == 0 {
 		data.LinkCandidates, _ = srv.store.LinkCandidates(c, user.OrgID)
@@ -718,7 +766,7 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 	// Uploads are writes (involved organizations only — the sender
 	// organization or a recipient organization, never a watcher-only
 	// third organization) with a non-viewer role.
-	data.CanUpload = hasRole(user, model.RoleAdmin, model.RoleStaff) &&
+	data.CanUpload = hasRole(user, model.RoleAdmin, model.RoleStaff) && c.Status != model.CaseCancelled &&
 		(caseOwnedByOrg(c, nil, user.OrgID) || data.MyRecipient != nil)
 
 	// Attachments (C-05): the live list, with per-row delete
@@ -729,6 +777,9 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, a := range attachments {
+		if a.IsCurrentTemplate() {
+			data.CurrentTemplates = append(data.CurrentTemplates, a)
+		}
 		data.Attachments = append(data.Attachments, attachmentView{
 			Attachment: a,
 			CanDelete:  a.UploadedBy == user.ID || hasRole(user, model.RoleAdmin),
@@ -799,9 +850,13 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, cm := range comments {
+		scope := ""
+		if cm.Kind == model.CommentNotice {
+			scope = "共通連絡（取りまとめ部署）"
+		}
 		data.Activity = append(data.Activity, activityItem{
 			Time: cm.CreatedAt, Actor: cm.AuthorName, Kind: "comment", Text: commentText(cm),
-			Ref: fmt.Sprintf("コメントID %d／案件ID %d", cm.ID, id),
+			Ref: fmt.Sprintf("コメントID %d／案件ID %d", cm.ID, id), Scope: scope,
 		})
 	}
 	for _, cm := range threadPosts {

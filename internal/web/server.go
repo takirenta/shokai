@@ -104,7 +104,7 @@ func New(st *store.Store) (*Server, error) {
 		"answer.html", "submission.html", "aggregate.html", "audit.html", "password.html", "reminders.html", "handover.html",
 		"notifications.html",
 		"admin_users.html", "admin_user_new.html", "admin_user_created.html", "admin_user_edit.html",
-		"admin_orgs.html", "admin_org_form.html", "admin_user_import.html", "admin_external_import.html", "admin_system.html", "admin_accidents.html",
+		"admin_orgs.html", "admin_org_form.html", "admin_restructure.html", "next_edition.html", "admin_user_import.html", "admin_external_import.html", "admin_system.html", "admin_accidents.html",
 	}
 	tmpl := map[string]*template.Template{}
 	for _, page := range pages {
@@ -158,6 +158,7 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/extension", srv.requestExtension)
 	mux.HandleFunc("POST /cases/{id}/extensions/{eid}/decision", srv.decideExtension)
 	mux.HandleFunc("POST /cases/{id}/duplicate", srv.duplicateCase)
+	mux.HandleFunc("GET /cases/{id}/next-edition", srv.nextEditionForm)
 	mux.HandleFunc("POST /cases/{id}/next-edition", srv.nextEdition)
 	mux.HandleFunc("POST /cases/{id}/link-previous", srv.linkPrevious)
 	mux.HandleFunc("POST /cases/{id}/periodic", srv.setPeriodic)
@@ -166,6 +167,10 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /cases/{id}/attachments/{aid}/download", srv.downloadAttachment)
 	mux.HandleFunc("POST /cases/{id}/attachments/{aid}/delete", srv.deleteAttachment)
 	mux.HandleFunc("POST /cases/{id}/attachments/{aid}/restore", srv.restoreAttachment)
+	mux.HandleFunc("POST /cases/{id}/attachments/{aid}/classification", srv.classifyAttachment)
+	mux.HandleFunc("POST /cases/{id}/recipients/bulk-status", srv.bulkRecipientStatus)
+	mux.HandleFunc("POST /cases/{id}/recipients/bulk-remind", srv.bulkRemind)
+	mux.HandleFunc("POST /cases/{id}/notices", srv.addNotice)
 	mux.HandleFunc("POST /cases/{id}/status", srv.updateCaseStatus)
 	mux.HandleFunc("POST /cases/{id}/comments", srv.addComment)
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/comments", srv.addAssignmentComment)
@@ -218,6 +223,8 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/orgs/external/import/apply", srv.adminExternalImportApply)
 	mux.HandleFunc("GET /admin/orgs/{id}/edit", srv.adminEditOrgForm)
 	mux.HandleFunc("POST /admin/orgs/{id}", srv.adminUpdateOrg)
+	mux.HandleFunc("GET /admin/orgs/{id}/restructure", srv.adminRestructureForm)
+	mux.HandleFunc("POST /admin/orgs/{id}/restructure", srv.adminRestructureApply)
 	// Admin: accident exit (handlers in accident.go). Exact reported
 	// IDs and orphaned-case UIDs only; no case content is listed.
 	mux.HandleFunc("GET /admin/accidents", srv.adminAccidents)
