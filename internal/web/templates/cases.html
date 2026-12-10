@@ -112,7 +112,7 @@
     <td>
       {{if .RecipientTotal}}
       <div class="progress"><div style="width: {{progress .Case}}%"></div></div>
-      <span class="muted">{{.RecipientDone}} / {{.RecipientTotal}} 件（{{progress .Case}}%）{{with .ProgressBreakdown}}<br>{{.}}{{end}}</span>
+      <span class="muted">{{.RecipientDone}} / {{.ApplicableRecipients}} 件（対象分。全{{.RecipientTotal}}件）（{{progress .Case}}%）{{with .ProgressBreakdown}}<br>{{.}}{{end}}</span>
       {{else}}<span class="muted">宛先なし</span>{{end}}
     </td>
     <td>{{.OwnerName}}</td>

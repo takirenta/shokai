@@ -31,7 +31,7 @@ import (
 
 // exportFormatVersion is the version of the JSON export formats
 // produced by this file. Bump it when the shape changes.
-const exportFormatVersion = 5
+const exportFormatVersion = 6
 
 // jst is used for human-facing CSV timestamps. Japan has no DST, so
 // a fixed zone is exact and avoids a tzdata dependency.
@@ -118,6 +118,21 @@ type caseJSON struct {
 	IsPeriodic     bool   `json:"is_periodic"`
 	Cadence        string `json:"cadence"` // "", monthly, quarterly, annual
 	CadenceLabel   string `json:"cadence_label"`
+	// Exceptions (migration 0016). recipient_done keeps its old
+	// meaning (submitted or completed); the buckets say the rest,
+	// so 該当なし・対象外 are never folded into a submission count.
+	StatusReason          string `json:"status_reason"`
+	StatusSetBy           int64  `json:"status_set_by_user_id"`
+	StatusSetByName       string `json:"status_set_by_name"`
+	StatusSetAt           string `json:"status_set_at"`
+	RecipientApplicable   int    `json:"recipient_applicable"` // total minus 該当なし・対象外
+	ProgressUnsubmitted   int    `json:"progress_unsubmitted"`
+	ProgressSubmitted     int    `json:"progress_submitted"`
+	ProgressReviewing     int    `json:"progress_reviewing"`
+	ProgressReturned      int    `json:"progress_returned"`
+	ProgressCompleted     int    `json:"progress_completed"`
+	ProgressNotApplicable int    `json:"progress_not_applicable"`
+	ProgressExcluded      int    `json:"progress_excluded"`
 }
 
 type recipientJSON struct {
@@ -131,6 +146,10 @@ type recipientJSON struct {
 	AssignedUserID   int64  `json:"assigned_user_id"`
 	AssignedUserName string `json:"assigned_user_name"`
 	Status           string `json:"status"`
+	StatusReason     string `json:"status_reason"`
+	StatusSetBy      int64  `json:"status_set_by_user_id"`
+	StatusSetByName  string `json:"status_set_by_name"`
+	StatusSetAt      string `json:"status_set_at"`
 	RespondedAt      string `json:"responded_at"`
 	CreatedAt        string `json:"created_at"`
 	UpdatedAt        string `json:"updated_at"`
@@ -203,12 +222,14 @@ type submissionFileJSON struct {
 	Size        int64  `json:"size"`
 	StorageName string `json:"storage_name"`
 	SHA256      string `json:"sha256"`
+	Carried     bool   `json:"carried_from_previous_version"`
 }
 type submissionLinkJSON struct {
 	ID             int64  `json:"id"`
 	Location       string `json:"location"`
 	Label          string `json:"label"`
 	ContentsFrozen bool   `json:"contents_frozen"`
+	Carried        bool   `json:"carried_from_previous_version"`
 }
 type submissionJSON struct {
 	ID              int64                `json:"id"`
@@ -218,18 +239,20 @@ type submissionJSON struct {
 	SubmittedByName string               `json:"submitted_by_name"`
 	Note            string               `json:"note"`
 	Proxy           bool                 `json:"proxy"`
+	ReceivedAt      string               `json:"received_at"` // proxy only; "" = not recorded
+	ReceivedMethod  string               `json:"received_method"`
 	CreatedAt       string               `json:"created_at"`
 	Files           []submissionFileJSON `json:"files"`
 	Links           []submissionLinkJSON `json:"links"`
 }
 
 func toSubmissionJSON(v model.Submission) submissionJSON {
-	out := submissionJSON{ID: v.ID, CaseRecipientID: v.CaseRecipientID, Version: v.Version, SubmittedBy: v.SubmittedBy, SubmittedByName: v.SubmittedByName, Note: v.Note, Proxy: v.Proxy, CreatedAt: formatTimeJSON(v.CreatedAt), Files: []submissionFileJSON{}, Links: []submissionLinkJSON{}}
+	out := submissionJSON{ID: v.ID, CaseRecipientID: v.CaseRecipientID, Version: v.Version, SubmittedBy: v.SubmittedBy, SubmittedByName: v.SubmittedByName, Note: v.Note, Proxy: v.Proxy, ReceivedAt: formatTimeJSON(v.ReceivedAt), ReceivedMethod: v.ReceivedMethod, CreatedAt: formatTimeJSON(v.CreatedAt), Files: []submissionFileJSON{}, Links: []submissionLinkJSON{}}
 	for _, f := range v.Files {
-		out.Files = append(out.Files, submissionFileJSON{f.ID, f.FileName, f.ContentType, f.Size, f.StorageName, f.SHA256})
+		out.Files = append(out.Files, submissionFileJSON{f.ID, f.FileName, f.ContentType, f.Size, f.StorageName, f.SHA256, f.Carried})
 	}
 	for _, l := range v.Links {
-		out.Links = append(out.Links, submissionLinkJSON{l.ID, l.Location, l.Label, false})
+		out.Links = append(out.Links, submissionLinkJSON{l.ID, l.Location, l.Label, false, l.Carried})
 	}
 	return out
 }
@@ -284,6 +307,10 @@ func toCaseJSON(c model.Case) caseJSON {
 		Basis: c.Basis, DocNumber: c.DocNumber, SentDate: c.SentDate,
 		ApproverUserID: c.ApproverUserID, ApproverName: c.ApproverName,
 		PreviousCaseID: c.PreviousCaseID, SeriesID: c.SeriesID, IsPeriodic: c.IsPeriodic, Cadence: c.EffectiveCadence(), CadenceLabel: c.CadenceLabel(),
+		StatusReason: c.StatusReason, StatusSetBy: c.StatusSetBy, StatusSetByName: c.StatusSetByName, StatusSetAt: formatTimeJSON(c.StatusSetAt),
+		RecipientApplicable: c.ApplicableRecipients(), ProgressUnsubmitted: c.ProgressUnsubmitted, ProgressSubmitted: c.ProgressSubmitted,
+		ProgressReviewing: c.ProgressReviewing, ProgressReturned: c.ProgressReturned, ProgressCompleted: c.ProgressCompleted,
+		ProgressNotApplicable: c.ProgressNotApplicable, ProgressExcluded: c.ProgressExcluded,
 	}
 }
 
@@ -317,7 +344,7 @@ func toRecipientJSON(r model.Recipient) recipientJSON {
 	return recipientJSON{
 		ID: r.ID, CaseID: r.CaseID, OrgID: r.OrgID, OrgName: r.OrgName, OrgKind: r.OrgKind, OrgActive: r.OrgActive, ProxyEntry: r.OrgKind == model.OrgKindExternal,
 		AssignedUserID: r.AssignedUserID, AssignedUserName: r.AssignedUserName,
-		Status: r.Status, RespondedAt: r.RespondedAt,
+		Status: r.Status, StatusReason: r.StatusReason, StatusSetBy: r.StatusSetBy, StatusSetByName: r.StatusSetByName, StatusSetAt: formatTimeJSON(r.StatusSetAt), RespondedAt: r.RespondedAt,
 		CreatedAt: formatTimeJSON(r.CreatedAt), UpdatedAt: formatTimeJSON(r.UpdatedAt),
 	}
 }
@@ -748,7 +775,7 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 	rows := [][]string{
 		{"案件ID", "UID", "種類", "回答方法", "件名", "説明", "発出元", "取りまとめ部署", "担当者", "内部期限", "回答・提出期限", "ステータス",
 			"宛先数", "提出済み数（確認中・完了を含む）", "作成日時", "更新日時",
-			"文書・依頼番号", "根拠・参考", "発出日", "承認者（記録）", "定期区分", "前回案件ID", "シリーズID"},
+			"文書・依頼番号", "根拠・参考", "発出日", "承認者（記録）", "定期区分", "前回案件ID", "シリーズID", "ステータス理由", "対象担当先数", "該当なし数", "対象外数", "進捗内訳"},
 	}
 	for _, c := range cases {
 		rows = append(rows, []string{
@@ -769,6 +796,8 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 			c.ApproverName,
 			c.CadenceLabel(),
 			visibleID(c.PreviousCaseID, visible), visibleID(c.SeriesID, visible),
+			c.StatusReason, fmt.Sprint(c.ApplicableRecipients()), fmt.Sprint(c.ProgressNotApplicable),
+			fmt.Sprint(c.ProgressExcluded), c.ProgressBreakdown(),
 		})
 	}
 	_ = srv.store.Audit(user.ID, "export.cases_csv", "export", 0,
@@ -821,20 +850,20 @@ func (srv *Server) exportCaseAnswersCSV(w http.ResponseWriter, r *http.Request) 
 		user := currentUser(r)
 		all, _ := srv.store.ListSubmissionsForCase(id)
 		by := visibleSubmissions(c, recipients, all, user)
-		rows := [][]string{{"UID", "種類", "回答方法", "担当部署・外部組織", "ステータス", "版", "提出者", "提出日時", "代理登録", "メモ", "種別", "ファイル名・保存先", "表示名", "サイズ", "SHA-256"}}
+		rows := [][]string{{"UID", "種類", "回答方法", "担当部署・外部組織", "ステータス", "版", "提出者・登録者", "提出・登録日時", "代理登録", "メモ", "種別", "ファイル名・保存先", "表示名", "サイズ", "SHA-256", "ステータス理由", "受領日時", "受領手段", "前版から引き継ぎ"}}
 		for _, rec := range recipients {
 			subs := by[rec.ID]
 			if len(subs) == 0 {
-				rows = append(rows, []string{c.UID(), c.KindLabel(), c.ResponseMethodLabel(), rec.OrgName, model.RecipientStatusLabel(rec.Status), "", "", "", "", "", "", "", "", "", ""})
+				rows = append(rows, []string{c.UID(), c.KindLabel(), c.ResponseMethodLabel(), rec.OrgName, model.RecipientStatusLabel(rec.Status), "", "", "", "", "", "", "", "", "", "", rec.StatusReason, "", "", ""})
 				continue
 			}
 			for _, v := range subs {
 				base := []string{c.UID(), c.KindLabel(), c.ResponseMethodLabel(), rec.OrgName, model.RecipientStatusLabel(rec.Status), fmt.Sprint(v.Version), v.SubmittedByName, formatTimeCSV(v.CreatedAt), map[bool]string{true: "代理登録", false: ""}[v.Proxy], v.Note}
 				for _, f := range v.Files {
-					rows = append(rows, append(append([]string{}, base...), "ファイル", f.FileName, "", fmt.Sprint(f.Size), f.SHA256))
+					rows = append(rows, append(append([]string{}, base...), "ファイル", f.FileName, "", fmt.Sprint(f.Size), f.SHA256, rec.StatusReason, formatTimeCSV(v.ReceivedAt), v.ReceivedMethodLabel(), map[bool]string{true: "引き継ぎ", false: ""}[f.Carried]))
 				}
 				for _, l := range v.Links {
-					rows = append(rows, append(append([]string{}, base...), "保存先リンク（内容は固定されません）", l.Location, l.Label, "", ""))
+					rows = append(rows, append(append([]string{}, base...), "保存先リンク（内容は固定されません）", l.Location, l.Label, "", "", rec.StatusReason, formatTimeCSV(v.ReceivedAt), v.ReceivedMethodLabel(), map[bool]string{true: "引き継ぎ", false: ""}[l.Carried]))
 				}
 			}
 		}
@@ -856,7 +885,7 @@ func (srv *Server) exportCaseAnswersCSV(w http.ResponseWriter, r *http.Request) 
 	var filename string
 	if long {
 		rows = append(rows, []string{"案件ID", "UID", "種類", "件名", "担当部署・外部組織", "区分", "入力方法", "ステータス", "回答日時",
-			"項目番号", "項目名", "項目種別", "回答"})
+			"項目番号", "項目名", "項目種別", "回答", "ステータス理由"})
 		for _, rcp := range recipients {
 			for _, q := range questions {
 				rows = append(rows, []string{
@@ -866,19 +895,19 @@ func (srv *Server) exportCaseAnswersCSV(w http.ResponseWriter, r *http.Request) 
 					fmt.Sprint(q.Position),
 					q.Label,
 					model.QuestionTypeLabel(q.Type),
-					values[rcp.ID][q.ID],
+					values[rcp.ID][q.ID], rcp.StatusReason,
 				})
 			}
 		}
 		filename = fmt.Sprintf("shokai-case-%d-answers-long.csv", id)
 	} else {
-		header := []string{"UID", "種類", "担当部署・外部組織", "区分", "入力方法", "ステータス", "回答日時"}
+		header := []string{"UID", "種類", "担当部署・外部組織", "区分", "入力方法", "ステータス", "ステータス理由", "回答日時"}
 		for _, q := range questions {
 			header = append(header, fmt.Sprintf("%d. %s", q.Position, q.Label))
 		}
 		rows = append(rows, header)
 		for _, rcp := range recipients {
-			row := []string{c.UID(), c.KindLabel(), rcp.OrgName, rcp.OrgKind, map[bool]string{true: "担当者による代理入力", false: "組織内入力"}[rcp.OrgKind == model.OrgKindExternal], model.RecipientStatusLabel(rcp.Status), rcp.RespondedAt}
+			row := []string{c.UID(), c.KindLabel(), rcp.OrgName, rcp.OrgKind, map[bool]string{true: "担当者による代理入力", false: "組織内入力"}[rcp.OrgKind == model.OrgKindExternal], model.RecipientStatusLabel(rcp.Status), rcp.StatusReason, rcp.RespondedAt}
 			for _, q := range questions {
 				row = append(row, values[rcp.ID][q.ID])
 			}

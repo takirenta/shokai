@@ -231,8 +231,13 @@ func (srv *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := currentUser(r)
-	if _, err := srv.store.GetCaseInvolved(caseID, user.OrgID); err != nil {
+	c, err := srv.store.GetCaseInvolved(caseID, user.OrgID)
+	if err != nil {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
+		return
+	}
+	if c.Status == model.CaseCancelled {
+		fail(w, http.StatusBadRequest, "中止・無効の案件には添付できません")
 		return
 	}
 	_, header, err := r.FormFile("file")

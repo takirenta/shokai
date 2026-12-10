@@ -3,9 +3,20 @@
 <h1>{{if $d.Proxy}}ファイルを代理登録{{else}}ファイルを提出{{end}}：{{$c.Title}}</h1>
 <p><span class="uid">{{$c.UID}}</span> <span class="badge">ファイル・リンク提出</span></p>
 <p><a href="/cases/{{$c.ID}}">← 案件詳細に戻る</a></p>
-{{if $d.Proxy}}<p class="error">外部組織はログインしません。受け取ったファイル・保存先を担当者が<strong>代理登録</strong>します。</p>{{end}}
+{{if $d.Proxy}}<p class="error"><strong>代理登録です。</strong>{{if eq $d.Recipient.OrgKind "external"}}外部組織はログインしません。{{else}}この部署自身の提出ではありません。メールや共有フォルダで受け取ったものを、取りまとめ部署の担当者が代わりに登録します。{{end}}実際に受け取った日時・手段と登録者が、画面・履歴・出力に残ります。</p>{{end}}
+{{with $d.Receipt}}
+<div class="card" data-receipt>
+<h2 style="margin-top:0">受領：第{{.Version}}版を固定しました</h2>
+<p><strong>{{$d.Recipient.OrgName}}</strong>／{{if .Proxy}}<span class="badge">代理登録</span> 登録者：{{.SubmittedByName}}／登録日時：{{jstTime .CreatedAt}}／受領日時：{{jstTime .ReceivedAt}}（{{.ReceivedMethodLabel}}）{{else}}提出者：{{.SubmittedByName}}／提出日時：{{jstTime .CreatedAt}}{{end}}</p>
+<p class="muted">この版の提出物一式です。前版から引き継いだ分も含みます。</p>
+{{range .Files}}<p>ファイル：<a href="/cases/{{$c.ID}}/recipients/{{$d.Recipient.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}{{if .Carried}}／前版から引き継ぎ{{end}}／SHA-256 {{.SHA256}}</span></p>{{end}}
+{{range .Links}}<p>保存先リンク：{{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}} <span class="muted">{{if .Carried}}前版から引き継ぎ／{{end}}内容は固定されません</span></p>{{end}}
+{{if .Note}}<p>メモ：{{.Note}}</p>{{end}}
+<p><a class="btn sub" href="/cases/{{$c.ID}}">案件詳細に戻る</a></p>
+</div>
+{{end}}
 <div class="card">
-<p><strong>{{$d.Recipient.OrgName}}</strong> ／ <span class="badge {{$d.Recipient.Status}}">{{recipientLabel $d.Recipient.Status}}</span></p>
+<p><strong>{{$d.Recipient.OrgName}}</strong> ／ <span class="badge {{$d.Recipient.Status}}">{{recipientLabel $d.Recipient.Status}}</span>{{if $d.Recipient.StatusReason}}<br>理由：{{$d.Recipient.StatusReason}} <span class="muted">（{{$d.Recipient.StatusSetByName}}／{{jstTime $d.Recipient.StatusSetAt}}）</span>{{end}}</p>
 {{if $c.Description}}<h2>依頼内容</h2><p>{{$c.Description}}</p>{{end}}
 <h2>様式・原本・参考資料</h2>
 {{range $d.Attachments}}<p><a href="/cases/{{$c.ID}}/attachments/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}</span></p>{{else}}<p class="muted">案件詳細に様式・原本の添付はありません。</p>{{end}}
@@ -17,11 +28,43 @@
 {{range $d.PreviousSubmission.Links}}<p>{{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}}</p>{{end}}
 </div>{{end}}
 {{if $d.Editable}}
-<form data-primary-form method="post" action="/cases/{{$c.ID}}/recipients/{{$d.Recipient.ID}}/answer" enctype="multipart/form-data">
+<form data-primary-form method="post" action="/cases/{{$c.ID}}/recipients/{{$d.Recipient.ID}}/answer{{if $d.Proxy}}?proxy=1{{end}}" enctype="multipart/form-data">
 <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
 <div class="card">
+{{if eq $d.Recipient.Status "answered"}}<p><strong>提出済みです。</strong>取りまとめ部署が確認を始める（確認中になる）までは、新しい版で{{if $d.Proxy}}訂正を代理登録{{else}}自己訂正{{end}}できます。確認中・完了・該当なし・対象外になると、差し戻しなしでは変えられません。</p>{{end}}
+{{if $d.Proxy}}
+<h2 style="margin-top:0">受領の記録（必須）</h2>
+<label>実際に受け取った日時</label>
+<input type="datetime-local" name="received_at" value="{{$d.NowLocal}}" required>
+<label>受け取った手段</label>
+<select name="received_method" required>
+<option value="mail">メール</option>
+<option value="shared_storage">共有フォルダ・ストレージ</option>
+<option value="paper">紙・対面</option>
+<option value="other">その他</option>
+</select>
+<p class="muted">登録者はあなた（{{.CurrentUser.Name}}）として残ります。受領日時と登録日時は分けて記録されます。</p>
+{{end}}
+{{with $d.Current}}
+<input type="hidden" name="submission_set" value="1">
+<h2>前版（第{{.Version}}版）の提出物</h2>
+<p class="muted">新しい版は提出物一式として固定されます。何も変えなければ前版のファイル・リンクをそのまま引き継ぎます。差し替えるファイルは代わりを選んでください（チェックより優先されます）。外すものはチェックを外してください。リンクは保存先だけを引き継ぎ、内容は固定されません。リンクを差し替えるときは古い方を外して下に新しい保存先を入れてください。</p>
+{{range .Files}}
+<div class="activity-item">
+<label style="font-weight:normal"><input type="checkbox" name="keep_file_id" value="{{.ID}}" checked> 残す：<strong>{{.FileName}}</strong> <span class="muted">{{fileSize .Size}}／SHA-256 {{.SHA256}}</span></label>
+<label>このファイルを差し替える（任意）</label>
+<input type="file" name="replace_file_{{.ID}}" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.csv,.png,.jpg,.jpeg,.gif">
+</div>
+{{end}}
+{{range .Links}}
+<div class="activity-item">
+<label style="font-weight:normal"><input type="checkbox" name="keep_link_id" value="{{.ID}}" checked> 残す：{{if .Label}}<strong>{{.Label}}</strong>：{{end}}<code>{{.Location}}</code> <span class="muted">（保存先リンク。内容は固定されません）</span></label>
+</div>
+{{end}}
+<h2>追加するファイル</h2>
+{{end}}
 <div class="dropzone" data-dropzone data-no-shortcuts tabindex="0" role="group" aria-label="提出ファイルのドロップ先。Enterキーでファイル選択を開きます">
-<p><strong>ここにファイルをドロップ</strong>するか、下から選んでください（複数可、10件まで、各20MBまで）。追加でドロップ・選択すると足していきます。</p>
+<p><strong>ここにファイルをドロップ</strong>するか、下から選んでください（複数可、今回アップロードする分は差し替えと合わせて10件まで、各20MBまで。前版から引き継ぐ分は数えません）。追加でドロップ・選択すると足していきます。</p>
 <label for="submission-files">提出ファイル</label>
 <input id="submission-files" type="file" name="files" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.csv,.png,.jpg,.jpeg,.gif">
 <ul class="file-list" data-file-list></ul>
@@ -38,7 +81,8 @@
 {{end}}
 </details>
 <label>提出メモ（任意）</label><textarea name="note"></textarea>
-<p><button class="btn" data-primary-submit type="submit">提出する</button></p>
+<label style="font-weight:normal"><input type="checkbox" name="confirm_duplicates" value="1"> 同じ内容のファイルがあっても提出する（前版や今回の別のファイルとSHA-256が一致する場合の確認。ふだんはチェック不要です）</label>
+<p><button class="btn" data-primary-submit type="submit">{{if $d.Proxy}}代理登録する{{else}}提出する{{end}}</button></p>
 </div></form>
 <script>
 // Drag and drop over the plain file input, no library. The input
@@ -137,12 +181,12 @@
   render("");
 })();
 </script>
-{{else}}<p class="card">現在のステータスでは提出できません。差し戻し後に新しい版を提出してください。</p>{{end}}
+{{else}}<p class="card">現在のステータスでは提出できません。確認中・完了の訂正は取りまとめ部署の差し戻し後、該当なし・対象外は取りまとめ部署が送付済へ戻した後でなければ新しい版を提出できません。下書き・締切・提出済み・中止・無効の案件も受け付けません。</p>{{end}}
 <h2>提出履歴</h2>
 {{range $d.Submissions}}
-<div class="card"><p><strong>第{{.Version}}版</strong>{{if .Proxy}} <span class="badge">代理登録</span>{{end}} ／ {{.SubmittedByName}} ／ {{.CreatedAt.Format "2006-01-02 15:04"}}</p>
+<div class="card"><p><strong>第{{.Version}}版</strong>{{if .Proxy}} <span class="badge">代理登録</span>{{end}} ／ {{if .Proxy}}登録者：{{end}}{{.SubmittedByName}} ／ {{jstTime .CreatedAt}}{{if .Proxy}}{{if .ReceivedAt}}／受領：{{jstTime .ReceivedAt}}（{{.ReceivedMethodLabel}}）{{else}}／受領日時・手段の記録なし（旧版）{{end}}{{end}}</p>
 {{if .Note}}<p>{{.Note}}</p>{{end}}
-{{range .Files}}<p><a href="/cases/{{$c.ID}}/recipients/{{$d.Recipient.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}／SHA-256 {{.SHA256}}</span></p>{{end}}
-{{range .Links}}<p>{{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}} <span class="muted">（内容は固定されません）</span></p>{{end}}
+{{range .Files}}<p><a href="/cases/{{$c.ID}}/recipients/{{$d.Recipient.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}{{if .Carried}}／前版から引き継ぎ{{end}}／SHA-256 {{.SHA256}}</span></p>{{end}}
+{{range .Links}}<p>{{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}} <span class="muted">（{{if .Carried}}前版から引き継ぎ／{{end}}内容は固定されません）</span></p>{{end}}
 </div>{{else}}<p class="muted">まだ提出はありません。</p>{{end}}
 {{end}}

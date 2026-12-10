@@ -80,9 +80,9 @@ type caseListData struct {
 func statusOptions(direction string) []statusOption {
 	var statuses []string
 	if direction == model.DirectionOutgoing {
-		statuses = []string{model.CaseDraft, model.CaseSent, model.CaseClosed}
+		statuses = []string{model.CaseDraft, model.CaseSent, model.CaseClosed, model.CaseCancelled}
 	} else {
-		statuses = []string{model.CaseNotStarted, model.CaseInProgress, model.CaseInReview, model.CaseAnswered}
+		statuses = []string{model.CaseNotStarted, model.CaseInProgress, model.CaseInReview, model.CaseAnswered, model.CaseCancelled}
 	}
 	out := make([]statusOption, len(statuses))
 	for i, st := range statuses {
@@ -153,9 +153,9 @@ func (srv *Server) board(w http.ResponseWriter, r *http.Request) {
 	}
 	var statuses []string
 	if dir == model.DirectionOutgoing {
-		statuses = []string{model.CaseDraft, model.CaseSent, model.CaseClosed}
+		statuses = []string{model.CaseDraft, model.CaseSent, model.CaseClosed, model.CaseCancelled}
 	} else {
-		statuses = []string{model.CaseNotStarted, model.CaseInProgress, model.CaseInReview, model.CaseAnswered}
+		statuses = []string{model.CaseNotStarted, model.CaseInProgress, model.CaseInReview, model.CaseAnswered, model.CaseCancelled}
 	}
 	recipientOf, err := srv.store.RecipientCaseIDs(user.OrgID)
 	if err != nil {
@@ -565,6 +565,9 @@ type caseDetailData struct {
 	// Handoff holds the copy-ready announcement/reminder texts,
 	// set only for case managers (see handoff.go).
 	Handoff *handoffTexts
+	// RecipientCandidates are the organizations a manager may still
+	// add to this issued case (see exceptions.go); nil otherwise.
+	RecipientCandidates []model.Organization
 }
 
 func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
@@ -604,7 +607,7 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 			recipients[i].ReminderCount = st.Count
 			recipients[i].LastRemindedAt = formatReminderDate(st.LastAt)
 		}
-		recipients[i].Remindable = caseOwnedByOrg(c, nil, user.OrgID) && c.Status != model.CaseDraft && remindableStatus(recipients[i].Status)
+		recipients[i].Remindable = caseOwnedByOrg(c, nil, user.OrgID) && c.IsOpenForWork() && remindableStatus(recipients[i].Status)
 	}
 	data := caseDetailData{Case: c, Questions: questions, QuestionGroups: groupQuestions(questions), Recipients: recipients}
 	for i := range recipients {
@@ -618,6 +621,7 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 	if data.CanManageCase {
 		handoff := buildHandoffTexts(c, recipients, caseAbsoluteURL(r, c.ID))
 		data.Handoff = &handoff
+		data.RecipientCandidates = srv.recipientCandidates(c, recipients)
 	}
 	// Assignee and owner candidates (handover_people.go). The
 	// consolidating unit may name any internal row's assignee; a
@@ -677,7 +681,7 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 	data.CanEdit = hasRole(user, model.RoleAdmin, model.RoleStaff) &&
 		caseOwnedByOrg(c, recipients, user.OrgID) && caseEditableState(c)
 	data.CanChangeDeadline = hasRole(user, model.RoleAdmin, model.RoleStaff) &&
-		caseOwnedByOrg(c, nil, user.OrgID) &&
+		caseOwnedByOrg(c, nil, user.OrgID) && !c.IsTerminal() &&
 		!(c.Direction == model.DirectionOutgoing && c.Status == model.CaseDraft)
 	deadlineChanges, err := srv.store.ListDeadlineChanges(id)
 	if err != nil {
@@ -918,9 +922,9 @@ func (srv *Server) updateCaseStatus(w http.ResponseWriter, r *http.Request) {
 	// Whitelist per direction so a crafted form cannot set nonsense.
 	allowed := map[string]bool{}
 	if c.Direction == model.DirectionOutgoing {
-		allowed = map[string]bool{model.CaseDraft: true, model.CaseSent: true, model.CaseClosed: true}
+		allowed = map[string]bool{model.CaseDraft: true, model.CaseSent: true, model.CaseClosed: true, model.CaseCancelled: true}
 	} else {
-		allowed = map[string]bool{model.CaseNotStarted: true, model.CaseInProgress: true, model.CaseInReview: true, model.CaseAnswered: true}
+		allowed = map[string]bool{model.CaseNotStarted: true, model.CaseInProgress: true, model.CaseInReview: true, model.CaseAnswered: true, model.CaseCancelled: true}
 	}
 	if !caseOwnedByOrg(c, nil, currentUser(r).OrgID) {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
@@ -930,9 +934,58 @@ func (srv *Server) updateCaseStatus(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "不正なステータスです")
 		return
 	}
+	// 中止・無効 is terminal and never reopened: a revived inquiry is
+	// a new case, so this record stays as it was. Cancelling, closing
+	// with rows still unresolved, and reopening a closed / submitted
+	// case all need a stated reason — each is a place where the
+	// ledger would otherwise assert something nobody can check.
+	reason := strings.TrimSpace(r.FormValue("reason"))
+	var unresolved []string
+	if c.Status == model.CaseCancelled {
+		fail(w, http.StatusBadRequest, "中止・無効の案件は再開できません。必要な場合は複写または次回分として新しい案件を作ってください")
+		return
+	}
+	closing := (c.Direction == model.DirectionOutgoing && status == model.CaseClosed) ||
+		(c.Direction == model.DirectionIncoming && status == model.CaseAnswered)
+	switch {
+	case status == model.CaseCancelled && c.IsTerminal():
+		fail(w, http.StatusBadRequest, "既に締切・提出済みの案件は中止・無効にできません")
+		return
+	case status == model.CaseCancelled && reason == "":
+		fail(w, http.StatusBadRequest, "中止・無効には理由が必要です（理由は履歴に残ります）")
+		return
+	case c.Direction == model.DirectionOutgoing && status == model.CaseDraft && c.Status != model.CaseDraft:
+		fail(w, http.StatusBadRequest, "発出した案件は下書きに戻せません（取りやめる場合は中止・無効にしてください）")
+		return
+	case c.IsTerminal() && status != c.Status && reason == "":
+		fail(w, http.StatusBadRequest, "締切・提出済みの案件を再開するには理由が必要です（理由は履歴に残ります）")
+		return
+	}
+	if closing && status != c.Status {
+		recipients, err := srv.store.ListRecipients(id)
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "担当先の取得に失敗しました")
+			return
+		}
+		for _, rec := range recipients {
+			if !model.RecipientIsResolved(rec.Status) {
+				unresolved = append(unresolved, rec.OrgName+"（"+model.RecipientStatusLabel(rec.Status)+"）")
+			}
+		}
+		if len(unresolved) > 0 && reason == "" {
+			fail(w, http.StatusBadRequest, "決着していない担当先（"+strings.Join(unresolved, "、")+"）があるまま締め切るには理由が必要です")
+			return
+		}
+	}
+	user := currentUser(r)
 	var statusErr error
 	if c.Direction == model.DirectionOutgoing && status == model.CaseSent {
 		statusErr = srv.store.IssueCase(id)
+		if statusErr == nil && reason != "" {
+			statusErr = srv.store.SetCaseStatusWithReason(id, status, reason, user.ID)
+		}
+	} else if reason != "" {
+		statusErr = srv.store.SetCaseStatusWithReason(id, status, reason, user.ID)
 	} else {
 		statusErr = srv.store.UpdateCaseStatus(id, status)
 	}
@@ -945,9 +998,18 @@ func (srv *Server) updateCaseStatus(w http.ResponseWriter, r *http.Request) {
 	if c.Direction == model.DirectionOutgoing && status == model.CaseSent && c.SentDate == "" {
 		_ = srv.store.StampSentDate(id, time.Now().Format("2006-01-02"))
 	}
-	user := currentUser(r)
-	_ = srv.store.Audit(user.ID, "case.status", "case", id,
-		fmt.Sprintf("ステータスを「%s」に変更", model.CaseStatusLabel(c.Direction, status)))
+	detail := fmt.Sprintf("ステータスを「%s」から「%s」に変更",
+		model.CaseStatusLabel(c.Direction, c.Status), model.CaseStatusLabel(c.Direction, status))
+	if len(unresolved) > 0 {
+		detail += "（未決着：" + strings.Join(unresolved, "、") + "）"
+	}
+	if reason != "" {
+		detail += "（理由：" + reason + "）"
+	}
+	_ = srv.store.Audit(user.ID, "case.status", "case", id, detail)
+	if status == model.CaseCancelled {
+		srv.notifyCaseCancelled(c, reason, user.ID)
+	}
 	// The draft → sent transition is the 発出 event (N-01): notify
 	// each recipient organization's workers.
 	if c.Kind == model.CaseKindInternal && status == model.CaseSent && c.Status != model.CaseSent {
@@ -999,6 +1061,28 @@ func answerEditable(status string) bool {
 	return false
 }
 
+// submissionEditable is the one window rule for the answer screens.
+//
+// A draft or terminal case （締切・完了 / 提出済 / 中止・無効） accepts
+// nothing. In a file/link case the submitting unit may also
+// self-correct while its row is 回答済 — a new complete version,
+// before anyone starts checking — and the consolidating unit's
+// proxy registration has exactly the same window. 確認中 closes both
+// (a correction then goes through 差し戻し, so the checker is never
+// reading a set that changes under them), as do 完了・該当なし・対象外.
+// Form input has no versions yet, so it keeps the narrower window;
+// the external form proxy may still correct a transcription until
+// the row is resolved.
+func submissionEditable(c model.Case, rec model.Recipient, proxy bool) bool {
+	if !c.IsOpenForWork() || rec.Status == model.RecipientNotSent {
+		return false
+	}
+	if c.IsForm() {
+		return answerEditable(rec.Status) || (proxy && !model.RecipientIsResolved(rec.Status))
+	}
+	return answerEditable(rec.Status) || rec.Status == model.RecipientAnswered
+}
+
 func (srv *Server) loadAnswerContext(w http.ResponseWriter, r *http.Request) (answerData, bool) {
 	var data answerData
 	caseID, err := pathID(r, "id")
@@ -1027,13 +1111,30 @@ func (srv *Server) loadAnswerContext(w http.ResponseWriter, r *http.Request) (an
 	// reachable for the recipient row of the user's own
 	// organization. Any other organization's row is a 404, as if it
 	// did not exist.
-	proxy := c.Kind == model.CaseKindExternalOutgoing
-	if proxy {
-		if !caseOwnedByOrg(c, nil, user.OrgID) {
+	//
+	// The two proxy paths are explicit, never inferred from who is
+	// looking: an external outgoing case (the counterparty never
+	// logs in), and ?proxy=1 on a file/link case, where the
+	// consolidating unit registers material another internal unit
+	// sent by mail or storage instead. Internal form input has no
+	// proxy — typing another unit's numbers into a form is the
+	// unit's own work — and a unit never proxy-registers itself.
+	owner := caseOwnedByOrg(c, nil, user.OrgID)
+	proxy := false
+	switch {
+	case c.Kind == model.CaseKindExternalOutgoing:
+		if !owner {
 			fail(w, http.StatusNotFound, "宛先が見つかりません")
 			return data, false
 		}
-	} else if rec.OrgID != user.OrgID {
+		proxy = true
+	case r.URL.Query().Get("proxy") != "":
+		if !owner || rec.OrgID == user.OrgID || c.IsForm() {
+			fail(w, http.StatusNotFound, "宛先が見つかりません")
+			return data, false
+		}
+		proxy = true
+	case rec.OrgID != user.OrgID:
 		fail(w, http.StatusNotFound, "宛先が見つかりません")
 		return data, false
 	}
@@ -1058,7 +1159,7 @@ func (srv *Server) loadAnswerContext(w http.ResponseWriter, r *http.Request) (an
 		Answers:        map[int64]string{},
 		Submitted:      map[int64]string{},
 		Drafts:         map[int64]bool{},
-		Editable:       answerEditable(rec.Status) || (proxy && rec.Status != model.RecipientDone), Proxy: proxy,
+		Editable:       submissionEditable(c, rec, proxy), Proxy: proxy,
 	}
 	data.Previous, data.PreviousAnswers, _ = srv.store.PreviousSubmittedAnswersFor(c, user.OrgID, rec.OrgID, user.ID)
 	for _, a := range rows {
@@ -1078,7 +1179,8 @@ func (srv *Server) answerForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !data.Case.IsForm() {
-		srv.render(w, r, "submission.html", "ファイルを提出", srv.buildSubmissionData(data, currentUser(r)))
+		receipt, _ := strconv.Atoi(r.URL.Query().Get("receipt"))
+		srv.render(w, r, "submission.html", "ファイルを提出", srv.buildSubmissionData(data, currentUser(r), receipt))
 		return
 	}
 	srv.render(w, r, "answer.html", "回答入力", data)
@@ -1203,57 +1305,6 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", data.Case.ID), http.StatusSeeOther)
 }
 
-// --- Recipient status (sender-side review flow) -------------------------------
-
-func (srv *Server) updateRecipientStatus(w http.ResponseWriter, r *http.Request) {
-	// Sender-side review flow （確認中/差し戻し/完了）: 発照会担当 and
-	// 管理者 only (architecture doc §3.2).
-	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
-		return
-	}
-	caseID, err := pathID(r, "id")
-	if err != nil {
-		fail(w, http.StatusBadRequest, "不正な案件IDです")
-		return
-	}
-	rid, err := pathID(r, "rid")
-	if err != nil {
-		fail(w, http.StatusBadRequest, "不正な宛先IDです")
-		return
-	}
-	status := r.FormValue("status")
-	switch status {
-	case model.RecipientReviewing, model.RecipientReturned, model.RecipientDone, model.RecipientSent:
-	default:
-		fail(w, http.StatusBadRequest, "不正なステータスです")
-		return
-	}
-	rec, err := srv.store.GetRecipient(rid)
-	if err != nil || rec.CaseID != caseID {
-		fail(w, http.StatusNotFound, "宛先が見つかりません")
-		return
-	}
-	// Reviewing answers is the sending organization's job: the case
-	// must be visible to the user (U-03) and sent by their own
-	// organization. Anything else is a 404, as if the case did not
-	// exist.
-	user := currentUser(r)
-	c, err := srv.store.GetCaseVisible(caseID, user.OrgID, user.ID)
-	if err != nil || !caseOwnedByOrg(c, nil, user.OrgID) {
-		fail(w, http.StatusNotFound, "案件が見つかりません")
-		return
-	}
-	if err := srv.store.UpdateRecipientStatus(rid, status); err != nil {
-		fail(w, http.StatusInternalServerError, "ステータスの更新に失敗しました")
-		return
-	}
-	_ = srv.store.Audit(user.ID, "recipient.status", "case", caseID,
-		fmt.Sprintf("%s のステータスを「%s」に変更", rec.OrgName, model.RecipientStatusLabel(status)))
-	// 差し戻し and 確認完了 notify the recipient organization (N-01).
-	srv.notifyRecipientReviewed(c, rec, status, user.ID)
-	http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
-}
-
 // --- Aggregation ---------------------------------------------------------------
 
 type aggregateData struct {
@@ -1315,6 +1366,19 @@ func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "回答の取得に失敗しました")
 		return
 	}
+	// 該当なし・対象外 rows stay in the table as themselves, but their
+	// values never enter a sum or a count: the collection is the
+	// applicable rows only.
+	exception := map[int64]bool{}
+	for _, rcp := range recipients {
+		exception[rcp.ID] = model.RecipientIsException(rcp.Status)
+	}
+	var counted []model.Answer
+	for _, a := range answers {
+		if !exception[a.CaseRecipientID] {
+			counted = append(counted, a)
+		}
+	}
 	data := aggregateData{
 		Case:           c,
 		Questions:      questions,
@@ -1326,7 +1390,7 @@ func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 		NumericCounts:  map[int64]int{},
 		AnswerCounts:   map[int64]int{},
 	}
-	for _, a := range answers {
+	for _, a := range counted {
 		if a.Value != "" {
 			data.AnswerCounts[a.QuestionID]++
 		}
@@ -1344,7 +1408,7 @@ func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 		switch q.Type {
 		case model.QuestionSelect:
 			counts := map[string]int{}
-			for _, a := range answers {
+			for _, a := range counted {
 				if a.QuestionID == q.ID && a.Value != "" {
 					counts[a.Value]++
 				}
@@ -1352,7 +1416,7 @@ func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 			data.SelectCounts[q.ID] = counts
 		case model.QuestionSelectMulti:
 			counts := map[string]int{}
-			for _, a := range answers {
+			for _, a := range counted {
 				if a.QuestionID != q.ID {
 					continue
 				}
@@ -1364,7 +1428,7 @@ func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 		case model.QuestionNumber, model.QuestionAmount:
 			var sum float64
 			var n int
-			for _, a := range answers {
+			for _, a := range counted {
 				if a.QuestionID != q.ID || a.Value == "" {
 					continue
 				}
@@ -1393,7 +1457,18 @@ func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 	if prev, _ := srv.store.PreviousVisible(c, user.OrgID, user.ID); prev != nil {
 		data.Previous = prev
 		prevQ, _ := srv.store.ListQuestions(prev.ID)
-		prevA, _ := srv.store.CaseAnswers(prev.ID) // submitted only
+		prevAll, _ := srv.store.CaseAnswers(prev.ID) // submitted only
+		prevRecs, _ := srv.store.ListRecipients(prev.ID)
+		prevException := map[int64]bool{}
+		for _, rcp := range prevRecs {
+			prevException[rcp.ID] = model.RecipientIsException(rcp.Status)
+		}
+		var prevA []model.Answer
+		for _, a := range prevAll {
+			if !prevException[a.CaseRecipientID] {
+				prevA = append(prevA, a)
+			}
+		}
 		matches := store.MatchQuestions(questions, prevQ)
 		for _, q := range questions {
 			pq, ok := matches[q.ID]

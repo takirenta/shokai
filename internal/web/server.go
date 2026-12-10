@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"shokai/internal/auth"
 	"shokai/internal/model"
@@ -43,11 +44,19 @@ func New(st *store.Store) (*Server, error) {
 		"caseLabel": func(c model.Case) string {
 			return model.CaseStatusLabel(c.Direction, c.Status)
 		},
+		// Progress is over the applicable rows: 該当なし・対象外 owe
+		// no submission, so they are in neither the numerator nor
+		// the denominator. A case whose rows are all exceptions is
+		// fully settled, not 0% — the breakdown next to the bar
+		// says why.
 		"progress": func(c model.Case) int {
 			if c.RecipientTotal == 0 {
 				return 0
 			}
-			return c.RecipientDone * 100 / c.RecipientTotal
+			if c.ApplicableRecipients() == 0 {
+				return 100
+			}
+			return c.RecipientDone * 100 / c.ApplicableRecipients()
 		},
 		// numFmt formats an aggregated float without scientific
 		// notation (1500000, not 1.5e+06).
@@ -59,6 +68,16 @@ func New(st *store.Store) (*Server, error) {
 				return nil
 			}
 			return strings.Split(s, "\n")
+		},
+		// jstTime renders a stored UTC timestamp as Japanese wall
+		// time; zero is "". Submission and status times go through
+		// it so a received date/time typed in JST reads back as
+		// typed.
+		"jstTime": func(t time.Time) string {
+			if t.IsZero() {
+				return ""
+			}
+			return t.In(jst).Format("2006-01-02 15:04")
 		},
 		"fileSize": func(n int64) string {
 			switch {
@@ -151,6 +170,7 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/answer", srv.submitAnswer)
 	mux.HandleFunc("GET /cases/{id}/recipients/{rid}/submission-files/{fid}/download", srv.downloadSubmissionFile)
 	mux.HandleFunc("GET /cases/{id}/export/submissions.zip", srv.downloadSubmissionsZIP)
+	mux.HandleFunc("POST /cases/{id}/recipients", srv.addRecipients)
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/status", srv.updateRecipientStatus)
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/remind", srv.remindRecipient)
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/assign", srv.assignRecipient)

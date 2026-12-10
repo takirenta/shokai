@@ -99,22 +99,54 @@ func (s *Store) migrate() error {
 		if err != nil {
 			return fmt.Errorf("read migration %s: %w", name, err)
 		}
-		tx, err := s.db.Begin()
-		if err != nil {
+		if err := s.applyMigration(name, string(body)); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(string(body)); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("apply migration %s: %w", name, err)
+	}
+	return nil
+}
+
+// applyMigration runs one migration the way SQLite documents for
+// schema changes that rebuild a table other tables reference
+// (0016 widens case_recipients.status): foreign keys off — the
+// pragma is a no-op inside a transaction, so it is set before
+// BEGIN — then foreign_key_check inside the transaction, and the
+// migration is rolled back whole if anything would be left
+// dangling. The store holds a single connection, so the pragma
+// cannot leak to another user of the database, and it is restored
+// on every path.
+func (s *Store) applyMigration(name, body string) (err error) {
+	if _, err := s.db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+		return fmt.Errorf("migration %s: foreign_keys off: %w", name, err)
+	}
+	defer func() {
+		if _, e := s.db.Exec(`PRAGMA foreign_keys = ON`); err == nil && e != nil {
+			err = fmt.Errorf("migration %s: foreign_keys on: %w", name, e)
 		}
-		if _, err := tx.Exec(`INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`,
-			name, time.Now().UTC().Format(time.RFC3339)); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("record migration %s: %w", name, err)
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit migration %s: %w", name, err)
-		}
+	}()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(body); err != nil {
+		return fmt.Errorf("apply migration %s: %w", name, err)
+	}
+	rows, err := tx.Query(`PRAGMA foreign_key_check`)
+	if err != nil {
+		return fmt.Errorf("migration %s: foreign_key_check: %w", name, err)
+	}
+	broken := rows.Next()
+	rows.Close()
+	if broken {
+		return fmt.Errorf("apply migration %s: foreign_key_check found a dangling reference", name)
+	}
+	if _, err := tx.Exec(`INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`,
+		name, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		return fmt.Errorf("record migration %s: %w", name, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit migration %s: %w", name, err)
 	}
 	return nil
 }

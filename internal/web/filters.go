@@ -56,7 +56,7 @@ func caseFilterFromValues(v url.Values) store.CaseFilter {
 		// Whitelist against both directions' workflows.
 		switch st {
 		case model.CaseDraft, model.CaseSent, model.CaseClosed,
-			model.CaseNotStarted, model.CaseInProgress, model.CaseInReview, model.CaseAnswered:
+			model.CaseNotStarted, model.CaseInProgress, model.CaseInReview, model.CaseAnswered, model.CaseCancelled:
 			f.Status = st
 		}
 	}

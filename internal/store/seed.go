@@ -163,7 +163,7 @@ func (s *Store) seedGovernment() (bool, error) {
 		for _, rec := range recs3 {
 			if rec.OrgID == ids["aozora-city"] {
 				if f, err := s.writeSeedFile(case3, "さくら市_回答.csv", "取組の有無,昨年度の実績量（トン）\n実施している,210.0\n"); err == nil {
-					_, _ = s.CreateSubmission(rec.ID, yamada, "メールで受領（デモ）", true, []model.SubmissionFile{f}, nil)
+					_, _ = s.CreateSubmissionRecord(rec.ID, yamada, "メールで受領（デモ）", true, time.Now().Add(-26*time.Hour), model.ReceivedByMail, []model.SubmissionFile{f}, nil)
 				}
 			}
 		}
@@ -175,7 +175,7 @@ func (s *Store) seedGovernment() (bool, error) {
 		RecipientOrg: []int64{ids["waste"], ids["personnel"]}})
 	_ = s.Audit(yamada, "case.create", "case", case1, "組織内照会を作成（シードデータ）")
 	_ = s.Audit(yamada, "case.create", "case", case2, "外部からの受照会を登録（シードデータ）")
-	_ = s.Audit(yamada, "recipient.answer", "case", case3, "担当者が外部組織「さくら市」から受け取ったファイル・リンクを代理登録（第1版）")
+	_ = s.Audit(yamada, "recipient.answer", "case", case3, "取りまとめ部署の担当者が「さくら市」から受け取ったファイル・リンクを代理登録（第1版）")
 	return true, nil
 }
 
@@ -281,7 +281,13 @@ func (s *Store) seedCompany() (bool, error) {
 		if err != nil {
 			return err
 		}
-		_, err = s.CreateSubmission(r.ID, by, note, proxy, []model.SubmissionFile{f}, nil)
+		// A demo proxy row carries its received date/time and channel,
+		// like a real one must.
+		received, method := time.Time{}, ""
+		if proxy {
+			received, method = time.Now().Add(-26*time.Hour), model.ReceivedByMail
+		}
+		_, err = s.CreateSubmissionRecord(r.ID, by, note, proxy, received, method, []model.SubmissionFile{f}, nil)
 		return err
 	}
 
@@ -432,6 +438,6 @@ func (s *Store) seedCompany() (bool, error) {
 
 	_ = s.Audit(aoki, "case.create", "case", security, "組織内照会を作成（会社デモ）")
 	_ = s.Audit(aoki, "case.create", "case", audit, "外部からの受照会を登録（会社デモ）")
-	_ = s.Audit(aoki, "recipient.answer", "case", external, "担当者が外部組織「デモ子会社株式会社」から受け取ったファイル・リンクを代理登録（第1版）")
+	_ = s.Audit(aoki, "recipient.answer", "case", external, "取りまとめ部署の担当者が「デモ子会社株式会社」から受け取ったファイル・リンクを代理登録（第1版）")
 	return true, nil
 }

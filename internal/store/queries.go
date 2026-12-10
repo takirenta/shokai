@@ -53,26 +53,32 @@ SELECT c.id, c.direction, c.kind, COALESCE(c.owner_org_id,0), c.title, c.descrip
        (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status = 'answered'),
        (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status = 'reviewing'),
        (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status = 'returned'),
-       (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status = 'done')
+       (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status = 'done'),
+       (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status = 'not_applicable'),
+       (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status = 'excluded'),
+       c.status_reason, COALESCE(c.status_set_by, 0), COALESCE(su.name, ''), COALESCE(c.status_set_at, '')
 FROM cases c
 LEFT JOIN organizations o ON o.id = c.sender_org_id
 LEFT JOIN organizations oo ON oo.id = c.owner_org_id
 LEFT JOIN users u ON u.id = c.owner_user_id
-LEFT JOIN users au ON au.id = c.approver_user_id`
+LEFT JOIN users au ON au.id = c.approver_user_id
+LEFT JOIN users su ON su.id = c.status_set_by`
 
 func scanCase(row interface{ Scan(...any) error }) (model.Case, error) {
 	var c model.Case
-	var created, updated string
+	var created, updated, statusSetAt string
 	var periodic int
 	err := row.Scan(&c.ID, &c.Direction, &c.Kind, &c.OwnerOrgID, &c.Title, &c.Description, &c.SenderOrgID,
 		&c.OwnerUserID, &c.Deadline, &c.InternalDeadline, &c.Status, &created, &updated,
 		&c.SenderOrgName, &c.SenderOrgKind, &c.OwnerOrgName, &c.OwnerName, &c.RecipientTotal, &c.RecipientDone,
 		&c.Basis, &c.DocNumber, &c.SentDate, &c.ApproverUserID, &c.ApproverName,
 		&c.PreviousCaseID, &c.SeriesID, &periodic, &c.ResponseMethod, &c.Cadence, &c.DeadlineAnchorDay, &c.InternalDeadlineAnchorDay,
-		&c.ProgressUnsubmitted, &c.ProgressSubmitted, &c.ProgressReviewing, &c.ProgressReturned, &c.ProgressCompleted)
+		&c.ProgressUnsubmitted, &c.ProgressSubmitted, &c.ProgressReviewing, &c.ProgressReturned, &c.ProgressCompleted,
+		&c.ProgressNotApplicable, &c.ProgressExcluded, &c.StatusReason, &c.StatusSetBy, &c.StatusSetByName, &statusSetAt)
 	c.IsPeriodic = periodic != 0
 	c.CreatedAt = ParseTime(created)
 	c.UpdatedAt = ParseTime(updated)
+	c.StatusSetAt = ParseTime(statusSetAt)
 	return c, err
 }
 
@@ -268,8 +274,13 @@ func (s *Store) CreateCase(nc NewCase) (int64, error) {
 }
 
 // UpdateCaseStatus changes a case's status and touches updated_at.
+// It is the reason-less path (automatic moves, ordinary workflow),
+// so it clears the reason recorded with the previous status — a
+// stale 中止 or closure reason must never sit on a status it does
+// not explain. Reasoned transitions go through
+// SetCaseStatusWithReason (exceptions.go).
 func (s *Store) UpdateCaseStatus(caseID int64, status string) error {
-	_, err := s.db.Exec(`UPDATE cases SET status = ?, updated_at = ? WHERE id = ?`, status, Now(), caseID)
+	_, err := s.db.Exec(`UPDATE cases SET status = ?, status_reason = '', status_set_by = NULL, status_set_at = NULL, updated_at = ? WHERE id = ?`, status, Now(), caseID)
 	return err
 }
 
@@ -278,20 +289,24 @@ func (s *Store) UpdateCaseStatus(caseID int64, status string) error {
 const recipientSelect = `
 SELECT r.id, r.case_id, r.org_id, COALESCE(r.assigned_user_id, 0), r.status,
        COALESCE(r.responded_at, ''), r.created_at, r.updated_at,
-       COALESCE(NULLIF(o.path,''), o.name, ''), COALESCE(o.kind,''), COALESCE(o.active,1), COALESCE(u.name, '')
+       COALESCE(NULLIF(o.path,''), o.name, ''), COALESCE(o.kind,''), COALESCE(o.active,1), COALESCE(u.name, ''),
+       r.status_reason, COALESCE(r.status_set_by, 0), COALESCE(rsu.name, ''), COALESCE(r.status_set_at, '')
 FROM case_recipients r
 LEFT JOIN organizations o ON o.id = r.org_id
-LEFT JOIN users u ON u.id = r.assigned_user_id`
+LEFT JOIN users u ON u.id = r.assigned_user_id
+LEFT JOIN users rsu ON rsu.id = r.status_set_by`
 
 func scanRecipient(row interface{ Scan(...any) error }) (model.Recipient, error) {
 	var r model.Recipient
-	var created, updated string
+	var created, updated, statusSetAt string
 	var active int
 	err := row.Scan(&r.ID, &r.CaseID, &r.OrgID, &r.AssignedUserID, &r.Status,
-		&r.RespondedAt, &created, &updated, &r.OrgName, &r.OrgKind, &active, &r.AssignedUserName)
+		&r.RespondedAt, &created, &updated, &r.OrgName, &r.OrgKind, &active, &r.AssignedUserName,
+		&r.StatusReason, &r.StatusSetBy, &r.StatusSetByName, &statusSetAt)
 	r.OrgActive = active != 0
 	r.CreatedAt = ParseTime(created)
 	r.UpdatedAt = ParseTime(updated)
+	r.StatusSetAt = ParseTime(statusSetAt)
 	return r, err
 }
 
@@ -317,14 +332,17 @@ func (s *Store) GetRecipient(id int64) (model.Recipient, error) {
 }
 
 // UpdateRecipientStatus changes a recipient's status. When the new
-// status is "answered", responded_at is stamped.
+// status is "answered", responded_at is stamped. Like
+// UpdateCaseStatus it is the reason-less path and clears the reason
+// recorded with the previous status; reasoned transitions go
+// through SetRecipientStatusWithReason (exceptions.go).
 func (s *Store) UpdateRecipientStatus(recipientID int64, status string) error {
 	if status == model.RecipientAnswered {
-		_, err := s.db.Exec(`UPDATE case_recipients SET status = ?, responded_at = ?, updated_at = ? WHERE id = ?`,
+		_, err := s.db.Exec(`UPDATE case_recipients SET status = ?, responded_at = ?, status_reason = '', status_set_by = NULL, status_set_at = NULL, updated_at = ? WHERE id = ?`,
 			status, Now(), Now(), recipientID)
 		return err
 	}
-	_, err := s.db.Exec(`UPDATE case_recipients SET status = ?, updated_at = ? WHERE id = ?`,
+	_, err := s.db.Exec(`UPDATE case_recipients SET status = ?, status_reason = '', status_set_by = NULL, status_set_at = NULL, updated_at = ? WHERE id = ?`,
 		status, Now(), recipientID)
 	return err
 }

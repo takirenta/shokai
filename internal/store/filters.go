@@ -99,11 +99,17 @@ func (s *Store) DeleteSavedFilter(id, userID int64) error {
 // --- Case list filtering (S-01) --------------------------------------
 
 // terminalCaseStatuses are the statuses after which a case no
-// longer has work pending: an outgoing case that is closed and an
-// incoming case that is answered. Deadline emphasis (overdue /
-// due-soon) does not apply to them (D-02: the emphasis targets work
-// still to be done).
-const terminalCaseStatuses = `('closed', 'answered')`
+// longer has work pending: an outgoing case that is closed, an
+// incoming case that is answered, and a cancelled case either way.
+// Deadline emphasis (overdue / due-soon) does not apply to them
+// (D-02: the emphasis targets work still to be done), and none of
+// them sits on the dashboard — a 中止・無効 case stays findable in
+// the case list, it does not keep asking for work.
+const terminalCaseStatuses = `('closed', 'answered', 'cancelled')`
+
+// resolvedRecipientStatuses are the rows that need nothing more
+// （完了・該当なし・対象外）; model.RecipientIsResolved in SQL.
+const resolvedRecipientStatuses = `('done', 'not_applicable', 'excluded')`
 
 // effectiveDeadlineExpr is model.Case.EffectiveDeadline in SQL:
 // an external incoming case is chased by its internal deadline
@@ -124,11 +130,15 @@ const actionWaitingCondition = `(c.status NOT IN ` + terminalCaseStatuses + ` AN
 ))`
 
 // myOpenCasesCondition is the dashboard's 自分の担当案件: cases the
-// user owns or is the named recipient assignee of, still open.
-// Arguments: userID, userID.
+// user owns or is the named recipient assignee of, still open. A
+// resolved row （完了・該当なし・対象外） does not keep a case on the
+// assignee's list — the consolidating unit may still have to close
+// the case, but that is the owner's work, and the owner leg covers
+// it. Arguments: userID, userID.
 const myOpenCasesCondition = `(c.status NOT IN ` + terminalCaseStatuses + ` AND (c.owner_user_id = ?
 	OR EXISTS (SELECT 1 FROM case_recipients mr
-	           WHERE mr.case_id = c.id AND mr.assigned_user_id = ?)))`
+	           WHERE mr.case_id = c.id AND mr.assigned_user_id = ?
+	             AND mr.status NOT IN ` + resolvedRecipientStatuses + `)))`
 
 // CaseFilter carries the case-list conditions of S-01: direction,
 // title keyword, status, owner, and deadline state. Deadline is "",

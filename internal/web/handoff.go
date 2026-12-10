@@ -102,7 +102,9 @@ func buildHandoffTexts(c model.Case, recipients []model.Recipient, caseURL strin
 	out := handoffTexts{CaseURL: caseURL, ExternalOK: c.Kind != model.CaseKindExternalOutgoing}
 	var missing []model.Recipient
 	for _, rec := range recipients {
-		if remindableStatus(rec.Status) {
+		// 該当なし・対象外 are not remindable, and a terminal case
+		// chases nobody: its open rows are the record of how it ended.
+		if c.IsOpenForWork() && remindableStatus(rec.Status) {
 			missing = append(missing, rec)
 		}
 	}
@@ -111,6 +113,9 @@ func buildHandoffTexts(c model.Case, recipients []model.Recipient, caseURL strin
 	var a []string
 	if c.Status == model.CaseDraft {
 		a = append(a, "※この案件はまだ下書きです。発出してから連絡してください。")
+	}
+	if c.Status == model.CaseCancelled {
+		a = append(a, "※この案件は中止・無効です。提出は不要です。")
 	}
 	switch c.Kind {
 	case model.CaseKindExternalOutgoing:

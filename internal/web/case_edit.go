@@ -539,6 +539,10 @@ func (srv *Server) changeDeadline(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "下書きの期限は編集画面で変更してください")
 		return
 	}
+	if c.IsTerminal() {
+		fail(w, http.StatusBadRequest, "締切・提出済み・中止・無効の案件の期限は変更できません")
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		fail(w, http.StatusBadRequest, "フォームの解析に失敗しました")
 		return
@@ -616,6 +620,10 @@ func (srv *Server) requestExtension(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "宛先が見つかりません")
 		return
 	}
+	if !c.IsOpenForWork() || model.RecipientIsResolved(rec.Status) {
+		fail(w, http.StatusBadRequest, "この案件・担当先では延長依頼できません")
+		return
+	}
 	if c.Deadline == "" {
 		fail(w, http.StatusBadRequest, "期限が設定されていない案件には延長依頼できません")
 		return
@@ -683,6 +691,10 @@ func (srv *Server) decideExtension(w http.ResponseWriter, r *http.Request) {
 	c, err := srv.store.GetCaseInvolved(caseID, user.OrgID)
 	if err != nil || !caseOwnedByOrg(c, nil, user.OrgID) {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
+		return
+	}
+	if c.IsTerminal() {
+		fail(w, http.StatusBadRequest, "締切・提出済み・中止・無効の案件では延長依頼を決定できません")
 		return
 	}
 	ext, err := srv.store.GetExtensionRequest(eid)

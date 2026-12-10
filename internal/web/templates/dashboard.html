@@ -91,7 +91,7 @@
     <td>{{.SenderOrgName}}</td>
     <td>{{if .EffectiveDeadline}}{{.EffectiveDeadline}}{{else}}－{{end}}</td>
     <td><span class="badge">{{caseLabel .}}</span></td>
-    <td>{{if .RecipientTotal}}<span class="muted">{{.RecipientDone}} / {{.RecipientTotal}} 件{{with .ProgressBreakdown}}<br>{{.}}{{end}}</span>{{else}}<span class="muted">担当先なし</span>{{end}}</td>
+    <td>{{if .RecipientTotal}}<span class="muted">{{.RecipientDone}} / {{.ApplicableRecipients}} 件（対象分。全{{.RecipientTotal}}件）{{with .ProgressBreakdown}}<br>{{.}}{{end}}</span>{{else}}<span class="muted">担当先なし</span>{{end}}</td>
   </tr>
   {{end}}
 </table>
@@ -112,7 +112,7 @@
     <td>
       {{if .RecipientTotal}}
       <div class="progress"><div style="width: {{progress .}}%"></div></div>
-      <span class="muted">{{.RecipientDone}} / {{.RecipientTotal}} 件（{{progress .}}%）{{with .ProgressBreakdown}}<br>{{.}}{{end}}</span>
+      <span class="muted">{{.RecipientDone}} / {{.ApplicableRecipients}} 件（対象分。全{{.RecipientTotal}}件）（{{progress .}}%）{{with .ProgressBreakdown}}<br>{{.}}{{end}}</span>
       <a href="/cases/{{.ID}}/aggregate">集計</a>
       {{else}}<span class="muted">担当先なし</span>{{end}}
     </td>

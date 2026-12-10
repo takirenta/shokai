@@ -94,6 +94,10 @@ func (srv *Server) remindRecipient(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
 	}
+	if !c.IsOpenForWork() {
+		fail(w, http.StatusBadRequest, "下書き・締切済み・提出済み・中止・無効の案件では催促できません")
+		return
+	}
 	if !remindableStatus(rec.Status) {
 		fail(w, http.StatusBadRequest,
 			fmt.Sprintf("この宛先は現在のステータス（%s）では催促できません", model.RecipientStatusLabel(rec.Status)))

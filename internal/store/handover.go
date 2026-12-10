@@ -278,9 +278,9 @@ func (s *Store) usersByID() (map[int64]model.User, error) {
 // deadline (internal deadline for external incoming, as on the
 // dashboard) is before it.
 //
-// Open means: the case is not terminal （締切・完了 / 提出済）, and for
-// assigned rows also not a draft (not issued yet — the recipient
-// owes nothing) and the row itself not 完了. An answered row stays
+// Open means: the case is not terminal （締切・完了 / 提出済 / 中止・無効）, and
+// for assigned rows also not a draft (not issued yet — the recipient
+// owes nothing) and the row itself not resolved （完了・該当なし・対象外）. An answered row stays
 // listed: it can still be returned, and a successor should know it
 // exists.
 func (s *Store) HandoverLists(unitID, personID int64, today string) (Handover, error) {
@@ -312,7 +312,7 @@ func (s *Store) HandoverLists(unitID, personID int64, today string) (Handover, e
 	rq := recipientSelect + `
 		JOIN cases c ON c.id = r.case_id
 		WHERE r.org_id = ? AND c.status NOT IN ` + terminalCaseStatuses + `
-		  AND c.status <> 'draft' AND r.status <> 'done'`
+		  AND c.status <> 'draft' AND r.status NOT IN ` + resolvedRecipientStatuses
 	rargs := []any{unitID}
 	if personID > 0 {
 		rq += ` AND r.assigned_user_id = ?`
@@ -433,7 +433,7 @@ func (s *Store) HandoverPeople(unitID int64) ([]HandoverPerson, error) {
 		              JOIN cases c ON c.id = r.case_id
 		              WHERE r.org_id = ? AND r.assigned_user_id = u.id
 		                AND c.status NOT IN `+terminalCaseStatuses+`
-		                AND c.status <> 'draft' AND r.status <> 'done')
+		                AND c.status <> 'draft' AND r.status NOT IN `+resolvedRecipientStatuses+`)
 		ORDER BY (u.org_id = ?) DESC, u.id`, unitID, unitID, unitID, unitID)
 	if err != nil {
 		return nil, err

@@ -184,11 +184,16 @@ func TestFileSubmissionFlowsAndPrivacy(t *testing.T) {
 			t.Fatal("full export leak")
 		}
 	}
+	// 回答済の間は自己訂正できるが、確認中は閉じる (exceptions_test.go
+	// covers the windows in full).
+	post(owner, fmt.Sprintf("/cases/%d/recipients/%d/status", caseID, recB.ID), url.Values{"status": {"reviewing"}})
 	if code, _ := post(bee, pathB, url.Values{"link_location": {"https://example.jp/again.xlsx"}}); code != 403 {
-		t.Fatalf("resubmit while answered %d", code)
+		t.Fatalf("resubmit while reviewing %d", code)
 	}
-	post(owner, fmt.Sprintf("/cases/%d/recipients/%d/status", caseID, recB.ID), url.Values{"status": {"returned"}})
-	upload(bee, pathB, map[string]string{"note": "v2"}, map[string]string{"../latest.csv": "latest"})
+	post(owner, fmt.Sprintf("/cases/%d/recipients/%d/status", caseID, recB.ID), url.Values{"status": {"returned"}, "reason": {"数字を直してください"}})
+	// The screen's set marker with nothing kept removes the whole
+	// previous set; without it everything would carry forward.
+	upload(bee, pathB, map[string]string{"note": "v2", "submission_set": "1"}, map[string]string{"../latest.csv": "latest"})
 	subs, _ = st.ListSubmissionsForRecipient(recB.ID)
 	if len(subs) != 2 || subs[1].Version != 2 {
 		t.Fatalf("v2 %+v", subs)
@@ -255,7 +260,7 @@ func TestFileSubmissionFlowsAndPrivacy(t *testing.T) {
 	// Proxy file registration and audit.
 	extID, _ := st.CreateCase(store.NewCase{Kind: "external_outgoing", Title: "市調査", SenderOrgID: a, OwnerOrgID: a, OwnerUserID: users["a@x.jp"], Status: "sent", ResponseMethod: "file", RecipientOrg: []int64{ext}})
 	erecs, _ := st.ListRecipients(extID)
-	upload(owner, fmt.Sprintf("/cases/%d/recipients/%d/answer", extID, erecs[0].ID), nil, map[string]string{"city.csv": "x"})
+	upload(owner, fmt.Sprintf("/cases/%d/recipients/%d/answer", extID, erecs[0].ID), map[string]string{"received_at": "2026-12-10T09:30", "received_method": "mail"}, map[string]string{"city.csv": "x"})
 	esubs, _ := st.ListSubmissionsForRecipient(erecs[0].ID)
 	_, body = get(t, owner, fmt.Sprintf("%s/cases/%d", ts.URL, extID))
 	if len(esubs) != 1 || !esubs[0].Proxy || !strings.Contains(body, "代理登録（第1版）") {

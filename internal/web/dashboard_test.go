@@ -62,7 +62,7 @@ func TestDashboardWaitingFirstAndTerminalGone(t *testing.T) {
 	answer := "/cases/" + itoa(waiting) + "/recipients/" + itoa(recs[0].ID) + "/answer"
 	for _, want := range []string{
 		"自部署の対応待ち（2件）", `href="` + answer + `"`, "未担当",
-		"期限超過（1件）", "今後14日（1件）", "確認中1", "1 / 1 件（100%）",
+		"期限超過（1件）", "今後14日（1件）", "確認中1", "1 / 1 件（対象分。全1件）（100%）",
 		"/cases?waiting=1", "/cases?days=14&amp;deadline=soon",
 	} {
 		if !strings.Contains(body, want) {

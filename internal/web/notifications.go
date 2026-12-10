@@ -100,16 +100,68 @@ func (srv *Server) notifyAnswerSubmitted(c model.Case, rec model.Recipient, acto
 	srv.notifyUsers(ids, c.ID, model.NotifyAnswerSubmitted, body, actorID)
 }
 
+// notifyRecipientAdded tells a unit added after issuance that the
+// case is now theirs too. It is the 発出 notice they never got, so
+// it goes to the whole unit's workers, like notifyCaseSent.
+func (srv *Server) notifyRecipientAdded(c model.Case, rec model.Recipient, actorID int64) {
+	body := fmt.Sprintf("照会「%s」の担当先に%sが追加されました", c.Title, rec.OrgName)
+	srv.notifyUsers(srv.orgWorkers(rec.OrgID), c.ID, model.NotifyRecipientAdded, body, actorID)
+}
+
+// notifyRecipientException fans out 該当なし・対象外 to the side that
+// did not decide it: a unit's 該当なし declaration goes to the
+// consolidating unit, the consolidating unit's 対象外 to the unit
+// taken out. The reason is in the notice — "you are out" without
+// why sends people to the telephone.
+func (srv *Server) notifyRecipientException(c model.Case, rec model.Recipient, status, reason string, actorID int64) {
+	body := fmt.Sprintf("照会「%s」で%sは「%s」になりました（理由：%s）",
+		c.Title, rec.OrgName, model.RecipientStatusLabel(status), reason)
+	target := c.OwnerOrgID
+	if status == model.RecipientExcluded {
+		target = rec.OrgID
+	}
+	srv.notifyUsers(srv.orgWorkers(target), c.ID, model.NotifyRecipientExcepted, body, actorID)
+}
+
+// notifyProxySubmission tells an internal unit that the
+// consolidating unit registered material in its name, with the
+// received date and channel. Proxy entry that the named unit never
+// hears about is exactly how a ledger starts lying quietly.
+func (srv *Server) notifyProxySubmission(c model.Case, rec model.Recipient, version int, received, method string, actorID int64) {
+	body := fmt.Sprintf("照会「%s」で%sの提出（第%d版）が代理登録されました（%sに%sで受領）",
+		c.Title, rec.OrgName, version, received, model.ReceivedMethodLabel(method))
+	srv.notifyUsers(srv.orgWorkers(rec.OrgID), c.ID, model.NotifyProxySubmission, body, actorID)
+}
+
+// notifyCaseCancelled tells every internal recipient unit and the
+// watchers that the case is off, with the reason: people must stop
+// working on it, and only a notice reaches the ones not looking.
+func (srv *Server) notifyCaseCancelled(c model.Case, reason string, actorID int64) {
+	var ids []int64
+	recipients, err := srv.store.ListRecipients(c.ID)
+	if err != nil {
+		fmt.Printf("notification error (case_cancelled recipients %d): %v\n", c.ID, err)
+	}
+	for _, rec := range recipients {
+		ids = append(ids, srv.orgWorkers(rec.OrgID)...)
+	}
+	if watchers, err := srv.store.WatcherIDs(c.ID); err == nil {
+		ids = append(ids, watchers...)
+	}
+	body := fmt.Sprintf("照会「%s」は中止・無効になりました（理由：%s）", c.Title, reason)
+	srv.notifyUsers(ids, c.ID, model.NotifyCaseCancelled, body, actorID)
+}
+
 // notifyRecipientReviewed fans out the sender-side review outcomes
 // that concern the recipient organization: 差し戻し
 // (answer_returned) and 確認完了 (recipient_done), both addressed
 // to that recipient organization's workers.
-func (srv *Server) notifyRecipientReviewed(c model.Case, rec model.Recipient, status string, actorID int64) {
+func (srv *Server) notifyRecipientReviewed(c model.Case, rec model.Recipient, status, reason string, actorID int64) {
 	var kind, body string
 	switch status {
 	case model.RecipientReturned:
 		kind = model.NotifyAnswerReturned
-		body = fmt.Sprintf("照会「%s」への回答が%sから差し戻されました", c.Title, c.SenderOrgName)
+		body = fmt.Sprintf("照会「%s」への回答が差し戻されました（理由：%s）", c.Title, reason)
 	case model.RecipientDone:
 		kind = model.NotifyRecipientDone
 		body = fmt.Sprintf("照会「%s」への回答の確認が完了しました", c.Title)

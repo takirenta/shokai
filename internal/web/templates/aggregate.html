@@ -9,12 +9,12 @@
 <p class="muted">提出ファイル・リンクは取りまとめ部署と提出部署だけに表示されます。リンク先の内容は固定されません。Excelの自動読み取り・集計は今後の機能です。</p>
 <table><tr><th>担当部署・外部組織</th><th>ステータス</th><th>最新の提出</th><th>履歴</th></tr>
 {{range $rcp := $d.Recipients}}<tr>
-<td>{{$rcp.OrgName}}</td><td><span class="badge {{$rcp.Status}}">{{recipientLabel $rcp.Status}}</span></td>
-<td>{{with index $d.LatestSubmissions $rcp.ID}}<strong>第{{.Version}}版</strong>{{if .Proxy}} <span class="badge">代理登録</span>{{end}}<br>{{.SubmittedByName}}／{{.CreatedAt.Format "2006-01-02 15:04"}}
+<td>{{$rcp.OrgName}}</td><td><span class="badge {{$rcp.Status}}">{{recipientLabel $rcp.Status}}</span>{{if $rcp.StatusReason}}<br>理由：{{$rcp.StatusReason}}{{end}}</td>
+<td>{{if or (eq $rcp.Status "not_applicable") (eq $rcp.Status "excluded")}}<span class="muted">{{recipientLabel $rcp.Status}}のため集約対象外です。過去の版があれば案件詳細で読めます。</span>{{else}}{{with index $d.LatestSubmissions $rcp.ID}}<strong>第{{.Version}}版</strong>{{if .Proxy}} <span class="badge">代理登録</span>{{end}}<br>{{if .Proxy}}登録者：{{end}}{{.SubmittedByName}}／{{jstTime .CreatedAt}}{{if .Proxy}}{{if .ReceivedAt}}<br>受領：{{jstTime .ReceivedAt}}（{{.ReceivedMethodLabel}}）{{else}}<br>受領記録なし（旧版）{{end}}{{end}}
 {{if .Note}}<br>{{.Note}}{{end}}
-{{range .Files}}<br><a href="/cases/{{$d.Case.ID}}/recipients/{{$rcp.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}／SHA-256 {{.SHA256}}</span>{{end}}
+{{range .Files}}<br><a href="/cases/{{$d.Case.ID}}/recipients/{{$rcp.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}{{if .Carried}}／前版から引き継ぎ{{end}}／SHA-256 {{.SHA256}}</span>{{end}}
 {{range .Links}}<br>{{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}}{{end}}
-{{else}}<span class="muted">未提出、または表示権限がありません</span>{{end}}</td>
+{{else}}<span class="muted">{{if eq $rcp.Status "done"}}提出物なしで完了{{else}}未提出、または表示権限がありません{{end}}</span>{{end}}{{end}}</td>
 <td>{{range index $d.Submissions $rcp.ID}}第{{.Version}}版（{{.CreatedAt.Format "2006-01-02 15:04"}}）<br>{{end}}</td>
 </tr>{{end}}</table>
 <h2>エクスポート</h2><p>
@@ -31,7 +31,7 @@
   {{range $rcp := .Data.Recipients}}
   <tr>
     <td>{{$rcp.OrgName}}</td>
-    <td><span class="badge {{$rcp.Status}}">{{recipientLabel $rcp.Status}}</span></td>
+    <td><span class="badge {{$rcp.Status}}">{{recipientLabel $rcp.Status}}</span>{{if $rcp.StatusReason}}<br>理由：{{$rcp.StatusReason}}{{end}}{{if or (eq $rcp.Status "not_applicable") (eq $rcp.Status "excluded")}}<br><span class="muted">集計対象外</span>{{end}}</td>
     {{range $q := $.Data.Questions}}
     <td>{{index (index $.Data.Values $rcp.ID) $q.ID}}</td>
     {{end}}

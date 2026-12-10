@@ -89,6 +89,12 @@ const (
 	CaseInProgress = "in_progress" // 作成中
 	CaseInReview   = "in_review"   // 承認手続き中
 	CaseAnswered   = "answered"    // 回答済
+
+	// Either direction. 中止・無効 is terminal and is never reopened:
+	// a revived inquiry is a new case (duplicate / next edition), so
+	// the cancelled record, its reason and whatever had already been
+	// submitted stay exactly as they were.
+	CaseCancelled = "cancelled" // 中止・無効
 )
 
 // Recipient (per-organization) answer statuses.
@@ -100,7 +106,30 @@ const (
 	RecipientReviewing = "reviewing" // 確認中
 	RecipientReturned  = "returned"  // 差し戻し
 	RecipientDone      = "done"      // 完了
+	// Exceptions, recorded as what they are instead of being forced
+	// into 完了 or left looking like missing work. Both require a
+	// reason, neither is a submission, and neither is chased.
+	// 該当なし is the submitting side's declaration that it has
+	// nothing to report; 対象外 is the consolidating unit's decision
+	// that the row should not have been asked (the only exit for a
+	// recipient with history — rows are never silently removed).
+	RecipientNotApplicable = "not_applicable" // 該当なし
+	RecipientExcluded      = "excluded"       // 対象外
 )
+
+// RecipientIsException reports whether a row is 該当なし or 対象外:
+// out of the collection and out of the progress denominator, but
+// always shown as itself, never as a completed submission.
+func RecipientIsException(status string) bool {
+	return status == RecipientNotApplicable || status == RecipientExcluded
+}
+
+// RecipientIsResolved reports whether a row needs nothing more:
+// 完了, 該当なし or 対象外. A case closed with any other row needs a
+// stated reason.
+func RecipientIsResolved(status string) bool {
+	return status == RecipientDone || RecipientIsException(status)
+}
 
 // Question types （調査項目， Q-01). The stored answer of a
 // select_multi question joins the chosen options with newlines —
@@ -237,6 +266,15 @@ type Case struct {
 	DeadlineAnchorDay         int
 	InternalDeadlineAnchorDay int
 
+	// The reason recorded with the current status (migration 0016):
+	// why the case was 中止・無効, or closed / submitted with rows
+	// still unresolved. "" when the current status needed none. The
+	// audit log keeps every earlier reason.
+	StatusReason    string
+	StatusSetBy     int64
+	StatusSetByName string
+	StatusSetAt     time.Time
+
 	// Joined / computed fields, filled by store queries.
 	SenderOrgName  string
 	SenderOrgKind  string
@@ -254,13 +292,42 @@ type Case struct {
 
 	// Progress buckets (filled by the same store query as the two
 	// counts above, so every case list can show the breakdown).
-	// Not-sent rows of a draft count as unsubmitted: the five
-	// buckets always add up to RecipientTotal.
-	ProgressUnsubmitted int // not_sent + sent + drafting （未提出）
-	ProgressSubmitted   int // answered （提出済み）
-	ProgressReviewing   int // reviewing （確認中）
-	ProgressReturned    int // returned （差し戻し）
-	ProgressCompleted   int // done （完了）
+	// Not-sent rows of a draft count as unsubmitted: the buckets
+	// always add up to RecipientTotal. 該当なし and 対象外 have their
+	// own buckets — folding them into 完了 would make the ledger lie
+	// about who submitted, and leaving them in 未提出 would keep
+	// chasing people who owe nothing.
+	ProgressUnsubmitted   int // not_sent + sent + drafting （未提出）
+	ProgressSubmitted     int // answered （提出済み）
+	ProgressReviewing     int // reviewing （確認中）
+	ProgressReturned      int // returned （差し戻し）
+	ProgressCompleted     int // done （完了）
+	ProgressNotApplicable int // not_applicable （該当なし）
+	ProgressExcluded      int // excluded （対象外）
+}
+
+// ApplicableRecipients is the progress denominator: everyone asked
+// minus 該当なし and 対象外, who owe no submission. RecipientDone
+// stays the submitted-or-completed numerator, so an exception
+// is never counted as a submission on either side of the fraction.
+func (c Case) ApplicableRecipients() int {
+	n := c.RecipientTotal - c.ProgressNotApplicable - c.ProgressExcluded
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
+// IsTerminal reports whether the case has no work left in it:
+// 締切・完了, 提出済 (incoming) or 中止・無効.
+func (c Case) IsTerminal() bool {
+	return c.Status == CaseClosed || c.Status == CaseAnswered || c.Status == CaseCancelled
+}
+
+// IsOpenForWork reports whether recipient work may still happen:
+// issued (not a draft) and not terminal.
+func (c Case) IsOpenForWork() bool {
+	return c.Status != CaseDraft && !c.IsTerminal()
 }
 
 // ProgressBreakdown is the compact one-line breakdown shown next
@@ -277,6 +344,8 @@ func (c Case) ProgressBreakdown() string {
 		{"確認中", c.ProgressReviewing},
 		{"差し戻し", c.ProgressReturned},
 		{"完了", c.ProgressCompleted},
+		{"該当なし", c.ProgressNotApplicable},
+		{"対象外", c.ProgressExcluded},
 	}
 	var out []string
 	for _, p := range parts {
@@ -430,6 +499,15 @@ type Recipient struct {
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 
+	// The reason recorded with the current status (migration 0016):
+	// 該当なし・対象外, a 差し戻し, completion with nothing submitted,
+	// or a reopening. "" when the current status needed none; the
+	// audit log (and, for a return, the Q&A thread) keeps the rest.
+	StatusReason    string
+	StatusSetBy     int64
+	StatusSetByName string
+	StatusSetAt     time.Time
+
 	OrgName          string
 	OrgKind          string
 	OrgActive        bool
@@ -560,6 +638,10 @@ const (
 	NotifyExtensionAsked    = "extension_requested" // 延長依頼が提出された
 	NotifyExtensionDecided  = "extension_decided"   // 延長依頼が承認／却下された
 	NotifyAssignmentChanged = "assignment_changed"  // 案件担当者・担当先担当者が変更された
+	NotifyRecipientAdded    = "recipient_added"     // 発出後に担当先が追加された
+	NotifyRecipientExcepted = "recipient_exception" // 該当なし・対象外になった
+	NotifyProxySubmission   = "proxy_submission"    // 取りまとめ部署が代理登録した
+	NotifyCaseCancelled     = "case_cancelled"      // 案件が中止・無効になった
 )
 
 // NotificationKindLabel returns the Japanese label for a
@@ -586,6 +668,14 @@ func NotificationKindLabel(kind string) string {
 		return "延長依頼の決定"
 	case NotifyAssignmentChanged:
 		return "担当者変更"
+	case NotifyRecipientAdded:
+		return "担当先追加"
+	case NotifyRecipientExcepted:
+		return "該当なし・対象外"
+	case NotifyProxySubmission:
+		return "代理登録"
+	case NotifyCaseCancelled:
+		return "中止・無効"
 	}
 	return kind
 }
@@ -710,9 +800,44 @@ type Attachment struct {
 	UploaderName string // joined
 }
 
-// Submission is one immutable recipient version in a file/link case.
-// A return followed by resubmission creates another version; files
-// and links of old versions are never overwritten.
+// How a proxy-registered submission actually arrived. Shokai
+// receives none of these itself — no mail is sent or ingested; the
+// registrar records the channel so the ledger says what happened
+// instead of pretending the file was uploaded by the submitter.
+const (
+	ReceivedByMail    = "mail"           // メール
+	ReceivedByStorage = "shared_storage" // 共有フォルダ・ストレージ
+	ReceivedByPaper   = "paper"          // 紙・対面
+	ReceivedByOther   = "other"          // その他
+)
+
+func ReceivedMethodLabel(m string) string {
+	switch m {
+	case ReceivedByMail:
+		return "メール"
+	case ReceivedByStorage:
+		return "共有フォルダ・ストレージ"
+	case ReceivedByPaper:
+		return "紙・対面"
+	case ReceivedByOther:
+		return "その他"
+	}
+	return m
+}
+
+func ValidReceivedMethod(m string) bool {
+	switch m {
+	case ReceivedByMail, ReceivedByStorage, ReceivedByPaper, ReceivedByOther:
+		return true
+	}
+	return false
+}
+
+// Submission is one immutable recipient version in a file/link case,
+// always the complete set: a resubmission carries the previous
+// version's files and links forward unless the submitter replaced
+// or removed them, so the latest version alone is what was
+// submitted. Files and links of old versions are never overwritten.
 type Submission struct {
 	ID              int64
 	CaseRecipientID int64
@@ -721,10 +846,19 @@ type Submission struct {
 	SubmittedByName string
 	Note            string
 	Proxy           bool
-	CreatedAt       time.Time
-	Files           []SubmissionFile
-	Links           []SubmissionLink
+	// ReceivedAt / ReceivedMethod belong to proxy registrations
+	// only: when the material actually arrived and by what channel,
+	// as stated by the registrar (SubmittedBy). CreatedAt stays the
+	// moment it was entered into Shokai, so a file mailed on Friday
+	// and registered on Monday reads as exactly that.
+	ReceivedAt     time.Time
+	ReceivedMethod string
+	CreatedAt      time.Time
+	Files          []SubmissionFile
+	Links          []SubmissionLink
 }
+
+func (v Submission) ReceivedMethodLabel() string { return ReceivedMethodLabel(v.ReceivedMethod) }
 
 type SubmissionFile struct {
 	ID           int64
@@ -734,6 +868,13 @@ type SubmissionFile struct {
 	Size         int64
 	StorageName  string
 	SHA256       string
+	// Carried marks a file brought forward unchanged from the
+	// previous version. It reuses that file's StorageName, so the
+	// bytes exist once on disk (versions are immutable and nothing
+	// deletes submission files, so sharing them is safe and a
+	// backup is still just the data directory); the hash is the
+	// original one.
+	Carried bool
 	// Joined by single-file lookup.
 	CaseID          int64
 	CaseRecipientID int64
@@ -745,6 +886,10 @@ type SubmissionLink struct {
 	SubmissionID int64
 	Location     string // http(s) URL, UNC path, or file URL
 	Label        string
+	// Carried marks a link brought forward from the previous
+	// version. Only the location carries: the contents behind a
+	// link were never frozen, in either version.
+	Carried bool
 }
 
 func (l SubmissionLink) IsWeb() bool {
@@ -779,6 +924,9 @@ func DirectionLabel(d string) string {
 
 // CaseStatusLabel returns the Japanese label for a case status.
 func CaseStatusLabel(direction, status string) string {
+	if status == CaseCancelled {
+		return "中止・無効"
+	}
 	if direction == DirectionIncoming {
 		switch status {
 		case CaseNotStarted:
@@ -819,6 +967,10 @@ func RecipientStatusLabel(status string) string {
 		return "差し戻し"
 	case RecipientDone:
 		return "完了"
+	case RecipientNotApplicable:
+		return "該当なし"
+	case RecipientExcluded:
+		return "対象外"
 	}
 	return status
 }
