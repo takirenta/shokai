@@ -2,6 +2,7 @@ package web
 
 import (
 	"fmt"
+	"mime/multipart"
 	"net/http"
 	"sort"
 	"strconv"
@@ -184,9 +185,16 @@ type newCaseData struct {
 	Kind          string
 	CurrentOrgID  int64
 	// OrgUsers are the current user's own organization's users,
-	// offered for the 担当者・承認者 selects (C-02).
+	// offered for the 担当者・承認者（記録のみ） selects (C-02).
 	OrgUsers []model.User
-	Error    string
+	// RecipientOptions / RecipientLabel are the one recipient
+	// picker of the selected kind: internal units (own unit
+	// excluded), responsible units for an incoming case, or
+	// external organizations. Computed here so the template has a
+	// single picker instead of three near-copies.
+	RecipientOptions []model.Organization
+	RecipientLabel   string
+	Error            string
 }
 
 func (srv *Server) newCaseForm(w http.ResponseWriter, r *http.Request) {
@@ -206,6 +214,11 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
+	// The create form is multipart (template/original files ride
+	// along), but plain urlencoded posts keep working: CSRF
+	// checking has already parsed a multipart body when there is
+	// one (r.FormValue in auth.go), and ParseForm covers the rest.
+	_ = r.ParseMultipartForm(8 << 20)
 	if err := r.ParseForm(); err != nil {
 		fail(w, http.StatusBadRequest, "フォームの解析に失敗しました")
 		return
@@ -319,6 +332,27 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		sentDate = time.Now().Format("2006-01-02")
 	}
 
+	// Template/original files attached at creation: every file is
+	// policy-checked (count, size, extension, dangerous magic)
+	// BEFORE the case exists, so a rejected file creates neither a
+	// case nor orphan files. Only disk/database failures can still
+	// happen afterwards; those are reported with the case URL.
+	var templateFiles []*multipart.FileHeader
+	if r.MultipartForm != nil {
+		templateFiles = presentUploads(r.MultipartForm.File["template_files"])
+	}
+	if len(templateFiles) > maxUploadFilesPerRequest {
+		fail(w, http.StatusBadRequest, "案件作成時に添付できる様式・原本は10件までです。案件は作成されていません")
+		return
+	}
+	for _, h := range templateFiles {
+		if err := validateUploadedFile(h); err != nil {
+			fail(w, http.StatusBadRequest,
+				fmt.Sprintf("様式・原本ファイル「%s」：%s。案件は作成されていません。ファイルを直してもう一度送信してください", h.Filename, err.Error()))
+			return
+		}
+	}
+
 	caseID, err := srv.store.CreateCase(store.NewCase{
 		Direction: direction, Kind: kind, OwnerOrgID: user.OrgID,
 		Title:       title,
@@ -342,6 +376,17 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = srv.store.Audit(user.ID, "case.create", "case", caseID,
 		fmt.Sprintf("%s案件「%s」を作成", model.CaseKindLabel(kind), title))
+	if err := srv.attachCreatedCaseFiles(caseID, user.ID, templateFiles); err != nil {
+		// The case exists and is usable; the template set was
+		// rolled back as a whole (see attachCreatedCaseFiles).
+		// Notifications are skipped so recipients are not called
+		// to a case whose templates are missing — the creator
+		// attaches them from the detail page and contacts people
+		// with the copy-ready text there.
+		fail(w, http.StatusInternalServerError,
+			fmt.Sprintf("案件は作成されました（/cases/%d）が、様式・原本の添付に失敗しました：%s。案件詳細から添付し直してください", caseID, err.Error()))
+		return
+	}
 	// A case created already-sent is a 発出： notify each recipient
 	// organization's workers (N-01). Drafts notify on the later
 	// draft → sent transition (updateCaseStatus); incoming-case
@@ -499,6 +544,9 @@ type caseDetailData struct {
 	CanManageCase     bool
 	Submissions       map[int64][]model.Submission
 	LatestSubmissions map[int64]*model.Submission
+	// Handoff holds the copy-ready announcement/reminder texts,
+	// set only for case managers (see handoff.go).
+	Handoff *handoffTexts
 }
 
 func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
@@ -549,6 +597,8 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	data.CanManageCase = hasRole(user, model.RoleAdmin, model.RoleStaff) && caseOwnedByOrg(c, nil, user.OrgID)
 	if data.CanManageCase {
+		handoff := buildHandoffTexts(c, recipients, caseAbsoluteURL(r, c.ID))
+		data.Handoff = &handoff
 		users, _ := srv.store.ListUsers()
 		for _, u := range users {
 			if model.EffectiveRole(u.Role) != model.RoleViewer {
@@ -1367,12 +1417,27 @@ func makeNewCaseData(orgs []model.Organization, users []model.User, user model.U
 			d.InternalUnits = append(d.InternalUnits, o)
 		}
 	}
+	switch kind {
+	case model.CaseKindExternalIncoming:
+		d.RecipientLabel = "担当部署（複数選択可）"
+		d.RecipientOptions = d.InternalUnits
+	case model.CaseKindExternalOutgoing:
+		d.RecipientLabel = "外部の宛先（複数選択可）"
+		d.RecipientOptions = d.ExternalOrgs
+	default:
+		d.RecipientLabel = "組織内の宛先（複数選択可）"
+		for _, o := range d.InternalUnits {
+			if o.ID != user.OrgID {
+				d.RecipientOptions = append(d.RecipientOptions, o)
+			}
+		}
+	}
 	return d
 }
 
 func answerAuditText(data answerData, action string) string {
 	if data.Proxy {
-		return fmt.Sprintf("職員が外部機関「%s」から受け取った回答を代理入力（%s）", data.Recipient.OrgName, action)
+		return fmt.Sprintf("担当者が外部組織「%s」から受け取った回答を代理入力（%s）", data.Recipient.OrgName, action)
 	}
 	return fmt.Sprintf("%s が回答を%s", data.Recipient.OrgName, action)
 }
@@ -1400,7 +1465,7 @@ func (srv *Server) assignRecipient(w http.ResponseWriter, r *http.Request) {
 	if uid > 0 {
 		u, err := srv.store.GetUser(uid)
 		if err != nil || u.OrgID != rec.OrgID || model.EffectiveRole(u.Role) == model.RoleViewer {
-			fail(w, 400, "担当部署の職員を選んでください")
+			fail(w, 400, "担当部署の担当者を選んでください")
 			return
 		}
 		name = u.Name

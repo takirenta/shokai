@@ -3,7 +3,10 @@
 // Usage:
 //
 //	shokai [serve]       [-addr :8080] [-db shokai.db]  start the server (default)
-//	shokai seed          [-db shokai.db]                insert demo data (no-op if data exists)
+//	shokai seed          [-db shokai.db] [-demo government|company]
+//	                     insert demo data into an empty database (no-op if data
+//	                     exists); default government, -demo company for a fictional
+//	                     company with a head office, branches and a factory
 //	shokai create-admin  -email ID -name 名前 [-password PW] [-db shokai.db]
 //	                     create the first administrator (initial password must be changed at first login)
 //	shokai reset-password -email ID [-password PW] [-db shokai.db]
@@ -35,8 +38,9 @@ func main() {
 		case "seed":
 			fs := flag.NewFlagSet("seed", flag.ExitOnError)
 			dbPath := fs.String("db", "shokai.db", "path to the SQLite database file")
+			demo := fs.String("demo", store.DemoGovernment, "demo to insert: government or company")
 			fs.Parse(os.Args[2:])
-			if err := runSeed(*dbPath); err != nil {
+			if err := runSeed(*dbPath, *demo); err != nil {
 				log.Fatalf("seed: %v", err)
 			}
 			return
@@ -62,20 +66,24 @@ func main() {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", ":8080", "listen address")
 	dbPath := fs.String("db", "shokai.db", "path to the SQLite database file")
-	seed := fs.Bool("seed", false, "insert demo data if the database is empty")
+	seed := fs.Bool("seed", false, "insert the government demo if the database is empty (for the company demo, run `shokai seed -demo company` first)")
 	fs.Parse(args)
 	if err := runServe(*addr, *dbPath, *seed); err != nil {
 		log.Fatalf("serve: %v", err)
 	}
 }
 
-func runSeed(dbPath string) error {
+func runSeed(dbPath, demo string) error {
+	// Reject a mistyped demo before Open creates a database file.
+	if demo != store.DemoGovernment && demo != store.DemoCompany {
+		return fmt.Errorf("不明なデモです: %q（government または company を指定してください）", demo)
+	}
 	st, err := store.Open(dbPath)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	inserted, err := st.Seed()
+	inserted, err := st.SeedDemo(demo)
 	if err != nil {
 		return err
 	}

@@ -99,35 +99,92 @@ type savedUpload struct {
 	Size                                             int64
 }
 
+// maxUploadFilesPerRequest bounds one multi-file request (template
+// files at case creation, and one submission version) alike.
+const maxUploadFilesPerRequest = 10
+
+// uploadedFileName checks the declared size and the filename part of
+// the shared upload policy (see saveUploadedFile) and returns the
+// bare filename that will be stored.
+func uploadedFileName(header *multipart.FileHeader) (string, error) {
+	if header.Size > maxAttachmentSize {
+		return "", errors.New("ファイルサイズが上限（20MB）を超えています")
+	}
+	name := strings.ReplaceAll(strings.TrimSpace(header.Filename), "\\", "/")
+	fileName := filepath.Base(name)
+	if fileName == "" || fileName == "." || fileName == "/" {
+		return "", errors.New("ファイル名が不正です")
+	}
+	if !attachmentAllowedExts[strings.ToLower(filepath.Ext(fileName))] {
+		return "", errors.New("このファイル形式は登録できません（PDF、Office文書、テキスト、画像のみ）")
+	}
+	return fileName, nil
+}
+
+// readUploadHead reads the leading bytes used for the
+// dangerous-magic check and content-type sniffing.
+func readUploadHead(file io.Reader) ([]byte, error) {
+	head := make([]byte, 512)
+	n, err := io.ReadFull(file, head)
+	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
+		return nil, errors.New("ファイルの読み取りに失敗しました")
+	}
+	head = head[:n]
+	if hasDangerousMagic(head) {
+		return nil, errors.New("実行形式またはスクリプトと思われるファイルは登録できません")
+	}
+	return head, nil
+}
+
+// validateUploadedFile runs the whole upload policy that does not
+// need a destination — size, filename, extension allowlist and the
+// dangerous-magic check on the actual leading bytes — without
+// writing anything. Case creation uses it to reject a bad template
+// file before the case (or any file) exists; saveUploadedFile
+// re-checks everything when it writes, so this is an early gate,
+// not a substitute.
+func validateUploadedFile(header *multipart.FileHeader) error {
+	if _, err := uploadedFileName(header); err != nil {
+		return err
+	}
+	file, err := header.Open()
+	if err != nil {
+		return errors.New("ファイルの読み取りに失敗しました")
+	}
+	defer file.Close()
+	_, err = readUploadHead(file)
+	return err
+}
+
+// presentUploads drops the empty parts a browser sends for an
+// untouched file input.
+func presentUploads(headers []*multipart.FileHeader) []*multipart.FileHeader {
+	var out []*multipart.FileHeader
+	for _, h := range headers {
+		if h.Filename != "" {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
 // saveUploadedFile applies the one upload policy shared by case-level
 // attachments and recipient submissions: extension allowlist,
 // dangerous-magic check, 20 MB per file, server-generated storage
 // name, and a SHA-256 of the bytes actually written.
 func (srv *Server) saveUploadedFile(caseID int64, header *multipart.FileHeader) (savedUpload, error) {
-	if header.Size > maxAttachmentSize {
-		return savedUpload{}, errors.New("ファイルサイズが上限（20MB）を超えています")
-	}
-	name := strings.ReplaceAll(strings.TrimSpace(header.Filename), "\\", "/")
-	fileName := filepath.Base(name)
-	if fileName == "" || fileName == "." || fileName == "/" {
-		return savedUpload{}, errors.New("ファイル名が不正です")
-	}
-	if !attachmentAllowedExts[strings.ToLower(filepath.Ext(fileName))] {
-		return savedUpload{}, errors.New("このファイル形式は提出できません（PDF、Office文書、テキスト、画像のみ）")
+	fileName, err := uploadedFileName(header)
+	if err != nil {
+		return savedUpload{}, err
 	}
 	file, err := header.Open()
 	if err != nil {
 		return savedUpload{}, errors.New("ファイルの読み取りに失敗しました")
 	}
 	defer file.Close()
-	head := make([]byte, 512)
-	n, err := io.ReadFull(file, head)
-	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
-		return savedUpload{}, errors.New("ファイルの読み取りに失敗しました")
-	}
-	head = head[:n]
-	if hasDangerousMagic(head) {
-		return savedUpload{}, errors.New("実行形式またはスクリプトと思われるファイルは提出できません")
+	head, err := readUploadHead(file)
+	if err != nil {
+		return savedUpload{}, err
 	}
 	storageName, err := store.NewStorageName()
 	if err != nil {
@@ -284,4 +341,52 @@ func (srv *Server) deleteAttachment(w http.ResponseWriter, r *http.Request) {
 	_ = srv.store.Audit(user.ID, "attachment.delete", "case", caseID,
 		fmt.Sprintf("添付ファイル「%s」を削除", att.FileName))
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
+}
+
+// attachCreatedCaseFiles stores and registers the template/original
+// files that rode along with case creation, after the case row
+// exists (files are stored under the case ID). The headers were
+// already policy-checked by validateUploadedFile before the case
+// was created, so a failure here is a disk or database failure, not
+// bad input. Attachments are all-or-nothing as far as practical:
+// every file is written first, and on any failure the written files
+// are removed and any rows already registered are logically
+// deleted, leaving the case itself — which the caller reports —
+// with no half-attached set. (A logical delete that itself fails
+// can leave a row pointing at a removed file; that needs the
+// database to fail twice, and the download handler answers 404
+// for a missing file.)
+func (srv *Server) attachCreatedCaseFiles(caseID, userID int64, headers []*multipart.FileHeader) error {
+	var saved []savedUpload
+	cleanup := func() {
+		for _, s := range saved {
+			_ = os.Remove(s.Path)
+		}
+	}
+	for _, h := range headers {
+		s, err := srv.saveUploadedFile(caseID, h)
+		if err != nil {
+			cleanup()
+			return fmt.Errorf("「%s」：%s", h.Filename, err.Error())
+		}
+		saved = append(saved, s)
+	}
+	var registered []int64
+	for _, s := range saved {
+		id, err := srv.store.CreateAttachment(model.Attachment{CaseID: caseID, FileName: s.FileName,
+			ContentType: s.ContentType, Size: s.Size, StorageName: s.StorageName, UploadedBy: userID})
+		if err != nil {
+			for _, rid := range registered {
+				_ = srv.store.DeleteAttachment(rid)
+			}
+			cleanup()
+			return fmt.Errorf("「%s」の登録に失敗しました", s.FileName)
+		}
+		registered = append(registered, id)
+	}
+	for _, s := range saved {
+		_ = srv.store.Audit(userID, "attachment.upload", "case", caseID,
+			fmt.Sprintf("添付ファイル「%s」を追加（案件作成時）", s.FileName))
+	}
+	return nil
 }

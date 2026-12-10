@@ -452,10 +452,10 @@ func caseBasicsDiff(srv *Server, old model.Case, b store.CaseBasics) []string {
 		out = append(out, "説明を変更")
 	}
 	if old.Basis != b.Basis {
-		out = append(out, "根拠を変更")
+		out = append(out, "根拠・参考を変更")
 	}
 	if old.DocNumber != b.DocNumber {
-		out = append(out, fmt.Sprintf("文書番号：「%s」→「%s」", old.DocNumber, b.DocNumber))
+		out = append(out, fmt.Sprintf("文書・依頼番号：「%s」→「%s」", old.DocNumber, b.DocNumber))
 	}
 	if old.SentDate != b.SentDate {
 		out = append(out, fmt.Sprintf("発出日：%s → %s", deadlineOrNone(old.SentDate), deadlineOrNone(b.SentDate)))
@@ -464,7 +464,7 @@ func caseBasicsDiff(srv *Server, old model.Case, b store.CaseBasics) []string {
 		out = append(out, fmt.Sprintf("担当者：%s → %s", userNameOrNone(srv, old.OwnerUserID), userNameOrNone(srv, b.OwnerUserID)))
 	}
 	if old.ApproverUserID != b.ApproverUserID {
-		out = append(out, fmt.Sprintf("承認者：%s → %s", userNameOrNone(srv, old.ApproverUserID), userNameOrNone(srv, b.ApproverUserID)))
+		out = append(out, fmt.Sprintf("承認者（記録のみ）：%s → %s", userNameOrNone(srv, old.ApproverUserID), userNameOrNone(srv, b.ApproverUserID)))
 	}
 	return out
 }

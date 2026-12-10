@@ -1,7 +1,7 @@
 {{define "content"}}
 <h1>ボード</h1>
 <p class="tabs">
-  <a href="/board?kind=internal">庁内照会</a> <a href="/board?kind=external_incoming">外部からの受照会</a> <a href="/board?kind=external_outgoing">外部への発照会（記録）</a>
+  <a href="/board?kind=internal">組織内照会</a> <a href="/board?kind=external_incoming">外部からの受照会</a> <a href="/board?kind=external_outgoing">外部への発照会（記録）</a>
   <a href="/cases">一覧表示に戻る</a>
   {{if canWork .CurrentUser}}<a class="btn" href="/cases/new">＋ 案件を作成</a>{{end}}
 </p>

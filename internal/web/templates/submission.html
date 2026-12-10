@@ -3,7 +3,7 @@
 <h1>{{if $d.Proxy}}ファイルを代理登録{{else}}ファイルを提出{{end}}：{{$c.Title}}</h1>
 <p><span class="uid">{{$c.UID}}</span> <span class="badge">ファイル・リンク提出</span></p>
 <p><a href="/cases/{{$c.ID}}">← 案件詳細に戻る</a></p>
-{{if $d.Proxy}}<p class="error">外部機関はログインしません。受け取ったファイル・保存先を職員が<strong>代理登録</strong>します。</p>{{end}}
+{{if $d.Proxy}}<p class="error">外部組織はログインしません。受け取ったファイル・保存先を担当者が<strong>代理登録</strong>します。</p>{{end}}
 <div class="card">
 <p><strong>{{$d.Recipient.OrgName}}</strong> ／ <span class="badge {{$d.Recipient.Status}}">{{recipientLabel $d.Recipient.Status}}</span></p>
 {{if $c.Description}}<h2>依頼内容</h2><p>{{$c.Description}}</p>{{end}}
@@ -20,18 +20,123 @@
 <form data-primary-form method="post" action="/cases/{{$c.ID}}/recipients/{{$d.Recipient.ID}}/answer" enctype="multipart/form-data">
 <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
 <div class="card">
-<label>提出ファイル（複数可、10件まで、各20MBまで）</label>
-<input type="file" name="files" multiple>
+<div class="dropzone" data-dropzone data-no-shortcuts tabindex="0" role="group" aria-label="提出ファイルのドロップ先。Enterキーでファイル選択を開きます">
+<p><strong>ここにファイルをドロップ</strong>するか、下から選んでください（複数可、10件まで、各20MBまで）。追加でドロップ・選択すると足していきます。</p>
+<label for="submission-files">提出ファイル</label>
+<input id="submission-files" type="file" name="files" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.csv,.png,.jpg,.jpeg,.gif">
+<ul class="file-list" data-file-list></ul>
+<p class="muted" data-file-status aria-live="polite"></p>
+<p><button class="btn small sub" type="button" data-file-clear hidden>選択をすべて外す</button></p>
+</div>
 <p class="muted">Excel・Word・PDFなど。提出した版はそのまま固定されます。</p>
-<h2>保存先リンク（任意）</h2>
+<details data-link-fields>
+<summary>保存先リンクで提出する（任意）</summary>
 <p class="muted">共有フォルダや既存の正式な保存場所を使う場合。リンク先の内容は固定されず、Shokaiは到達確認もしません。</p>
 {{range $i := .Data.LinkRows}}
 <label>保存先{{$i}}（https://…、\\サーバ\共有\…、file://…）</label><input type="text" name="link_location">
 <label>表示名（任意）</label><input type="text" name="link_label">
 {{end}}
+</details>
 <label>提出メモ（任意）</label><textarea name="note"></textarea>
 <p><button class="btn" data-primary-submit type="submit">提出する</button></p>
 </div></form>
+<script>
+// Drag and drop over the plain file input, no library. The input
+// stays the one thing the form submits: dropped or picked files are
+// merged back into it through DataTransfer, so the endpoint, its
+// validation and CSRF are exactly the no-JavaScript ones. Where
+// DataTransfer cannot be constructed, the picker still works and
+// the list is display-only (plus clear).
+(function () {
+  var zone = document.querySelector("[data-dropzone]");
+  if (!zone) return;
+  var input = zone.querySelector('input[type="file"]');
+  var list = zone.querySelector("[data-file-list]");
+  var status = zone.querySelector("[data-file-status]");
+  var clear = zone.querySelector("[data-file-clear]");
+  var MAX = 10, MAXSIZE = 20 * 1024 * 1024;
+  var editable = true;
+  try { new DataTransfer(); } catch (e) { editable = false; }
+  var files = [];
+  function size(n) {
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    return (n / (1024 * 1024)).toFixed(1) + " MB";
+  }
+  function sync() {
+    if (!editable) return;
+    try {
+      var dt = new DataTransfer();
+      files.forEach(function (f) { dt.items.add(f); });
+      input.files = dt.files;
+    } catch (e) { editable = false; }
+  }
+  function render(message) {
+    list.textContent = "";
+    files.forEach(function (f, i) {
+      var li = document.createElement("li");
+      var name = document.createElement("span");
+      name.textContent = f.name;
+      var meta = document.createElement("span");
+      meta.className = "muted";
+      meta.textContent = size(f.size);
+      li.appendChild(name); li.appendChild(meta);
+      if (editable) {
+        var b = document.createElement("button");
+        b.type = "button"; b.className = "btn small sub"; b.textContent = "外す";
+        b.setAttribute("aria-label", f.name + " を選択から外す");
+        b.addEventListener("click", function () {
+          files.splice(i, 1); sync(); render(""); zone.focus();
+        });
+        li.appendChild(b);
+      }
+      list.appendChild(li);
+    });
+    clear.hidden = files.length === 0;
+    status.textContent = message || (files.length ? files.length + "件選択中" : "");
+  }
+  function add(picked) {
+    var notes = [];
+    Array.prototype.forEach.call(picked, function (f) {
+      if (files.some(function (x) { return x.name === f.name && x.size === f.size && x.lastModified === f.lastModified; })) return;
+      if (f.size > MAXSIZE) { notes.push(f.name + " は20MBを超えるため入れていません"); return; }
+      if (files.length >= MAX) { notes.push("1回に提出できるのは10件までです"); return; }
+      files.push(f);
+    });
+    sync();
+    render(notes.join("。"));
+  }
+  input.addEventListener("change", function () {
+    if (!editable) { files = Array.prototype.slice.call(input.files); render(""); return; }
+    if (input.files.length === 0) { sync(); render(""); return; } // picker cancelled
+    add(input.files);
+  });
+  clear.addEventListener("click", function () {
+    files = []; input.value = ""; sync(); render(""); zone.focus();
+  });
+  ["dragenter", "dragover"].forEach(function (t) {
+    zone.addEventListener(t, function (e) { e.preventDefault(); zone.classList.add("dragover"); });
+  });
+  zone.addEventListener("dragleave", function (e) {
+    if (!zone.contains(e.relatedTarget)) zone.classList.remove("dragover");
+  });
+  zone.addEventListener("drop", function (e) {
+    e.preventDefault(); zone.classList.remove("dragover");
+    if (!editable) { render("このブラウザではドロップを使えません。ファイル選択から選んでください"); return; }
+    if (e.dataTransfer && e.dataTransfer.files.length) add(e.dataTransfer.files);
+  });
+  // A file dropped just outside the zone must not navigate away
+  // and lose the form.
+  document.addEventListener("dragover", function (e) { e.preventDefault(); });
+  document.addEventListener("drop", function (e) { e.preventDefault(); });
+  zone.addEventListener("keydown", function (e) {
+    if (e.target === zone && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault(); input.click();
+    }
+  });
+  render("");
+})();
+</script>
 {{else}}<p class="card">現在のステータスでは提出できません。差し戻し後に新しい版を提出してください。</p>{{end}}
 <h2>提出履歴</h2>
 {{range $d.Submissions}}

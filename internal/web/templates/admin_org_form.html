@@ -1,10 +1,10 @@
 {{define "content"}}
 <h1>{{.Data.Heading}}</h1>{{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
 <div class="card"><form method="post" action="{{.Data.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-<label>区分</label><select name="kind"><option value="internal" {{if eq .Data.Kind "internal"}}selected{{end}}>自組織の部署</option><option value="external" {{if eq .Data.Kind "external"}}selected{{end}}>外部機関（記録のみ）</option></select>
+<label>区分</label><select name="kind"><option value="internal" {{if eq .Data.Kind "internal"}}selected{{end}}>自組織の部署（部門・課・チーム・支店・拠点など）</option><option value="external" {{if eq .Data.Kind "external"}}selected{{end}}>外部組織（記録のみ）</option></select>
 <label>名称</label><input type="text" name="name" value="{{.Data.Name}}" required>
-<label>コード（部署コード／外部機関コード）</label><input type="text" name="code" value="{{.Data.Code}}" required>
-<label>親部署（自組織の部署のみ）</label><select name="parent_id"><option value="0">なし（最上位）</option>{{$p:=.Data.ParentID}}{{range .Data.Parents}}<option value="{{.ID}}" {{if eq .ID $p}}selected{{end}}>{{.DisplayName}}{{if not .Active}}（廃止）{{end}}</option>{{end}}</select>
+<label>コード（部署コード／外部組織コード）</label><input type="text" name="code" value="{{.Data.Code}}" required>
+<label>親部署（自組織の部署のみ。階層がなければ「なし」）</label><select name="parent_id"><option value="0">なし（最上位）</option>{{$p:=.Data.ParentID}}{{range .Data.Parents}}<option value="{{.ID}}" {{if eq .ID $p}}selected{{end}}>{{.DisplayName}}{{if not .Active}}（廃止）{{end}}</option>{{end}}</select>
 <label>表示順</label><input type="number" name="sort_order" value="{{.Data.SortOrder}}">
 <label><input type="checkbox" name="active" value="1" {{if .Data.Active}}checked{{end}}> 有効（外すと廃止。過去案件には残り、新規割当には出ません）</label>
 <p><button class="btn" type="submit">保存する</button> <a class="btn sub" href="/admin/orgs">キャンセル</a></p></form></div>

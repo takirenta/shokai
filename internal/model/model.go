@@ -21,7 +21,7 @@ const (
 	DirectionOutgoing = "outgoing"
 	DirectionIncoming = "incoming"
 
-	CaseKindInternal         = "internal"          // 庁内照会
+	CaseKindInternal         = "internal"          // 組織内照会
 	CaseKindExternalIncoming = "external_incoming" // 外部からの受照会
 	CaseKindExternalOutgoing = "external_outgoing" // 外部への発照会（記録）
 
@@ -35,7 +35,7 @@ const (
 func CaseKindLabel(kind string) string {
 	switch kind {
 	case CaseKindInternal:
-		return "庁内照会"
+		return "組織内照会"
 	case CaseKindExternalIncoming:
 		return "外部からの受照会"
 	case CaseKindExternalOutgoing:
@@ -62,7 +62,7 @@ const (
 	// Incoming case statuses.
 	CaseNotStarted = "not_started" // 未着手
 	CaseInProgress = "in_progress" // 作成中
-	CaseInReview   = "in_review"   // 決裁中
+	CaseInReview   = "in_review"   // 承認手続き中
 	CaseAnswered   = "answered"    // 回答済
 )
 
@@ -92,7 +92,7 @@ const (
 	QuestionFree        = "free"         // 自由記述（長文）
 )
 
-// Organization is either an internal unit （部・課・係・出先など） or an
+// Organization is either an internal unit （部門・課・チーム・支店・拠点など） or an
 // external counterparty record. Only internal units hold accounts.
 type Organization struct {
 	ID        int64
@@ -117,7 +117,7 @@ func (o Organization) DisplayName() string {
 // and enforced on mutating routes; see internal/web/auth.go.
 const (
 	RoleAdmin  = "admin"  // 管理者
-	RoleStaff  = "staff"  // 職員
+	RoleStaff  = "staff"  // 利用者
 	RoleViewer = "viewer" // 閲覧者
 	// Legacy stored values; EffectiveRole maps all of them to staff.
 	RoleSender    = "sender"
@@ -140,7 +140,7 @@ func RoleLabel(role string) string {
 	case RoleAdmin:
 		return "管理者"
 	case RoleStaff:
-		return "職員"
+		return "利用者"
 	case RoleViewer:
 		return "閲覧者"
 	}
@@ -193,12 +193,13 @@ type Case struct {
 	UpdatedAt        time.Time
 
 	// C-02 fields (migration 0010).
-	Basis          string // 根拠（法令名・依頼文書名等）
-	DocNumber      string // 文書番号
+	Basis          string // 根拠・参考（任意。規程・契約・依頼文書・法令など）
+	DocNumber      string // 文書・依頼番号（任意）
 	SentDate       string // 発出日 "2006-01-02" or "" (not issued / unknown yet)
-	ApproverUserID int64  // 承認者； 0 = unassigned. A named reference
-	// only: the approval flow itself remains the status model
-	// （決裁中）, see migration 0010.
+	ApproverUserID int64  // 承認者（記録のみ）； 0 = unassigned. A named reference
+	// only: approval itself stays in the organization's existing
+	// systems; Shokai holds no approval route, and the status
+	// 承認手続き中 merely records that it is under way.
 
 	// Annual / periodic editions (migration 0012). 0 = unlinked.
 	PreviousCaseID int64
@@ -694,9 +695,9 @@ func CaseStatusLabel(direction, status string) string {
 		case CaseNotStarted:
 			return "受付"
 		case CaseInProgress:
-			return "庁内集約・作成中"
+			return "組織内集約・作成中"
 		case CaseInReview:
-			return "決裁中"
+			return "承認手続き中"
 		case CaseAnswered:
 			return "提出済"
 		}

@@ -10,6 +10,54 @@
     <div class="card">{{$c.Description}}</div>
     {{end}}
 
+    {{if .Data.Handoff}}{{$h := .Data.Handoff}}
+    <div class="card" data-handoff data-no-shortcuts>
+      <details>
+        <summary>連絡文をコピー（メール・Teams・Slack・LoGoチャット用）{{if $h.Reminder}} <span class="badge returned">催促対象 {{$h.Missing}}件</span>{{end}}</summary>
+        <p class="muted">Shokaiは送信しません。文面をコピーして、いつものメールやチャットに貼ってください。提出ファイル名・保存先・メモは文面に入りません。{{if not $h.ExternalOK}}この案件の文面は組織内向けの記録共有です。外部組織はログインできないので、案件ページのURLを外部へ送らないでください。{{end}}</p>
+        <label for="handoff-announcement">案内文</label>
+        <textarea class="copy-text" id="handoff-announcement" readonly>{{$h.Announcement}}</textarea>
+        <p><button class="btn small" type="button" data-copy-target="handoff-announcement">案内文をコピー</button>
+        <span class="muted" data-copy-status="handoff-announcement" aria-live="polite"></span></p>
+        {{if $h.Reminder}}
+        <label for="handoff-reminder">催促文（未提出・対応中の担当先つき）</label>
+        <textarea class="copy-text" id="handoff-reminder" readonly>{{$h.Reminder}}</textarea>
+        <p><button class="btn small" type="button" data-copy-target="handoff-reminder">催促文をコピー</button>
+        <span class="muted" data-copy-status="handoff-reminder" aria-live="polite"></span></p>
+        {{else}}
+        <p class="muted" data-handoff-no-reminder>催促対象はありません（未提出・対応中の担当先がないか、まだ発出していません）。</p>
+        {{end}}
+      </details>
+    </div>
+    <script>
+    // Copy buttons for the handoff texts: the async clipboard where
+    // it exists (secure contexts), otherwise select + execCommand,
+    // otherwise leave the text selected for a manual copy. The
+    // textareas are readonly but always selectable by hand.
+    (function () {
+      document.querySelectorAll("[data-copy-target]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          var id = b.getAttribute("data-copy-target");
+          var ta = document.getElementById(id);
+          var status = document.querySelector('[data-copy-status="' + id + '"]');
+          function done(ok) {
+            status.textContent = ok ? "コピーしました" : "選択しました。Ctrl/Cmd+Cでコピーしてください";
+          }
+          function fallback() {
+            ta.focus(); ta.select();
+            var ok = false;
+            try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+            done(ok);
+          }
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(ta.value).then(function () { done(true); }, fallback);
+          } else { fallback(); }
+        });
+      });
+    })();
+    </script>
+    {{end}}
+
     {{if $c.IsForm}}<h2>調査項目</h2>
     <div class="card">
       {{range $g := .Data.QuestionGroups}}
@@ -57,9 +105,9 @@
       {{end}}
     </div>
 
-    <h2>担当先ごとの状況</h2>{{if eq $c.Kind "external_outgoing"}}<p class="muted">外部機関はログインしません。電話・メールの質疑は下の職員コメントに記録し、返ってきた回答は代理入力します。</p>{{end}}
+    <h2>担当先ごとの状況</h2>{{if eq $c.Kind "external_outgoing"}}<p class="muted">外部組織はログインしません。電話・メールの質疑は下の担当者コメントに記録し、返ってきた回答は代理入力します。</p>{{end}}
     <table>
-      <tr><th>担当部署・外部機関</th><th>担当者</th><th>ステータス</th><th>回答日時</th><th>催促</th>{{if not $c.IsForm}}<th>最新の提出</th>{{end}}<th>操作</th></tr>
+      <tr><th>担当部署・外部組織</th><th>担当者</th><th>ステータス</th><th>回答日時</th><th>催促</th>{{if not $c.IsForm}}<th>最新の提出</th>{{end}}<th>操作</th></tr>
       {{range $recRow := .Data.Recipients}}
       <tr>
         <td>{{.OrgName}}{{if not .OrgActive}} <span class="badge returned">廃止</span>{{end}}</td>
@@ -211,7 +259,7 @@
       {{end}}
       <form method="post" action="/cases/{{$c.ID}}/comments">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <label>{{if eq $c.Kind "external_outgoing"}}職員メモ（電話・メールの質疑など）を追加{{else}}コメントを追加{{end}}（{{$.CurrentUser.Name}} として投稿）</label>
+        <label>{{if eq $c.Kind "external_outgoing"}}担当者メモ（電話・メールの質疑など）を追加{{else}}コメントを追加{{end}}（{{$.CurrentUser.Name}} として投稿）</label>
         <textarea name="body" style="min-height:64px"></textarea>
         <p><button class="btn" type="submit">投稿する</button></p>
       </form>
@@ -229,11 +277,11 @@
         <tr><th>発出元</th><td>{{$c.SenderOrgName}}</td></tr>
         <tr><th>取りまとめ部署</th><td>{{$c.OwnerOrgName}}</td></tr>
         <tr><th>担当者</th><td>{{if $c.OwnerName}}{{$c.OwnerName}}{{else}}－{{end}}</td></tr>
-        <tr><th>承認者</th><td>{{if $c.ApproverName}}{{$c.ApproverName}}{{else}}－{{end}}</td></tr>
-        <tr><th>文書番号</th><td>{{if $c.DocNumber}}{{$c.DocNumber}}{{else}}－{{end}}</td></tr>
-        <tr><th>根拠</th><td>{{if $c.Basis}}{{$c.Basis}}{{else}}－{{end}}</td></tr>
+        <tr><th>承認者（記録のみ）</th><td>{{if $c.ApproverName}}{{$c.ApproverName}}{{else}}－{{end}}</td></tr>
+        <tr><th>文書・依頼番号</th><td>{{if $c.DocNumber}}{{$c.DocNumber}}{{else}}－{{end}}</td></tr>
+        <tr><th>根拠・参考</th><td>{{if $c.Basis}}{{$c.Basis}}{{else}}－{{end}}</td></tr>
         <tr><th>発出日</th><td>{{if $c.SentDate}}{{$c.SentDate}}{{else}}－{{end}}</td></tr>
-        {{if $c.InternalDeadline}}<tr><th>庁内期限</th><td>{{$c.InternalDeadline}}</td></tr>{{end}}<tr><th>{{if eq $c.Kind "external_incoming"}}外部への提出期限{{else}}回答期限{{end}}</th><td>{{if $c.Deadline}}{{$c.Deadline}}{{else}}－{{end}}</td></tr>
+        {{if $c.InternalDeadline}}<tr><th>内部期限</th><td>{{$c.InternalDeadline}}</td></tr>{{end}}<tr><th>{{if eq $c.Kind "external_incoming"}}外部への提出期限{{else}}回答期限{{end}}</th><td>{{if $c.Deadline}}{{$c.Deadline}}{{else}}－{{end}}</td></tr>
         <tr><th>進捗</th><td>
           {{if $c.RecipientTotal}}
           <div class="progress"><div style="width: {{progress $c}}%"></div></div>
@@ -254,8 +302,8 @@
           <option value="closed">締切・完了</option>
           {{else}}
           <option value="not_started">受付</option>
-          <option value="in_progress">庁内集約・作成中</option>
-          <option value="in_review">決裁中</option>
+          <option value="in_progress">組織内集約・作成中</option>
+          <option value="in_review">承認手続き中</option>
           <option value="answered">提出済</option>
           {{end}}
         </select>
@@ -263,7 +311,7 @@
       </form>{{end}}
       {{if .Data.CanEdit}}
       <p><a data-shortcut="e" aria-keyshortcuts="e" class="btn sub" href="/cases/{{$c.ID}}/edit">案件を編集する</a></p>
-      <p class="muted">発出前のみ編集できます（件名・根拠・文書番号・調査項目・宛先など）。</p>
+      <p class="muted">発出前のみ編集できます（件名・根拠・文書／依頼番号・調査項目・宛先など）。</p>
       {{end}}
       {{if .Data.CanChangeDeadline}}
       <form method="post" action="/cases/{{$c.ID}}/deadline">
@@ -300,7 +348,7 @@
       {{if and .Data.CanDuplicate (not .Data.Next)}}
       <form method="post" action="/cases/{{$c.ID}}/next-edition"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
       <p><button class="btn" type="submit">次回分を作成</button></p></form>
-      <p class="muted">件名の年と回答期限を1年進め、調査項目・宛先・根拠・承認者を引き継ぎます。回答・コメント・質疑・添付・履歴は引き継ぎません。</p>{{end}}
+      <p class="muted">件名の年と回答期限を1年進め、調査項目・宛先・根拠・承認者（記録のみ）を引き継ぎます。回答・コメント・質疑・添付・履歴は引き継ぎません。</p>{{end}}
       {{if .Data.CanManagePeriodic}}
       <form method="post" action="/cases/{{$c.ID}}/periodic"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
       <label style="font-weight:normal"><input type="checkbox" name="is_periodic" value="1" {{if $c.IsPeriodic}}checked{{end}}> 毎年行う定期照会</label>

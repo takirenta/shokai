@@ -15,7 +15,7 @@
     <label>役割</label>
     <select name="role">
       <option value="admin" {{if eq .Data.Role "admin"}}selected{{end}}>管理者</option>
-      <option value="staff" {{if eq .Data.Role "staff"}}selected{{end}}>職員</option>
+      <option value="staff" {{if eq .Data.Role "staff"}}selected{{end}}>利用者</option>
       <option value="viewer" {{if eq .Data.Role "viewer"}}selected{{end}}>閲覧者</option>
     </select>
     <p class="muted">初期パスワードはシステムが自動生成し、作成後の画面で一度だけ表示されます。本人に安全な方法で伝え、初回ログイン時に変更してもらってください。</p>

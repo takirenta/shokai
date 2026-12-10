@@ -744,9 +744,9 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 		visible[c.ID] = true
 	}
 	rows := [][]string{
-		{"案件ID", "UID", "種類", "回答方法", "件名", "説明", "発出元", "取りまとめ部署", "担当者", "庁内期限", "回答・提出期限", "ステータス",
+		{"案件ID", "UID", "種類", "回答方法", "件名", "説明", "発出元", "取りまとめ部署", "担当者", "内部期限", "回答・提出期限", "ステータス",
 			"宛先数", "回答済・完了数", "作成日時", "更新日時",
-			"文書番号", "根拠", "発出日", "承認者", "定期照会", "前回案件ID", "シリーズID"},
+			"文書・依頼番号", "根拠・参考", "発出日", "承認者（記録）", "定期照会", "前回案件ID", "シリーズID"},
 	}
 	for _, c := range cases {
 		rows = append(rows, []string{
@@ -819,7 +819,7 @@ func (srv *Server) exportCaseAnswersCSV(w http.ResponseWriter, r *http.Request) 
 		user := currentUser(r)
 		all, _ := srv.store.ListSubmissionsForCase(id)
 		by := visibleSubmissions(c, recipients, all, user)
-		rows := [][]string{{"UID", "種類", "回答方法", "担当部署・外部機関", "ステータス", "版", "提出者", "提出日時", "代理登録", "メモ", "種別", "ファイル名・保存先", "表示名", "サイズ", "SHA-256"}}
+		rows := [][]string{{"UID", "種類", "回答方法", "担当部署・外部組織", "ステータス", "版", "提出者", "提出日時", "代理登録", "メモ", "種別", "ファイル名・保存先", "表示名", "サイズ", "SHA-256"}}
 		for _, rec := range recipients {
 			subs := by[rec.ID]
 			if len(subs) == 0 {
@@ -853,12 +853,12 @@ func (srv *Server) exportCaseAnswersCSV(w http.ResponseWriter, r *http.Request) 
 	var rows [][]string
 	var filename string
 	if long {
-		rows = append(rows, []string{"案件ID", "UID", "種類", "件名", "担当部署・外部機関", "区分", "入力方法", "ステータス", "回答日時",
+		rows = append(rows, []string{"案件ID", "UID", "種類", "件名", "担当部署・外部組織", "区分", "入力方法", "ステータス", "回答日時",
 			"項目番号", "項目名", "項目種別", "回答"})
 		for _, rcp := range recipients {
 			for _, q := range questions {
 				rows = append(rows, []string{
-					fmt.Sprint(c.ID), c.UID(), c.KindLabel(), c.Title, rcp.OrgName, rcp.OrgKind, map[bool]string{true: "職員による代理入力", false: "庁内入力"}[rcp.OrgKind == model.OrgKindExternal],
+					fmt.Sprint(c.ID), c.UID(), c.KindLabel(), c.Title, rcp.OrgName, rcp.OrgKind, map[bool]string{true: "担当者による代理入力", false: "組織内入力"}[rcp.OrgKind == model.OrgKindExternal],
 					model.RecipientStatusLabel(rcp.Status),
 					rcp.RespondedAt,
 					fmt.Sprint(q.Position),
@@ -870,13 +870,13 @@ func (srv *Server) exportCaseAnswersCSV(w http.ResponseWriter, r *http.Request) 
 		}
 		filename = fmt.Sprintf("shokai-case-%d-answers-long.csv", id)
 	} else {
-		header := []string{"UID", "種類", "担当部署・外部機関", "区分", "入力方法", "ステータス", "回答日時"}
+		header := []string{"UID", "種類", "担当部署・外部組織", "区分", "入力方法", "ステータス", "回答日時"}
 		for _, q := range questions {
 			header = append(header, fmt.Sprintf("%d. %s", q.Position, q.Label))
 		}
 		rows = append(rows, header)
 		for _, rcp := range recipients {
-			row := []string{c.UID(), c.KindLabel(), rcp.OrgName, rcp.OrgKind, map[bool]string{true: "職員による代理入力", false: "庁内入力"}[rcp.OrgKind == model.OrgKindExternal], model.RecipientStatusLabel(rcp.Status), rcp.RespondedAt}
+			row := []string{c.UID(), c.KindLabel(), rcp.OrgName, rcp.OrgKind, map[bool]string{true: "担当者による代理入力", false: "組織内入力"}[rcp.OrgKind == model.OrgKindExternal], model.RecipientStatusLabel(rcp.Status), rcp.RespondedAt}
 			for _, q := range questions {
 				row = append(row, values[rcp.ID][q.ID])
 			}

@@ -28,7 +28,7 @@
 <p class="muted">担当している案件はありません。</p>
 {{end}}
 
-<h2>承認待ち</h2>
+<h2>確認待ち・承認手続き中</h2>
 {{if .Pending}}
 <table>
   <tr><th>区分</th><th>件名</th><th>発出元</th><th>期限</th><th>内容</th></tr>
@@ -38,13 +38,13 @@
     <td><a data-kbd-item href="/cases/{{.Case.ID}}">{{.Case.Title}}</a><br><span class="uid">{{.Case.UID}}</span></td>
     <td>{{.Case.SenderOrgName}}</td>
     <td>{{if .Case.Deadline}}{{.Case.Deadline}}{{else}}－{{end}}</td>
-    <td>{{if eq .Case.Direction "outgoing"}}確認待ちの宛先 {{.Pending}} 件{{else}}決裁中{{end}}</td>
+    <td>{{if eq .Case.Direction "outgoing"}}確認待ちの宛先 {{.Pending}} 件{{else}}承認手続き中{{end}}</td>
   </tr>
   {{end}}
 </table>
-<p><a href="{{.ReviewURL}}">承認待ちを一覧で見る</a></p>
+<p><a href="{{.ReviewURL}}">確認待ち・承認手続き中を一覧で見る</a></p>
 {{else}}
-<p class="muted">承認待ちの案件はありません。</p>
+<p class="muted">確認待ち・承認手続き中の案件はありません。</p>
 {{end}}
 
 <h2>期限が近い・超過した案件</h2>

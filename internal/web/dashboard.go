@@ -9,7 +9,7 @@ import (
 )
 
 // Dashboard (S-02, as concretized by J-06): the post-login landing
-// page. Its parts are fixed — そろそろ定期照会 / 自分の担当案件 / 承認待ち /
+// page. Its parts are fixed — そろそろ定期照会 / 自分の担当案件 / 確認待ち・承認手続き中 /
 // 期限が近い・超過した案件 / 発照会の進捗要約 — with no free arrangement or
 // additional widgets. Every part is fed by visibility-scoped store
 // queries (dashboard.go in the store package), and every part links
@@ -53,7 +53,7 @@ func (srv *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	pending, err := srv.store.ListPendingApprovals(user.OrgID, user.ID)
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "承認待ち案件の取得に失敗しました")
+		fail(w, http.StatusInternalServerError, "確認待ち・承認手続き中の案件の取得に失敗しました")
 		return
 	}
 	deadlineCases, err := srv.store.ListDeadlineCases(user.OrgID, user.ID, soonLimit)

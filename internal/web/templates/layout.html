@@ -68,6 +68,22 @@
   .skip { position:absolute; left:-9999px; } .skip:focus { left:8px; top:8px; z-index:10; background:#fff; padding:8px; }
   dialog { max-width:560px; width:90%; } kbd { background:#eee; border:1px solid #bbb; padding:0 5px; border-radius:3px; }
   .prev-answer { background:#eef3f4; padding:8px 12px; white-space:pre-wrap; }
+  /* Fast creation / submission / handoff */
+  details { margin: 16px 0; }
+  details > summary { font-weight: bold; font-size: 14px; cursor: pointer; padding: 6px 0; }
+  fieldset { border: 1px solid #ddd; border-radius: 6px; margin: 14px 0; padding: 10px 14px; }
+  fieldset > legend { font-weight: bold; font-size: 14px; padding: 0 4px; }
+  input[type=search] { width: 100%; padding: 7px; font-size: 14px; box-sizing: border-box;
+    border: 1px solid #aaa; border-radius: 4px; }
+  .recipient-list { max-height: 260px; overflow-y: auto; border: 1px solid #eee; border-radius: 4px; padding: 6px 10px; }
+  .recipient-list label { font-weight: normal; margin: 4px 0; }
+  .picker-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+  .picker-controls input[type=search] { flex: 1 1 200px; width: auto; }
+  .dropzone { border: 2px dashed #8aa5ad; border-radius: 6px; padding: 16px; background: #fbfcfc; }
+  .dropzone.dragover { border-color: #1f4e5f; background: #eef3f4; }
+  .file-list { list-style: none; padding: 0; margin: 10px 0; }
+  .file-list li { display: flex; gap: 10px; align-items: center; padding: 4px 0; font-size: 14px; flex-wrap: wrap; }
+  textarea.copy-text { min-height: 170px; font-family: inherit; background: #fbfbf9; }
 </style>
 </head>
 <body>
@@ -150,6 +166,10 @@ document.addEventListener("keydown",function(e){
    if(f){e.preventDefault(); var b=f.querySelector("[data-primary-submit]"); if(f.requestSubmit)f.requestSubmit(b||undefined); else if(b)b.click();} return;}
  if(e.key==="Escape"){if(dlg.open){e.preventDefault();dlg.close();}else if(typing(e))e.target.blur(); return;}
  if(e.ctrlKey||e.metaKey||e.altKey||typing(e)||dlg.open)return;
+ /* Drop zones, pickers and copy blocks own their keys: a single
+    letter there must never navigate away. Ctrl/Cmd+Enter above
+    still submits, and Escape above still blurs inputs. */
+ if(e.target&&e.target.closest&&e.target.closest("[data-no-shortcuts]"))return;
  if(e.key==="?"){e.preventDefault();openHelp();return;}
  if(e.key==="/"){e.preventDefault();search();return;}
  if(e.key==="j"||e.key==="ArrowDown"){if(move(1))e.preventDefault();return;}

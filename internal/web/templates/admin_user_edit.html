@@ -15,7 +15,7 @@
     <label>役割</label>
     <select name="role">
       <option value="admin" {{if eq .Data.Role "admin"}}selected{{end}}>管理者</option>
-      <option value="staff" {{if eq .Data.Role "staff"}}selected{{end}}>職員</option>
+      <option value="staff" {{if eq .Data.Role "staff"}}selected{{end}}>利用者</option>
       <option value="viewer" {{if eq .Data.Role "viewer"}}selected{{end}}>閲覧者</option>
     </select>
     {{if .Data.Disabled}}<p class="muted">このアカウントは現在無効化されています。</p>{{end}}

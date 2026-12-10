@@ -59,7 +59,7 @@ func TestInternalDemoFlows(t *testing.T) {
 		t.Fatal("internal choices")
 	}
 	_, body = get(t, y, ts.URL+"/cases/new?kind=external_incoming")
-	if !strings.Contains(body, "担当部署（複数選択可）") || !strings.Contains(body, "庁内期限") {
+	if !strings.Contains(body, "担当部署（複数選択可）") || !strings.Contains(body, "内部期限") {
 		t.Fatal("incoming choices")
 	}
 	for _, path := range []string{"/dashboard", "/cases", "/board?kind=external_outgoing"} {
@@ -104,7 +104,7 @@ func TestInternalDemoFlows(t *testing.T) {
 		}
 	}
 	_, body = get(t, s, ts.URL+"/notifications")
-	if !strings.Contains(body, "庁内ペーパーレス") {
+	if !strings.Contains(body, "組織内ペーパーレス") {
 		t.Fatal("internal notification")
 	}
 	// Proxy: non-owner cannot see, owner entry is labelled/audited.
@@ -125,7 +125,7 @@ func TestInternalDemoFlows(t *testing.T) {
 	}
 	post(y, fmt.Sprintf("/cases/%d/recipients/%d/answer", ext.ID, city.ID), url.Values{"link_location": {"https://example.jp/PROXY-VALUE.xlsx"}, "note": {"メール受領"}})
 	_, body = get(t, y, fmt.Sprintf("%s/cases/%d", ts.URL, ext.ID))
-	if !strings.Contains(body, "職員が外部機関「みどり市」から受け取ったファイル・リンクを代理登録") || strings.Contains(body, "宛先別質疑") {
+	if !strings.Contains(body, "担当者が外部組織「みどり市」から受け取ったファイル・リンクを代理登録") || strings.Contains(body, "宛先別質疑") {
 		t.Fatal("proxy audit/no external QA")
 	}
 	_, body = get(t, y, ts.URL+"/export/all.json")

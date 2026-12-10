@@ -16,10 +16,10 @@
     <label>説明・依頼文</label>
     <textarea name="description">{{$c.Description}}</textarea>
 
-    <label>根拠（法令名・依頼文書名等）</label>
+    <label>根拠・参考（任意。規程・契約・依頼文書・法令など）</label>
     <input type="text" name="basis" value="{{$c.Basis}}">
 
-    <label>文書番号</label>
+    <label>文書・依頼番号（任意）</label>
     <input type="text" name="doc_number" value="{{$c.DocNumber}}">
 
     <label>発出日</label>
@@ -31,17 +31,18 @@
       {{range .Data.OrgUsers}}<option value="{{.ID}}" {{if eq .ID $c.OwnerUserID}}selected{{end}}>{{.Name}}</option>{{end}}
     </select>
 
-    <label>承認者</label>
+    <label>承認者（記録のみ）</label>
     <select name="approver_user_id">
       <option value="">（未設定）</option>
       {{range .Data.OrgUsers}}<option value="{{.ID}}" {{if eq .ID $c.ApproverUserID}}selected{{end}}>{{.Name}}</option>{{end}}
     </select>
+    <p class="muted">承認手続きは既存の仕組みで行ってください。Shokaiは承認の経路や順序を持たず、名前を記録するだけです。</p>
 
     <label style="font-weight:normal"><input type="checkbox" name="is_periodic" value="1" {{if $c.IsPeriodic}}checked{{end}}> 毎年行う定期照会</label>
     <label>回答期限</label>
     <input type="date" name="deadline" value="{{$c.Deadline}}">
 
-    {{if eq $c.Kind "external_incoming"}}<label>庁内期限</label><input type="date" name="internal_deadline" value="{{$c.InternalDeadline}}">{{end}}
+    {{if eq $c.Kind "external_incoming"}}<label>内部期限</label><input type="date" name="internal_deadline" value="{{$c.InternalDeadline}}">{{end}}
     <label>期限変更理由（期限を変更する場合のみ必須）</label>
     <input type="text" name="deadline_reason">
   </div>

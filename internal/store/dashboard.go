@@ -10,7 +10,7 @@ import "shokai/internal/model"
 
 // PendingCase is a case awaiting approval, with the number of
 // recipients still waiting for the sender's confirmation. The count
-// is only meaningful for outgoing cases; incoming cases in 決裁中
+// is only meaningful for outgoing cases; incoming cases in 承認手続き中
 // carry 0.
 type PendingCase struct {
 	Case    model.Case
@@ -50,7 +50,7 @@ func (s *Store) ListMyCases(orgID, userID int64) ([]model.Case, error) {
 //   - outgoing cases sent by the user's organization that have
 //     recipients in 回答済 / 確認中 — the sender's confirmation is
 //     the approval step of the 発照会 flow;
-//   - incoming cases in 決裁中 addressed to the user's organization
+//   - incoming cases in 承認手続き中 addressed to the user's organization
 //     — the internal approval before the answer goes out.
 //
 // Ordered by deadline (no-deadline last), then newest first.

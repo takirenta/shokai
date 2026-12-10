@@ -7,7 +7,7 @@
 
 {{if not $d.Case.IsForm}}
 <p class="muted">提出ファイル・リンクは取りまとめ部署と提出部署だけに表示されます。リンク先の内容は固定されません。Excelの自動読み取り・集計は今後の機能です。</p>
-<table><tr><th>担当部署・外部機関</th><th>ステータス</th><th>最新の提出</th><th>履歴</th></tr>
+<table><tr><th>担当部署・外部組織</th><th>ステータス</th><th>最新の提出</th><th>履歴</th></tr>
 {{range $rcp := $d.Recipients}}<tr>
 <td>{{$rcp.OrgName}}</td><td><span class="badge {{$rcp.Status}}">{{recipientLabel $rcp.Status}}</span></td>
 <td>{{with index $d.LatestSubmissions $rcp.ID}}<strong>第{{.Version}}版</strong>{{if .Proxy}} <span class="badge">代理登録</span>{{end}}<br>{{.SubmittedByName}}／{{.CreatedAt.Format "2006-01-02 15:04"}}

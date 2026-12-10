@@ -1,67 +1,54 @@
 {{define "content"}}
 <h1>案件を作成</h1>
 {{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
-<form data-primary-form method="post" action="/cases">
+<form data-primary-form method="post" action="/cases" enctype="multipart/form-data">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <div class="card">
     <label>案件の種類</label>
-    <p><a class="btn sub small" href="/cases/new?kind=internal">庁内照会</a> <a class="btn sub small" href="/cases/new?kind=external_incoming">外部からの受照会</a> <a class="btn sub small" href="/cases/new?kind=external_outgoing">外部への発照会（記録）</a></p>
+    <p><a class="btn sub small" href="/cases/new?kind=internal">組織内照会</a> <a class="btn sub small" href="/cases/new?kind=external_incoming">外部からの受照会</a> <a class="btn sub small" href="/cases/new?kind=external_outgoing">外部への発照会（記録）</a></p>
     <input type="hidden" name="kind" value="{{.Data.Kind}}">
-    {{if eq .Data.Kind "internal"}}<p><strong>庁内照会</strong>：自組織の部署へ出し、担当部署の職員がShokaiで回答します。</p>{{end}}
-    {{if eq .Data.Kind "external_incoming"}}<p><strong>外部からの受照会</strong>：外部機関からの照会を登録し、複数の部署で分担します。あなたの部署が取りまとめます。</p>{{end}}
-    {{if eq .Data.Kind "external_outgoing"}}<p><strong>外部への発照会（記録）</strong>：外部機関はログインしません。発出・催促・受領を記録し、返ってきた回答は職員が代理入力できます。</p>{{end}}
+    {{if eq .Data.Kind "internal"}}<p><strong>組織内照会</strong>：自組織の部署（部門・課・チーム・支店・拠点など）へ出し、担当部署の担当者がShokaiで回答します。</p>{{end}}
+    {{if eq .Data.Kind "external_incoming"}}<p><strong>外部からの受照会</strong>：外部組織からの照会を登録し、複数の部署（部門・課・チーム・支店・拠点など）で分担します。あなたの部署が取りまとめます。</p>{{end}}
+    {{if eq .Data.Kind "external_outgoing"}}<p><strong>外部への発照会（記録）</strong>：外部組織はログインしません。発出・催促・受領を記録し、返ってきた回答は担当者が代理入力できます。</p>{{end}}
 
     <label>回答方法</label>
     <label style="font-weight:normal"><input type="radio" name="response_method" value="file" checked> ファイル・リンク提出（標準）</label>
-    <p class="muted">既存のExcel・Word・PDF様式で回収します。様式・原本は作成後に案件詳細へ添付してください。保存先リンクも提出できますが、リンク先の内容は固定されません。</p>
+    <p class="muted">既存のExcel・Word・PDF様式で回収します。様式・原本はこの画面で添付できます。保存先リンクも提出できますが、リンク先の内容は固定されません。</p>
     <label style="font-weight:normal"><input type="radio" name="response_method" value="form"> 画面入力（定型・自動集計向け）</label>
     <p class="muted">項目が少なく、毎回同じ数値を自動集計したい場合だけ選びます。</p>
 
     <label>件名 *</label>
     <input type="text" name="title" required>
 
-    <label>説明・依頼文</label>
-    <textarea name="description"></textarea>
-
-    <label>根拠（法令名・依頼文書名等）</label>
-    <input type="text" name="basis">
-
-    <label>文書番号</label>
-    <input type="text" name="doc_number">
-
-    <label>発出日（受照会の場合は発出元の発出日。発照会で未入力のまま発出する場合は当日が記録されます）</label>
-    <input type="date" name="sent_date">
-
-    <label>担当者</label>
-    <select name="owner_user_id">
-      {{range .Data.OrgUsers}}<option value="{{.ID}}" {{if eq .ID $.CurrentUser.ID}}selected{{end}}>{{.Name}}</option>{{end}}
-    </select>
-
-    <label>承認者</label>
-    <select name="approver_user_id">
-      <option value="">（未設定）</option>
-      {{range .Data.OrgUsers}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
-    </select>
-
-    <label style="font-weight:normal"><input type="checkbox" name="is_periodic" value="1"> 毎年行う定期照会</label>
     <label>{{if eq .Data.Kind "external_incoming"}}外部への提出期限{{else}}回答期限{{end}}</label>
     <input type="date" name="deadline">
-    {{if eq .Data.Kind "external_incoming"}}<label>庁内期限（各部署から取りまとめる期限）</label><input type="date" name="internal_deadline">{{end}}
+    {{if eq .Data.Kind "external_incoming"}}<label>内部期限（各部署から取りまとめる期限）</label><input type="date" name="internal_deadline">{{end}}
 
     {{if eq .Data.Kind "external_incoming"}}
-      <label>発出元の外部機関</label>
-      <select name="sender_org_id">{{range .Data.ExternalOrgs}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
-      <label>担当部署（複数選択可）</label>
-      {{range .Data.InternalUnits}}<div><label style="font-weight:normal"><input type="checkbox" name="recipient_org_id" value="{{.ID}}"> {{.DisplayName}}</label></div>{{end}}
-    {{else if eq .Data.Kind "external_outgoing"}}
-      <label>外部の宛先（複数選択可）</label>
-      {{range .Data.ExternalOrgs}}<div><label style="font-weight:normal"><input type="checkbox" name="recipient_org_id" value="{{.ID}}"> {{.Name}}</label></div>{{end}}
-      <label style="font-weight:normal"><input type="checkbox" name="as_draft" value="1"> 下書きとして保存する</label>
-    {{else}}
-      <label>庁内の宛先部署（複数選択可）</label>
-      {{$me:=.Data.CurrentOrgID}}{{range .Data.InternalUnits}}{{if ne .ID $me}}<div><label style="font-weight:normal"><input type="checkbox" name="recipient_org_id" value="{{.ID}}"> {{.DisplayName}}</label></div>{{end}}{{end}}
-      <label style="font-weight:normal"><input type="checkbox" name="as_draft" value="1"> 下書きとして保存する</label>
+    <label>発出元の外部組織</label>
+    <select name="sender_org_id">{{range .Data.ExternalOrgs}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
     {{end}}
+
+    <fieldset data-recipient-picker data-no-shortcuts>
+      <legend>{{.Data.RecipientLabel}}</legend>
+      <div class="picker-controls" data-recipient-controls hidden>
+        <input type="search" data-recipient-search placeholder="名前・コードで絞り込む" aria-label="宛先を名前・コードで絞り込む">
+        <button class="btn small sub" type="button" data-recipient-select-visible>表示中をすべて選択</button>
+        <button class="btn small sub" type="button" data-recipient-clear>選択を解除</button>
+        <span class="muted" data-recipient-count aria-live="polite"></span>
+      </div>
+      <div class="recipient-list" data-recipient-list>
+      {{range .Data.RecipientOptions}}<div data-recipient-item data-search-text="{{.DisplayName}} {{.Code}}"><label><input type="checkbox" name="recipient_org_id" value="{{.ID}}"> {{.DisplayName}} <span class="muted">{{.Code}}</span></label></div>{{else}}<p class="muted">選べる宛先がありません。管理者に部署・外部組織の登録を依頼してください。</p>{{end}}
+      </div>
+    </fieldset>
+
+    <label>様式・原本・参考資料（任意、複数可、10件まで、各20MBまで）</label>
+    <input type="file" name="template_files" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.csv,.png,.jpg,.jpeg,.gif">
+    <p class="muted">PDF・Office文書・テキスト・画像。作成と同時に案件へ添付されます。登録できないファイルがある場合は、案件を作らずに知らせます。</p>
+
+    <label>依頼文・説明</label>
+    <textarea name="description"></textarea>
+    <p class="muted">案件ページと、コピー用連絡文にそのまま入ります。</p>
   </div>
 
   <div id="question-builder" hidden><h2>調査項目</h2>
@@ -71,12 +58,42 @@
     <p class="muted">項目名を入力した行だけが登録されます。選択肢は1行に1つずつ入力してください。</p>
   </div></div>
 
-  <p><button class="btn" type="submit">作成する</button></p>
+  <div class="card">
+    <details data-optional-fields>
+      <summary>任意項目（根拠・番号・発出日・担当者・承認者・定期照会）</summary>
+      <label>根拠・参考（任意。規程・契約・依頼文書・法令など）</label>
+      <input type="text" name="basis">
+
+      <label>文書・依頼番号（任意）</label>
+      <input type="text" name="doc_number">
+
+      <label>発出日（受照会の場合は発出元の発出日。発照会で未入力のまま発出する場合は当日が記録されます）</label>
+      <input type="date" name="sent_date">
+
+      <label>担当者</label>
+      <select name="owner_user_id">
+        {{range .Data.OrgUsers}}<option value="{{.ID}}" {{if eq .ID $.CurrentUser.ID}}selected{{end}}>{{.Name}}</option>{{end}}
+      </select>
+
+      <label>承認者（記録のみ）</label>
+      <select name="approver_user_id">
+        <option value="">（未設定）</option>
+        {{range .Data.OrgUsers}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+      </select>
+      <p class="muted">承認手続きは既存の仕組みで行ってください。Shokaiは承認の経路や順序を持たず、名前を記録するだけです。</p>
+
+      <label style="font-weight:normal"><input type="checkbox" name="is_periodic" value="1"> 毎年行う定期照会</label>
+    </details>
+
+    {{if ne .Data.Kind "external_incoming"}}<label style="font-weight:normal"><input type="checkbox" name="as_draft" value="1"> 下書きとして保存する（まだ発出しません）</label>{{end}}
+    <p><button class="btn" data-primary-submit type="submit">作成する</button></p>
+  </div>
 </form>
 
 <script>
-// Plain DOM scripting (no framework): build 5 question rows and
-// toggle sender/recipient blocks by direction.
+// Plain DOM scripting (no framework): build 5 question rows, toggle
+// the question builder by response method, and run the recipient
+// picker. Without JavaScript the checkboxes are all simply there.
 (function () {
   var types = [["text","短文"],["number","数値"],["amount","金額"],["select","単一選択"],["select_multi","複数選択"],["date","日付"],["free","自由記述"]];
   var wrap = document.getElementById("questions");
@@ -112,6 +129,40 @@
   }
   function toggle(){document.getElementById("question-builder").hidden=document.querySelector('input[name="response_method"]:checked').value!=="form";}
   document.querySelectorAll('input[name="response_method"]').forEach(function(x){x.addEventListener("change",toggle);}); toggle();
+
+  var picker = document.querySelector("[data-recipient-picker]");
+  if (!picker) return;
+  var controls = picker.querySelector("[data-recipient-controls]");
+  var search = picker.querySelector("[data-recipient-search]");
+  var count = picker.querySelector("[data-recipient-count]");
+  var items = Array.prototype.slice.call(picker.querySelectorAll("[data-recipient-item]"));
+  function box(item) { return item.querySelector('input[type="checkbox"]'); }
+  function norm(s) { return (s || "").normalize("NFKC").toLowerCase(); }
+  function refresh() {
+    var selected = items.filter(function (x) { return box(x).checked; }).length;
+    var visible = items.filter(function (x) { return !x.hidden; }).length;
+    count.textContent = selected + "件選択中" + (visible !== items.length ? "（表示中 " + visible + "件）" : "");
+  }
+  search.addEventListener("input", function () {
+    var q = norm(search.value).trim();
+    items.forEach(function (x) {
+      x.hidden = q !== "" && norm(x.getAttribute("data-search-text")).indexOf(q) < 0;
+    });
+    refresh();
+  });
+  // Enter in the filter must not submit the case.
+  search.addEventListener("keydown", function (e) { if (e.key === "Enter") e.preventDefault(); });
+  picker.querySelector("[data-recipient-select-visible]").addEventListener("click", function () {
+    items.forEach(function (x) { if (!x.hidden) box(x).checked = true; });
+    refresh();
+  });
+  picker.querySelector("[data-recipient-clear]").addEventListener("click", function () {
+    items.forEach(function (x) { box(x).checked = false; });
+    refresh();
+  });
+  items.forEach(function (x) { box(x).addEventListener("change", refresh); });
+  controls.hidden = false;
+  refresh();
 })();
 </script>
 {{end}}

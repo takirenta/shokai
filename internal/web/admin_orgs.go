@@ -40,7 +40,7 @@ func (srv *Server) adminListOrgs(w http.ResponseWriter, r *http.Request) {
 			data.Internal = append(data.Internal, o)
 		}
 	}
-	srv.render(w, r, "admin_orgs.html", "部署・外部機関管理", data)
+	srv.render(w, r, "admin_orgs.html", "部署・外部組織管理", data)
 }
 
 type adminOrgsData struct{ Orgs, Internal, External []store.OrganizationSummary }
@@ -65,7 +65,7 @@ func (srv *Server) adminNewOrgForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind := r.URL.Query().Get("kind")
-	srv.render(w, r, "admin_org_form.html", "部署・外部機関を作成", srv.orgForm(adminOrgFormData{Heading: "部署・外部機関を作成", Action: "/admin/orgs", Kind: kind, Active: true}))
+	srv.render(w, r, "admin_org_form.html", "部署・外部組織を作成", srv.orgForm(adminOrgFormData{Heading: "部署・外部組織を作成", Action: "/admin/orgs", Kind: kind, Active: true}))
 }
 
 // validateOrgForm applies the create/edit shared validation.
@@ -94,7 +94,7 @@ func (srv *Server) adminCreateOrg(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "フォームの解析に失敗しました")
 		return
 	}
-	form := srv.orgForm(parseOrgForm(r, adminOrgFormData{Heading: "部署・外部機関を作成", Action: "/admin/orgs"}))
+	form := srv.orgForm(parseOrgForm(r, adminOrgFormData{Heading: "部署・外部組織を作成", Action: "/admin/orgs"}))
 	if msg := srv.validateOrgForm(form.Name, form.Code, 0); msg != "" {
 		form.Error = msg
 		srv.render(w, r, "admin_org_form.html", "組織を作成", form)
@@ -135,7 +135,7 @@ func (srv *Server) adminEditOrgForm(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	srv.render(w, r, "admin_org_form.html", "部署・外部機関を編集", srv.orgForm(adminOrgFormData{Heading: "部署・外部機関を編集", Action: fmt.Sprintf("/admin/orgs/%d", org.ID), Name: org.Name, Code: org.Code, Kind: org.Kind, ParentID: org.ParentID, SortOrder: org.SortOrder, Active: org.Active}))
+	srv.render(w, r, "admin_org_form.html", "部署・外部組織を編集", srv.orgForm(adminOrgFormData{Heading: "部署・外部組織を編集", Action: fmt.Sprintf("/admin/orgs/%d", org.ID), Name: org.Name, Code: org.Code, Kind: org.Kind, ParentID: org.ParentID, SortOrder: org.SortOrder, Active: org.Active}))
 }
 
 // adminUpdateOrg handles POST /admin/orgs/{id}.
@@ -152,7 +152,7 @@ func (srv *Server) adminUpdateOrg(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "フォームの解析に失敗しました")
 		return
 	}
-	form := srv.orgForm(parseOrgForm(r, adminOrgFormData{Heading: "部署・外部機関を編集", Action: fmt.Sprintf("/admin/orgs/%d", org.ID)}))
+	form := srv.orgForm(parseOrgForm(r, adminOrgFormData{Heading: "部署・外部組織を編集", Action: fmt.Sprintf("/admin/orgs/%d", org.ID)}))
 	if msg := srv.validateOrgForm(form.Name, form.Code, org.ID); msg != "" {
 		form.Error = msg
 		srv.render(w, r, "admin_org_form.html", "組織を編集", form)

@@ -108,7 +108,7 @@ const terminalCaseStatuses = `('closed', 'answered')`
 // CaseFilter carries the case-list conditions of S-01: direction,
 // title keyword, status, owner, and deadline state. Deadline is "",
 // "overdue" or "soon"; Review selects cases awaiting the user's
-// side's approval （承認待ち， the same predicate as the dashboard's
+// side's approval （確認待ち・承認手続き中， the same predicate as the dashboard's
 // approval part, J-06). Today and SoonLimit are ISO dates
 // ("2006-01-02") bounding the deadline conditions; they are part of
 // the filter so stored queries stay deterministic for the caller.
@@ -129,7 +129,7 @@ type CaseFilter struct {
 //   - outgoing cases sent by the user's organization with at least
 //     one recipient in 回答済 (answered) or 確認中 (reviewing) — the
 //     sender's confirmation is the approval step of the 発照会 flow;
-//   - incoming cases in 決裁中 (in_review) addressed to the user's
+//   - incoming cases in 承認手続き中 (in_review) addressed to the user's
 //     organization — the internal approval before answering.
 //
 // Arguments: orgID, orgID.

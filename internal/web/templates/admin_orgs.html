@@ -1,11 +1,11 @@
 {{define "content"}}
-<h1>部署・外部機関管理</h1>
-<p class="muted">ログインできるのは自組織の職員だけです。外部機関は相手先の記録で、アカウントは作りません。</p>
-<h2>自組織の部署</h2><p><a class="btn small" href="/admin/orgs/new?kind=internal">部署を作成</a></p>
+<h1>部署・外部組織管理</h1>
+<p class="muted">ログインできるのは自組織の利用者だけです。外部組織は相手先の記録で、アカウントは作りません。</p>
+<h2>自組織の部署（部門・課・チーム・支店・拠点など）</h2><p><a class="btn small" href="/admin/orgs/new?kind=internal">部署を作成</a></p>
 <table><tr><th>部署（階層）</th><th>部署コード</th><th>状態</th><th>利用者数</th><th>案件</th><th>操作</th></tr>
 {{range .Data.Internal}}<tr><td>{{.DisplayName}}</td><td>{{.Code}}</td><td>{{if .Active}}有効{{else}}廃止{{end}}</td><td>{{.UserCount}}</td><td>{{.SentCount}}／{{.ReceivedCount}}</td><td><a class="btn sub small" href="/admin/orgs/{{.ID}}/edit">編集</a></td></tr>{{else}}<tr><td colspan="6">部署がありません。</td></tr>{{end}}</table>
 <form method="post" action="/admin/orgs/import" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><label>部署CSV（code,name,parent_code,sort_order,active）</label><input type="file" name="file" accept=".csv" required><button class="btn small sub" type="submit">取り込む</button></form>
-<h2>外部機関マスタ</h2><p><a class="btn small" href="/admin/orgs/new?kind=external">外部機関を作成</a></p>
-<table><tr><th>外部機関名</th><th>外部機関コード</th><th>状態</th><th>案件</th><th>操作</th></tr>
-{{range .Data.External}}<tr><td>{{.Name}}</td><td>{{.Code}}</td><td>{{if .Active}}有効{{else}}無効{{end}}</td><td>{{.SentCount}}／{{.ReceivedCount}}</td><td><a class="btn sub small" href="/admin/orgs/{{.ID}}/edit">編集</a></td></tr>{{else}}<tr><td colspan="5">外部機関がありません。</td></tr>{{end}}</table>
+<h2>外部組織マスタ</h2><p><a class="btn small" href="/admin/orgs/new?kind=external">外部組織を作成</a></p>
+<table><tr><th>外部組織名</th><th>外部組織コード</th><th>状態</th><th>案件</th><th>操作</th></tr>
+{{range .Data.External}}<tr><td>{{.Name}}</td><td>{{.Code}}</td><td>{{if .Active}}有効{{else}}無効{{end}}</td><td>{{.SentCount}}／{{.ReceivedCount}}</td><td><a class="btn sub small" href="/admin/orgs/{{.ID}}/edit">編集</a></td></tr>{{else}}<tr><td colspan="5">外部組織がありません。</td></tr>{{end}}</table>
 {{end}}

@@ -2,13 +2,13 @@
 {{$d := .Data}}
 <h1>回答入力：{{$d.Case.Title}}</h1>
 <p><span class="uid">{{$d.Case.UID}}</span></p>
-<p>{{if $d.Proxy}}外部機関（職員による代理入力）{{else}}担当部署{{end}}：<strong>{{$d.Recipient.OrgName}}</strong>
+<p>{{if $d.Proxy}}外部組織（担当者による代理入力）{{else}}担当部署{{end}}：<strong>{{$d.Recipient.OrgName}}</strong>
    ／ 現在のステータス：<span class="badge {{$d.Recipient.Status}}">{{recipientLabel $d.Recipient.Status}}</span>
    {{if $d.Case.Deadline}}／ 回答期限：{{$d.Case.Deadline}}{{end}}</p>
-{{if $d.Proxy}}<p class="card"><strong>代理入力です。</strong>外部機関はログインしていません。メール・文書で受け取った回答を職員が転記し、入力した職員と代理入力であることが履歴に残ります。</p>{{end}}
+{{if $d.Proxy}}<p class="card"><strong>代理入力です。</strong>外部組織はログインしていません。メール・文書で受け取った回答を担当者が転記し、入力した担当者と代理入力であることが履歴に残ります。</p>{{end}}
 {{if $d.Case.Description}}<div class="card">{{$d.Case.Description}}</div>{{end}}
 
-{{if $d.Drafts}}<p class="card">未提出の下書きがあります。下書きは提出するまで<strong>担当部署の職員だけ</strong>が閲覧でき、発出元には提出済みの回答（あれば）が表示され続けます。</p>{{end}}
+{{if $d.Drafts}}<p class="card">未提出の下書きがあります。下書きは提出するまで<strong>担当部署の担当者だけ</strong>が閲覧でき、発出元には提出済みの回答（あれば）が表示され続けます。</p>{{end}}
 
 {{if $d.FormError}}<p class="error">{{$d.FormError}}</p>{{end}}
 

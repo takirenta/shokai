@@ -139,7 +139,7 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 				present++
 			}
 		}
-		if present > 10 {
+		if present > maxUploadFilesPerRequest {
 			fail(w, http.StatusBadRequest, "1回に提出できるファイルは10件までです")
 			return
 		}
@@ -194,7 +194,7 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 	// watchers and other recipients, submitted filenames/links are not.
 	text := fmt.Sprintf("%s がファイル・リンクを提出（第%d版）", data.Recipient.OrgName, sub.Version)
 	if data.Proxy {
-		text = fmt.Sprintf("職員が外部機関「%s」から受け取ったファイル・リンクを代理登録（第%d版）", data.Recipient.OrgName, sub.Version)
+		text = fmt.Sprintf("担当者が外部組織「%s」から受け取ったファイル・リンクを代理登録（第%d版）", data.Recipient.OrgName, sub.Version)
 	}
 	_ = srv.store.Audit(user.ID, "recipient.submission", "case", data.Case.ID, text)
 	if !data.Proxy {
@@ -273,7 +273,7 @@ func (srv *Server) downloadSubmissionsZIP(w http.ResponseWriter, r *http.Request
 	byRec := visibleSubmissions(c, recipients, all, user)
 	var manifest bytes.Buffer
 	mw := csv.NewWriter(&manifest)
-	_ = mw.Write([]string{"UID", "担当部署・外部機関", "ステータス", "最新版", "提出者", "提出日時", "代理登録", "種別", "ファイル名・保存先", "表示名", "SHA-256", "ZIP内パス"})
+	_ = mw.Write([]string{"UID", "担当部署・外部組織", "ステータス", "最新版", "提出者", "提出日時", "代理登録", "種別", "ファイル名・保存先", "表示名", "SHA-256", "ZIP内パス"})
 	type item struct{ name, path string }
 	var items []item
 	for _, rec := range recipients {
