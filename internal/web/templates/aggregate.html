@@ -1,10 +1,27 @@
 {{define "content"}}
 {{$d := .Data}}
-<h1>集計：{{$d.Case.Title}}</h1>
+<h1>{{if $d.Case.IsForm}}集計{{else}}提出物一覧{{end}}：{{$d.Case.Title}}</h1>
 <p><span class="uid">{{$d.Case.UID}}</span></p>
 <p><a href="/cases/{{$d.Case.ID}}">← 案件詳細に戻る</a>
-{{if $d.Previous}} ／ <a data-shortcut="p" aria-keyshortcuts="p" href="/cases/{{$d.Previous.ID}}/aggregate">前回分の集計（{{$d.Previous.Title}}）</a> <span class="uid">{{$d.Previous.UID}}</span>{{end}}</p>
+{{if $d.Previous}} ／ <a data-shortcut="p" aria-keyshortcuts="p" href="/cases/{{$d.Previous.ID}}/aggregate">前回分（{{$d.Previous.Title}}）</a> <span class="uid">{{$d.Previous.UID}}</span>{{end}}</p>
 
+{{if not $d.Case.IsForm}}
+<p class="muted">提出ファイル・リンクは取りまとめ部署と提出部署だけに表示されます。リンク先の内容は固定されません。Excelの自動読み取り・集計は今後の機能です。</p>
+<table><tr><th>担当部署・外部機関</th><th>ステータス</th><th>最新の提出</th><th>履歴</th></tr>
+{{range $rcp := $d.Recipients}}<tr>
+<td>{{$rcp.OrgName}}</td><td><span class="badge {{$rcp.Status}}">{{recipientLabel $rcp.Status}}</span></td>
+<td>{{with index $d.LatestSubmissions $rcp.ID}}<strong>第{{.Version}}版</strong>{{if .Proxy}} <span class="badge">代理登録</span>{{end}}<br>{{.SubmittedByName}}／{{.CreatedAt.Format "2006-01-02 15:04"}}
+{{if .Note}}<br>{{.Note}}{{end}}
+{{range .Files}}<br><a href="/cases/{{$d.Case.ID}}/recipients/{{$rcp.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}／SHA-256 {{.SHA256}}</span>{{end}}
+{{range .Links}}<br>{{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}}{{end}}
+{{else}}<span class="muted">未提出、または表示権限がありません</span>{{end}}</td>
+<td>{{range index $d.Submissions $rcp.ID}}第{{.Version}}版（{{.CreatedAt.Format "2006-01-02 15:04"}}）<br>{{end}}</td>
+</tr>{{end}}</table>
+<h2>エクスポート</h2><p>
+{{if $d.CanDownloadZIP}}<a class="btn" href="/cases/{{$d.Case.ID}}/export/submissions.zip">最新提出ファイルZIP（リンク一覧付き）</a>{{end}}
+<a class="btn sub" href="/cases/{{$d.Case.ID}}/export/answers.csv">提出状況CSV</a>
+<a class="btn sub" href="/cases/{{$d.Case.ID}}/export/package.json">案件パッケージJSON</a></p>
+{{else}}
 <h2>回答一覧</h2>
 <table>
   <tr>
@@ -56,4 +73,5 @@
   <a class="btn sub" href="/cases/{{$d.Case.ID}}/export/answers.csv?enc=sjis">回答CSV（Shift_JIS）</a>
   <a class="btn sub" href="/cases/{{$d.Case.ID}}/export/package.json">案件パッケージJSON</a>
 </p>
+{{end}}
 {{end}}

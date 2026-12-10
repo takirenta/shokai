@@ -57,7 +57,7 @@ func (s *Store) DuplicateCase(srcID, ownerUserID int64) (int64, error) {
 		// designation. The 文書番号 and 発出日 belong to the original
 		// issuance — the copy gets its own when it is issued — so
 		// they start empty.
-		Basis:          src.Basis,
+		ResponseMethod: src.ResponseMethod, Basis: src.Basis,
 		ApproverUserID: src.ApproverUserID,
 	})
 }

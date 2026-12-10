@@ -75,7 +75,7 @@ func New(st *store.Store) (*Server, error) {
 	pages := []string{
 		"dashboard.html",
 		"cases.html", "board.html", "case_new.html", "case_detail.html", "case_edit.html",
-		"answer.html", "aggregate.html", "audit.html", "password.html", "reminders.html",
+		"answer.html", "submission.html", "aggregate.html", "audit.html", "password.html", "reminders.html",
 		"notifications.html",
 		"admin_users.html", "admin_user_new.html", "admin_user_created.html", "admin_user_edit.html",
 		"admin_orgs.html", "admin_org_form.html",
@@ -149,6 +149,8 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /cases/{id}/watchers/{uid}/remove", srv.removeWatcher)
 	mux.HandleFunc("GET /cases/{id}/recipients/{rid}/answer", srv.answerForm)
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/answer", srv.submitAnswer)
+	mux.HandleFunc("GET /cases/{id}/recipients/{rid}/submission-files/{fid}/download", srv.downloadSubmissionFile)
+	mux.HandleFunc("GET /cases/{id}/export/submissions.zip", srv.downloadSubmissionsZIP)
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/status", srv.updateRecipientStatus)
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/remind", srv.remindRecipient)
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/assign", srv.assignRecipient)

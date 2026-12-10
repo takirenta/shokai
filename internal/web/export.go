@@ -31,7 +31,7 @@ import (
 
 // exportFormatVersion is the version of the JSON export formats
 // produced by this file. Bump it when the shape changes.
-const exportFormatVersion = 3
+const exportFormatVersion = 4
 
 // jst is used for human-facing CSV timestamps. Japan has no DST, so
 // a fixed zone is exact and avoids a tzdata dependency.
@@ -91,6 +91,8 @@ type caseJSON struct {
 	OwnerOrgName     string `json:"owner_org_name"`
 	SenderOrgKind    string `json:"sender_org_kind"`
 	InternalDeadline string `json:"internal_deadline"`
+	ResponseMethod   string `json:"response_method"`
+	ResponseLabel    string `json:"response_method_label"`
 	Title            string `json:"title"`
 	Description      string `json:"description"`
 	SenderOrgID      int64  `json:"sender_org_id"`
@@ -192,6 +194,54 @@ func toAttachmentJSON(a model.Attachment) attachmentJSON {
 	}
 }
 
+type submissionFileJSON struct {
+	ID          int64  `json:"id"`
+	FileName    string `json:"file_name"`
+	ContentType string `json:"content_type"`
+	Size        int64  `json:"size"`
+	StorageName string `json:"storage_name"`
+	SHA256      string `json:"sha256"`
+}
+type submissionLinkJSON struct {
+	ID             int64  `json:"id"`
+	Location       string `json:"location"`
+	Label          string `json:"label"`
+	ContentsFrozen bool   `json:"contents_frozen"`
+}
+type submissionJSON struct {
+	ID              int64                `json:"id"`
+	CaseRecipientID int64                `json:"case_recipient_id"`
+	Version         int                  `json:"version"`
+	SubmittedBy     int64                `json:"submitted_by_user_id"`
+	SubmittedByName string               `json:"submitted_by_name"`
+	Note            string               `json:"note"`
+	Proxy           bool                 `json:"proxy"`
+	CreatedAt       string               `json:"created_at"`
+	Files           []submissionFileJSON `json:"files"`
+	Links           []submissionLinkJSON `json:"links"`
+}
+
+func toSubmissionJSON(v model.Submission) submissionJSON {
+	out := submissionJSON{ID: v.ID, CaseRecipientID: v.CaseRecipientID, Version: v.Version, SubmittedBy: v.SubmittedBy, SubmittedByName: v.SubmittedByName, Note: v.Note, Proxy: v.Proxy, CreatedAt: formatTimeJSON(v.CreatedAt), Files: []submissionFileJSON{}, Links: []submissionLinkJSON{}}
+	for _, f := range v.Files {
+		out.Files = append(out.Files, submissionFileJSON{f.ID, f.FileName, f.ContentType, f.Size, f.StorageName, f.SHA256})
+	}
+	for _, l := range v.Links {
+		out.Links = append(out.Links, submissionLinkJSON{l.ID, l.Location, l.Label, false})
+	}
+	return out
+}
+func submissionJSONs(c model.Case, recipients []model.Recipient, all []model.Submission, user model.User) []submissionJSON {
+	out := []submissionJSON{}
+	by := visibleSubmissions(c, recipients, all, user)
+	for _, rec := range recipients {
+		for _, v := range by[rec.ID] {
+			out = append(out, toSubmissionJSON(v))
+		}
+	}
+	return out
+}
+
 type commentJSON struct {
 	ID         int64  `json:"id"`
 	CaseID     int64  `json:"case_id"`
@@ -223,7 +273,7 @@ func toUserJSON(u model.User) userJSON {
 
 func toCaseJSON(c model.Case) caseJSON {
 	return caseJSON{
-		ID: c.ID, UID: c.UID(), Direction: c.Direction, Kind: c.Kind, KindLabel: c.KindLabel(), OwnerOrgID: c.OwnerOrgID, OwnerOrgName: c.OwnerOrgName, SenderOrgKind: c.SenderOrgKind, InternalDeadline: c.InternalDeadline, Title: c.Title, Description: c.Description,
+		ID: c.ID, UID: c.UID(), Direction: c.Direction, Kind: c.Kind, KindLabel: c.KindLabel(), OwnerOrgID: c.OwnerOrgID, OwnerOrgName: c.OwnerOrgName, SenderOrgKind: c.SenderOrgKind, InternalDeadline: c.InternalDeadline, ResponseMethod: c.ResponseMethod, ResponseLabel: c.ResponseMethodLabel(), Title: c.Title, Description: c.Description,
 		SenderOrgID: c.SenderOrgID, SenderOrgName: c.SenderOrgName,
 		OwnerUserID: c.OwnerUserID, OwnerName: c.OwnerName,
 		Deadline: c.Deadline, Status: c.Status,
@@ -380,6 +430,7 @@ type fullExport struct {
 	Answers       []answerJSON     `json:"answers"`
 	Comments      []commentJSON    `json:"comments"`
 	Attachments   []attachmentJSON `json:"attachments"`
+	Submissions   []submissionJSON `json:"submissions"`
 	AuditLog      []auditJSON      `json:"audit_log"`
 }
 
@@ -509,6 +560,22 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	allSubs, err := srv.store.ListAllSubmissions()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "提出物の取得に失敗しました")
+		return
+	}
+	out.Submissions = []submissionJSON{}
+	for _, c := range cases {
+		var recs []model.Recipient
+		for _, rec := range recipients {
+			if rec.CaseID == c.ID {
+				recs = append(recs, rec)
+			}
+		}
+		out.Submissions = append(out.Submissions, submissionJSONs(c, recs, allSubs, user)...)
+	}
+
 	logs, err := srv.store.ListAllAuditEntries()
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "監査ログの取得に失敗しました")
@@ -537,6 +604,7 @@ type casePackage struct {
 	Answers       []answerJSON     `json:"answers"`
 	Comments      []commentJSON    `json:"comments"`
 	Attachments   []attachmentJSON `json:"attachments"`
+	Submissions   []submissionJSON `json:"submissions"`
 	History       []auditJSON      `json:"history"`
 	Organizations []orgJSON        `json:"organizations"`
 }
@@ -634,6 +702,8 @@ func (srv *Server) exportCasePackageJSON(w http.ResponseWriter, r *http.Request)
 	for _, a := range attachments {
 		pkg.Attachments = append(pkg.Attachments, toAttachmentJSON(a))
 	}
+	allSubs, _ := srv.store.ListSubmissionsForCase(id)
+	pkg.Submissions = submissionJSONs(c, recipients, allSubs, currentUser(r))
 	for _, e := range logs {
 		pkg.History = append(pkg.History, toAuditJSON(e))
 	}
@@ -674,7 +744,7 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 		visible[c.ID] = true
 	}
 	rows := [][]string{
-		{"案件ID", "UID", "種類", "件名", "説明", "発出元", "取りまとめ部署", "担当者", "庁内期限", "回答・提出期限", "ステータス",
+		{"案件ID", "UID", "種類", "回答方法", "件名", "説明", "発出元", "取りまとめ部署", "担当者", "庁内期限", "回答・提出期限", "ステータス",
 			"宛先数", "回答済・完了数", "作成日時", "更新日時",
 			"文書番号", "根拠", "発出日", "承認者", "定期照会", "前回案件ID", "シリーズID"},
 	}
@@ -682,7 +752,7 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, []string{
 			fmt.Sprint(c.ID),
 			exportCaseUID(c, visible),
-			c.KindLabel(),
+			c.KindLabel(), c.ResponseMethodLabel(),
 			c.Title,
 			c.Description,
 			c.SenderOrgName, c.OwnerOrgName, c.OwnerName, c.InternalDeadline, c.Deadline,
@@ -743,6 +813,31 @@ func (srv *Server) exportCaseAnswersCSV(w http.ResponseWriter, r *http.Request) 
 	answers, err := srv.store.CaseAnswers(id)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "回答の取得に失敗しました")
+		return
+	}
+	if !c.IsForm() {
+		user := currentUser(r)
+		all, _ := srv.store.ListSubmissionsForCase(id)
+		by := visibleSubmissions(c, recipients, all, user)
+		rows := [][]string{{"UID", "種類", "回答方法", "担当部署・外部機関", "ステータス", "版", "提出者", "提出日時", "代理登録", "メモ", "種別", "ファイル名・保存先", "表示名", "サイズ", "SHA-256"}}
+		for _, rec := range recipients {
+			subs := by[rec.ID]
+			if len(subs) == 0 {
+				rows = append(rows, []string{c.UID(), c.KindLabel(), c.ResponseMethodLabel(), rec.OrgName, model.RecipientStatusLabel(rec.Status), "", "", "", "", "", "", "", "", "", ""})
+				continue
+			}
+			for _, v := range subs {
+				base := []string{c.UID(), c.KindLabel(), c.ResponseMethodLabel(), rec.OrgName, model.RecipientStatusLabel(rec.Status), fmt.Sprint(v.Version), v.SubmittedByName, formatTimeCSV(v.CreatedAt), map[bool]string{true: "代理登録", false: ""}[v.Proxy], v.Note}
+				for _, f := range v.Files {
+					rows = append(rows, append(append([]string{}, base...), "ファイル", f.FileName, "", fmt.Sprint(f.Size), f.SHA256))
+				}
+				for _, l := range v.Links {
+					rows = append(rows, append(append([]string{}, base...), "保存先リンク（内容は固定されません）", l.Location, l.Label, "", ""))
+				}
+			}
+		}
+		_ = srv.store.Audit(user.ID, "export.answers_csv", "case", id, fmt.Sprintf("提出状況CSVをエクスポート（%s）", c.Title))
+		writeCSVDownload(w, r, fmt.Sprintf("shokai-case-%d-submissions.csv", id), rows)
 		return
 	}
 	// values[recipientID][questionID] = answer value

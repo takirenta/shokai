@@ -112,7 +112,7 @@ func (s *Store) CreateNextEdition(srcID, ownerUserID int64) (int64, error) {
 	}
 	return s.CreateCase(NewCase{Direction: src.Direction, Kind: src.Kind, OwnerOrgID: src.OwnerOrgID, Title: AdvanceTitleYear(src.Title), Description: src.Description,
 		SenderOrgID: src.SenderOrgID, OwnerUserID: ownerUserID, Deadline: AdvanceDateOneYear(src.Deadline), InternalDeadline: AdvanceDateOneYear(src.InternalDeadline), Status: status,
-		Questions: qs, RecipientOrg: orgs, Basis: src.Basis, ApproverUserID: src.ApproverUserID,
+		Questions: qs, RecipientOrg: orgs, ResponseMethod: src.ResponseMethod, Basis: src.Basis, ApproverUserID: src.ApproverUserID,
 		PreviousCaseID: srcID, SeriesID: series, IsPeriodic: true})
 }
 

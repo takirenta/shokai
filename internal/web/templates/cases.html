@@ -94,7 +94,7 @@
   </tr>
   {{range .Data.Cases}}
   <tr>
-    <td><span class="badge">{{.KindLabel}}</span></td>
+    <td><span class="badge">{{.KindLabel}}</span> <span class="badge">{{.ResponseMethodLabel}}</span></td>
     <td><span class="uid">{{.UID}}</span></td>
     <td><a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a>{{if .IsPeriodic}} <span class="badge">定期</span>{{end}}</td>
     <td>{{if .DocNumber}}{{.DocNumber}}{{else}}－{{end}}</td>

@@ -15,7 +15,7 @@
   <tr><th>区分</th><th>件名</th><th>発出元</th><th>期限</th><th>ステータス</th></tr>
   {{range .MyCases}}
   <tr>
-    <td><span class="badge">{{.KindLabel}}</span></td>
+    <td><span class="badge">{{.KindLabel}}</span> <span class="badge">{{.ResponseMethodLabel}}</span></td>
     <td><a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a><br><span class="uid">{{.UID}}</span></td>
     <td>{{.SenderOrgName}}</td>
     <td>{{if .Deadline}}{{.Deadline}}{{else}}－{{end}}</td>
@@ -34,7 +34,7 @@
   <tr><th>区分</th><th>件名</th><th>発出元</th><th>期限</th><th>内容</th></tr>
   {{range .Pending}}
   <tr>
-    <td><span class="badge">{{.Case.KindLabel}}</span></td>
+    <td><span class="badge">{{.Case.KindLabel}}</span> <span class="badge">{{.Case.ResponseMethodLabel}}</span></td>
     <td><a data-kbd-item href="/cases/{{.Case.ID}}">{{.Case.Title}}</a><br><span class="uid">{{.Case.UID}}</span></td>
     <td>{{.Case.SenderOrgName}}</td>
     <td>{{if .Case.Deadline}}{{.Case.Deadline}}{{else}}－{{end}}</td>
@@ -53,7 +53,7 @@
   <tr><th>区分</th><th>件名</th><th>発出元</th><th>期限</th><th>ステータス</th><th>残り</th></tr>
   {{range .Deadlines}}
   <tr>
-    <td><span class="badge">{{.Case.KindLabel}}</span></td>
+    <td><span class="badge">{{.Case.KindLabel}}</span> <span class="badge">{{.Case.ResponseMethodLabel}}</span></td>
     <td><a data-kbd-item href="/cases/{{.Case.ID}}">{{.Case.Title}}</a><br><span class="uid">{{.Case.UID}}</span></td>
     <td>{{.Case.SenderOrgName}}</td>
     <td>{{.Case.EffectiveDeadline}}</td>
@@ -72,7 +72,7 @@
 <table>
   <tr><th>種類</th><th>件名</th><th>期限</th><th>ステータス</th><th>回答進捗</th></tr>
   {{range .Sent}}
-  <tr><td><span class="badge">{{.KindLabel}}</span></td>
+  <tr><td><span class="badge">{{.KindLabel}}</span> <span class="badge">{{.ResponseMethodLabel}}</span></td>
     <td><a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a><br><span class="uid">{{.UID}}</span></td>
     <td>{{if .Deadline}}{{.Deadline}}{{else}}－{{end}}</td>
     <td><span class="badge">{{caseLabel .}}</span></td>

@@ -265,6 +265,26 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		questions = append(questions, q)
 	}
 
+	responseMethod := r.FormValue("response_method")
+	if responseMethod == "" {
+		responseMethod = model.ResponseFile
+		if len(questions) > 0 { // old forms/tests
+			responseMethod = model.ResponseForm
+		}
+	}
+	if responseMethod != model.ResponseFile && responseMethod != model.ResponseForm {
+		fail(w, http.StatusBadRequest, "不正な回答方法です")
+		return
+	}
+	if responseMethod == model.ResponseFile {
+		questions = nil
+	} else if len(questions) == 0 {
+		orgs, _ := srv.store.ListOrganizations()
+		users, _ := srv.store.ListUsers()
+		srv.render(w, r, "case_new.html", "案件を作成", makeNewCaseData(orgs, users, user, kind, "画面入力の場合は調査項目を1つ以上入力してください"))
+		return
+	}
+
 	// Recipients: for outgoing cases, the checked organizations; for
 	// incoming cases, our own organization is the sole recipient.
 	var recipients []int64
@@ -314,7 +334,7 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		DocNumber:      strings.TrimSpace(r.FormValue("doc_number")),
 		SentDate:       sentDate,
 		ApproverUserID: approverID,
-		IsPeriodic:     r.FormValue("is_periodic") != "",
+		IsPeriodic:     r.FormValue("is_periodic") != "", ResponseMethod: responseMethod,
 	})
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "案件の作成に失敗しました")
@@ -477,6 +497,8 @@ type caseDetailData struct {
 	CanManagePeriodic bool
 	InternalUsers     []model.User
 	CanManageCase     bool
+	Submissions       map[int64][]model.Submission
+	LatestSubmissions map[int64]*model.Submission
 }
 
 func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
@@ -532,6 +554,14 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 			if model.EffectiveRole(u.Role) != model.RoleViewer {
 				data.InternalUsers = append(data.InternalUsers, u)
 			}
+		}
+	}
+	if !c.IsForm() {
+		all, _ := srv.store.ListSubmissionsForCase(id)
+		data.Submissions = visibleSubmissions(c, recipients, all, user)
+		data.LatestSubmissions = map[int64]*model.Submission{}
+		for rid, subs := range data.Submissions {
+			data.LatestSubmissions[rid] = latestSubmission(subs)
 		}
 	}
 	data.CanDuplicate = duplicable(user, c, nil, data.MyRecipient != nil)
@@ -950,6 +980,10 @@ func (srv *Server) answerForm(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !data.Case.IsForm() {
+		srv.render(w, r, "submission.html", "ファイルを提出", srv.buildSubmissionData(data, currentUser(r)))
+		return
+	}
 	srv.render(w, r, "answer.html", "回答入力", data)
 }
 
@@ -977,6 +1011,10 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	if !data.Editable {
 		fail(w, http.StatusForbidden, "この宛先の回答は現在のステータスでは編集できません")
+		return
+	}
+	if !data.Case.IsForm() {
+		srv.submitFiles(w, r, data)
 		return
 	}
 	if err := r.ParseForm(); err != nil {
@@ -1148,6 +1186,9 @@ type aggregateData struct {
 	PrevSelectCounts  map[int64]map[string]int
 	PrevNumericSums   map[int64]float64
 	PrevNumericCounts map[int64]int
+	Submissions       map[int64][]model.Submission
+	LatestSubmissions map[int64]*model.Submission
+	CanDownloadZIP    bool
 }
 
 func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
@@ -1239,6 +1280,15 @@ func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 			data.NumericCounts[q.ID] = n
 		}
 	}
+	if !c.IsForm() {
+		all, _ := srv.store.ListSubmissionsForCase(id)
+		data.Submissions = visibleSubmissions(c, recipients, all, user)
+		data.LatestSubmissions = map[int64]*model.Submission{}
+		for rid, subs := range data.Submissions {
+			data.LatestSubmissions[rid] = latestSubmission(subs)
+		}
+		data.CanDownloadZIP = caseOwnedByOrg(c, nil, user.OrgID)
+	}
 	data.PrevMatched = map[int64]bool{}
 	data.PrevSelectCounts = map[int64]map[string]int{}
 	data.PrevNumericSums = map[int64]float64{}
@@ -1276,7 +1326,11 @@ func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 			data.PrevSelectCounts[q.ID] = counts
 		}
 	}
-	srv.render(w, r, "aggregate.html", "集計："+c.Title, data)
+	title := "集計：" + c.Title
+	if !c.IsForm() {
+		title = "提出物一覧：" + c.Title
+	}
+	srv.render(w, r, "aggregate.html", title, data)
 }
 
 // --- Audit log -------------------------------------------------------------------

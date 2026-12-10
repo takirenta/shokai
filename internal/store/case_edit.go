@@ -62,6 +62,7 @@ type CaseBasics struct {
 	ApproverUserID   int64  // 承認者 (C-02); 0 clears it
 	IsPeriodic       bool
 	InternalDeadline string
+	ResponseMethod   string
 }
 
 // UpdateCaseBasics overwrites a case's scalar fields.
@@ -84,9 +85,9 @@ func (s *Store) UpdateCaseBasics(caseID int64, b CaseBasics) error {
 		periodic = 1
 	}
 	_, err := s.db.Exec(`UPDATE cases SET title = ?, description = ?, basis = ?, doc_number = ?,
-			sent_date = ?, internal_deadline = ?, owner_user_id = ?, approver_user_id = ?, is_periodic = ?, updated_at = ?
+			sent_date = ?, internal_deadline = ?, owner_user_id = ?, approver_user_id = ?, is_periodic = ?, response_method = ?, updated_at = ?
 		WHERE id = ?`,
-		b.Title, b.Description, b.Basis, b.DocNumber, sentDate, internalDeadline, owner, approver, periodic, Now(), caseID)
+		b.Title, b.Description, b.Basis, b.DocNumber, sentDate, internalDeadline, owner, approver, periodic, b.ResponseMethod, Now(), caseID)
 	return err
 }
 

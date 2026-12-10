@@ -1,0 +1,43 @@
+{{define "content"}}
+{{$d:=.Data}}{{$c:=$d.Case}}
+<h1>{{if $d.Proxy}}ファイルを代理登録{{else}}ファイルを提出{{end}}：{{$c.Title}}</h1>
+<p><span class="uid">{{$c.UID}}</span> <span class="badge">ファイル・リンク提出</span></p>
+<p><a href="/cases/{{$c.ID}}">← 案件詳細に戻る</a></p>
+{{if $d.Proxy}}<p class="error">外部機関はログインしません。受け取ったファイル・保存先を職員が<strong>代理登録</strong>します。</p>{{end}}
+<div class="card">
+<p><strong>{{$d.Recipient.OrgName}}</strong> ／ <span class="badge {{$d.Recipient.Status}}">{{recipientLabel $d.Recipient.Status}}</span></p>
+{{if $c.Description}}<h2>依頼内容</h2><p>{{$c.Description}}</p>{{end}}
+<h2>様式・原本・参考資料</h2>
+{{range $d.Attachments}}<p><a href="/cases/{{$c.ID}}/attachments/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}</span></p>{{else}}<p class="muted">案件詳細に様式・原本の添付はありません。</p>{{end}}
+</div>
+{{if $d.PreviousSubmission}}
+<div class="card"><h2>前回分の提出</h2>
+<p><a href="/cases/{{$d.Previous.ID}}">{{$d.Previous.Title}}</a> <span class="uid">{{$d.Previous.UID}}</span>／第{{$d.PreviousSubmission.Version}}版／{{$d.PreviousSubmission.SubmittedByName}}／{{$d.PreviousSubmission.CreatedAt.Format "2006-01-02 15:04"}}</p>
+{{range $d.PreviousSubmission.Files}}<p><a href="/cases/{{$d.Previous.ID}}/recipients/{{$d.PreviousRecipient.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}／SHA-256 {{.SHA256}}</span></p>{{end}}
+{{range $d.PreviousSubmission.Links}}<p>{{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}}</p>{{end}}
+</div>{{end}}
+{{if $d.Editable}}
+<form data-primary-form method="post" action="/cases/{{$c.ID}}/recipients/{{$d.Recipient.ID}}/answer" enctype="multipart/form-data">
+<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+<div class="card">
+<label>提出ファイル（複数可、10件まで、各20MBまで）</label>
+<input type="file" name="files" multiple>
+<p class="muted">Excel・Word・PDFなど。提出した版はそのまま固定されます。</p>
+<h2>保存先リンク（任意）</h2>
+<p class="muted">共有フォルダや既存の正式な保存場所を使う場合。リンク先の内容は固定されず、Shokaiは到達確認もしません。</p>
+{{range $i := .Data.LinkRows}}
+<label>保存先{{$i}}（https://…、\\サーバ\共有\…、file://…）</label><input type="text" name="link_location">
+<label>表示名（任意）</label><input type="text" name="link_label">
+{{end}}
+<label>提出メモ（任意）</label><textarea name="note"></textarea>
+<p><button class="btn" data-primary-submit type="submit">提出する</button></p>
+</div></form>
+{{else}}<p class="card">現在のステータスでは提出できません。差し戻し後に新しい版を提出してください。</p>{{end}}
+<h2>提出履歴</h2>
+{{range $d.Submissions}}
+<div class="card"><p><strong>第{{.Version}}版</strong>{{if .Proxy}} <span class="badge">代理登録</span>{{end}} ／ {{.SubmittedByName}} ／ {{.CreatedAt.Format "2006-01-02 15:04"}}</p>
+{{if .Note}}<p>{{.Note}}</p>{{end}}
+{{range .Files}}<p><a href="/cases/{{$c.ID}}/recipients/{{$d.Recipient.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}／SHA-256 {{.SHA256}}</span></p>{{end}}
+{{range .Links}}<p>{{if .Label}}{{.Label}}：{{end}}{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}} <span class="muted">（内容は固定されません）</span></p>{{end}}
+</div>{{else}}<p class="muted">まだ提出はありません。</p>{{end}}
+{{end}}

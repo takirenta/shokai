@@ -1,7 +1,11 @@
 package store
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"shokai/internal/auth"
@@ -63,43 +67,46 @@ func (s *Store) Seed() (bool, error) {
 	owner := ids["env-planning"]
 	yamada := users["yamada@aozora-city.example.com"]
 	date := func(days int) string { return time.Now().AddDate(0, 0, days).Format("2006-01-02") }
-	questions := []model.Question{
-		{Label: "取組の有無", Type: model.QuestionSelect, Options: "実施している\n実施していない\n検討中", Required: true, Section: "取組状況"},
-		{Label: "昨年度の実績量", Type: model.QuestionNumber, Unit: "トン", DecimalPlaces: 1, MinValue: "0", Section: "取組状況", Example: "128.5"},
-		{Label: "関連予算額", Type: model.QuestionAmount, MinValue: "0", Section: "取組状況"},
-		{Label: "概要・課題", Type: model.QuestionFree, Section: "詳細"},
-	}
 	case1, err := s.CreateCase(NewCase{Kind: model.CaseKindInternal, Title: "令和8年度 庁内食品ロス削減取組状況調査",
-		Description: "関係部署の昨年度実績と今年度計画を庁内で取りまとめます。", SenderOrgID: owner, OwnerOrgID: owner,
-		OwnerUserID: yamada, Deadline: date(14), Status: model.CaseSent, Questions: questions, IsPeriodic: true,
+		Description: "添付の様式で関係部署の昨年度実績と今年度計画を回収します。ファイル提出が標準で、共有フォルダの保存先リンクも使えます。", SenderOrgID: owner, OwnerOrgID: owner,
+		OwnerUserID: yamada, Deadline: date(14), Status: model.CaseSent, ResponseMethod: model.ResponseFile, IsPeriodic: true,
 		RecipientOrg: []int64{ids["waste"], ids["food"], ids["personnel"]}})
 	if err != nil {
 		return false, fmt.Errorf("seed internal: %w", err)
 	}
-	answer := func(caseID, orgID int64, vals ...string) error {
-		recs, _ := s.ListRecipients(caseID)
-		qs, _ := s.ListQuestions(caseID)
-		for _, r := range recs {
-			if r.OrgID == orgID {
-				m := map[int64]string{}
-				for i, v := range vals {
-					if i < len(qs) {
-						m[qs[i].ID] = v
-					}
-				}
-				if err := s.SaveAnswers(r.ID, m); err != nil {
-					return err
-				}
-				return s.UpdateRecipientStatus(r.ID, model.RecipientAnswered)
-			}
-		}
-		return nil
-	}
-	_ = answer(case1, ids["waste"], "実施している", "128.5", "1500000", "庁内食堂と連携。")
 	recs, _ := s.ListRecipients(case1)
 	for _, r := range recs {
 		if r.OrgID == ids["waste"] {
 			_ = s.AssignRecipientUser(r.ID, users["suzuki@aozora-city.example.com"])
+		}
+	}
+	writeSeedFile := func(caseID int64, name, body string) (model.SubmissionFile, error) {
+		storage, err := NewStorageName()
+		if err != nil {
+			return model.SubmissionFile{}, err
+		}
+		path := s.AttachmentFilePath(caseID, storage)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return model.SubmissionFile{}, err
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			return model.SubmissionFile{}, err
+		}
+		sum := sha256.Sum256([]byte(body))
+		return model.SubmissionFile{FileName: name, ContentType: "text/csv; charset=utf-8", Size: int64(len(body)), StorageName: storage, SHA256: hex.EncodeToString(sum[:])}, nil
+	}
+	if tmpl, err := writeSeedFile(case1, "食品ロス削減取組状況調査_様式.csv", "取組の有無,昨年度の実績量（トン）,関連予算額（円）,概要・課題\n"); err == nil {
+		_, _ = s.CreateAttachment(model.Attachment{CaseID: case1, FileName: tmpl.FileName, ContentType: tmpl.ContentType, Size: tmpl.Size, StorageName: tmpl.StorageName, UploadedBy: yamada})
+	}
+	for _, rec := range recs {
+		switch rec.OrgID {
+		case ids["waste"]:
+			if f, err := writeSeedFile(case1, "廃棄物対策課_回答.csv", "取組の有無,昨年度の実績量（トン）,関連予算額（円）,概要・課題\n実施している,128.5,1500000,庁内食堂と連携\n"); err == nil {
+				_, _ = s.CreateSubmission(rec.ID, users["suzuki@aozora-city.example.com"], "デモ提出", false, []model.SubmissionFile{f}, nil)
+			}
+		case ids["food"]:
+			_, _ = s.CreateSubmission(rec.ID, users["takahashi@aozora-city.example.com"], "共有フォルダで共同編集したため保存先を提出（デモ）", false, nil,
+				[]model.SubmissionLink{{Location: `\\fileserver\環境部\食品ロス調査\食の安全・地産地消課.xlsx`, Label: "共有フォルダ"}})
 		}
 	}
 	case2, err := s.CreateCase(NewCase{Kind: model.CaseKindExternalIncoming, Title: "地域循環共生圏の取組状況について（照会）",
@@ -111,20 +118,28 @@ func (s *Store) Seed() (bool, error) {
 		return false, err
 	}
 	case3, err := s.CreateCase(NewCase{Kind: model.CaseKindExternalOutgoing, Title: "令和8年度 市町村食品ロス削減取組状況調査（記録）",
-		Description: "市町村へ文書・メールで照会。相手はログインせず、返ってきた回答を職員が記録・代理入力します。",
-		SenderOrgID: owner, OwnerOrgID: owner, OwnerUserID: yamada, Deadline: date(21), Status: model.CaseSent, Questions: questions, IsPeriodic: true,
+		Description: "市町村へ文書・メールで照会。相手はログインせず、返ってきたファイルを職員が代理登録します。",
+		SenderOrgID: owner, OwnerOrgID: owner, OwnerUserID: yamada, Deadline: date(21), Status: model.CaseSent, ResponseMethod: model.ResponseFile, IsPeriodic: true,
 		RecipientOrg: []int64{ids["aozora-city"], ids["kitakyushu-city"], ids["midori-city"]}})
 	if err != nil {
 		return false, err
 	}
-	_ = answer(case3, ids["aozora-city"], "実施している", "210.0", "3000000", "メールで受領した調査票を転記。")
+	if recs3, _ := s.ListRecipients(case3); true {
+		for _, rec := range recs3 {
+			if rec.OrgID == ids["aozora-city"] {
+				if f, err := writeSeedFile(case3, "さくら市_回答.csv", "取組の有無,昨年度の実績量（トン）\n実施している,210.0\n"); err == nil {
+					_, _ = s.CreateSubmission(rec.ID, yamada, "メールで受領（デモ）", true, []model.SubmissionFile{f}, nil)
+				}
+			}
+		}
+	}
 	_, _ = s.CreateCase(NewCase{Kind: model.CaseKindInternal, Title: "庁内ペーパーレス化の進捗確認",
-		Description: "下書き。発出すると宛先部署全てが送付済になります。", SenderOrgID: owner, OwnerOrgID: owner,
+		Description: "項目が少ない定型数値のため画面入力を使う例。下書き。", SenderOrgID: owner, OwnerOrgID: owner,
 		OwnerUserID: yamada, Deadline: date(30), Status: model.CaseDraft,
 		Questions:    []model.Question{{Label: "会議資料の電子化率", Type: model.QuestionNumber, Unit: "％", DecimalPlaces: 1, MinValue: "0", MaxValue: "100"}},
 		RecipientOrg: []int64{ids["waste"], ids["personnel"]}})
 	_ = s.Audit(yamada, "case.create", "case", case1, "庁内照会を作成（シードデータ）")
 	_ = s.Audit(yamada, "case.create", "case", case2, "外部からの受照会を登録（シードデータ）")
-	_ = s.Audit(yamada, "recipient.answer", "case", case3, "職員が外部機関「さくら市」から受け取った回答を代理入力（提出）")
+	_ = s.Audit(yamada, "recipient.answer", "case", case3, "職員が外部機関「さくら市」から受け取ったファイル・リンクを代理登録（第1版）")
 	return true, nil
 }

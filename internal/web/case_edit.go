@@ -272,6 +272,28 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 		edits = append(edits, store.QuestionEdit{ID: qid, Question: q})
 	}
 
+	responseMethod := r.FormValue("response_method")
+	if responseMethod == "" {
+		responseMethod = c.ResponseMethod
+	}
+	if responseMethod != model.ResponseFile && responseMethod != model.ResponseForm {
+		fail(w, http.StatusBadRequest, "不正な回答方法です")
+		return
+	}
+	if responseMethod != c.ResponseMethod {
+		has, err := srv.store.CaseHasResponses(c.ID)
+		if err != nil || has {
+			fail(w, http.StatusBadRequest, "回答・提出が始まった案件の回答方法は変更できません")
+			return
+		}
+	}
+	if responseMethod == model.ResponseFile {
+		edits = nil
+	} else if len(edits) == 0 {
+		fail(w, http.StatusBadRequest, "画面入力の場合は調査項目を1つ以上入力してください")
+		return
+	}
+
 	// Recipients: outgoing cases only (an incoming case's recipient
 	// is the registering organization itself and does not change).
 	var recipientOrgs []int64
@@ -300,7 +322,7 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 		SentDate:       r.FormValue("sent_date"),
 		OwnerUserID:    ownerID,
 		ApproverUserID: approverID,
-		IsPeriodic:     r.FormValue("is_periodic") != "", InternalDeadline: r.FormValue("internal_deadline"),
+		IsPeriodic:     r.FormValue("is_periodic") != "", ResponseMethod: responseMethod, InternalDeadline: r.FormValue("internal_deadline"),
 	}
 
 	// --- apply ---------------------------------------------------

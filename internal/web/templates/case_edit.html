@@ -6,6 +6,10 @@
 <form data-primary-form method="post" action="/cases/{{$c.ID}}/edit">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <div class="card">
+    <label>回答方法</label>
+    <label style="font-weight:normal"><input type="radio" name="response_method" value="file" {{if not $c.IsForm}}checked{{end}}> ファイル・リンク提出（標準）</label>
+    <label style="font-weight:normal"><input type="radio" name="response_method" value="form" {{if $c.IsForm}}checked{{end}}> 画面入力（定型・自動集計向け）</label>
+    <p class="muted">回答・提出が始まった後は変更できません。ファイル・リンク提出では調査項目は使いません。</p>
     <label>件名 *</label>
     <input type="text" name="title" value="{{$c.Title}}" required>
 
@@ -51,7 +55,7 @@
     {{end}}
   </div>
 
-  <h2>調査項目</h2>
+  <div id="question-builder" {{if not $c.IsForm}}hidden{{end}}><h2>調査項目</h2>
   <div class="card">
     {{range .Data.Rows}}
     <div class="question-row">
@@ -88,9 +92,10 @@
     </div>
     {{end}}
     <p class="muted">項目名を空にすると、その項目は削除されます（回答が既にある項目は削除できません）。空の行は追加用の予備です。</p>
-  </div>
+  </div></div>
 
   <p><button class="btn" type="submit">保存する</button>
   <a class="btn sub" href="/cases/{{$c.ID}}">キャンセル</a></p>
 </form>
+<script>(function(){function t(){document.getElementById("question-builder").hidden=document.querySelector('input[name="response_method"]:checked').value!=="form";}document.querySelectorAll('input[name="response_method"]').forEach(function(x){x.addEventListener("change",t);});t();})();</script>
 {{end}}

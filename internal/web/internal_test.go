@@ -113,7 +113,6 @@ func TestInternalDemoFlows(t *testing.T) {
 		t.Fatalf("proxy visibility %d", code)
 	}
 	recs, _ = st.ListRecipients(ext.ID)
-	qs, _ = st.ListQuestions(ext.ID)
 	var city model.Recipient
 	for _, r := range recs {
 		if r.OrgName == "みどり市" {
@@ -121,12 +120,12 @@ func TestInternalDemoFlows(t *testing.T) {
 		}
 	}
 	_, body = get(t, y, fmt.Sprintf("%s/cases/%d/recipients/%d/answer", ts.URL, ext.ID, city.ID))
-	if !strings.Contains(body, "代理入力です") {
+	if !strings.Contains(body, "代理登録") {
 		t.Fatal("proxy label")
 	}
-	post(y, fmt.Sprintf("/cases/%d/recipients/%d/answer", ext.ID, city.ID), url.Values{"action": {"submit"}, fmt.Sprintf("q_%d", qs[0].ID): {"検討中"}, fmt.Sprintf("q_%d", qs[3].ID): {"PROXY-VALUE"}})
+	post(y, fmt.Sprintf("/cases/%d/recipients/%d/answer", ext.ID, city.ID), url.Values{"link_location": {"https://example.jp/PROXY-VALUE.xlsx"}, "note": {"メール受領"}})
 	_, body = get(t, y, fmt.Sprintf("%s/cases/%d", ts.URL, ext.ID))
-	if !strings.Contains(body, "職員が外部機関「みどり市」から受け取った回答を代理入力") || strings.Contains(body, "宛先別質疑") {
+	if !strings.Contains(body, "職員が外部機関「みどり市」から受け取ったファイル・リンクを代理登録") || strings.Contains(body, "宛先別質疑") {
 		t.Fatal("proxy audit/no external QA")
 	}
 	_, body = get(t, y, ts.URL+"/export/all.json")

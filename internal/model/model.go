@@ -27,6 +27,9 @@ const (
 
 	OrgKindInternal = "internal"
 	OrgKindExternal = "external"
+
+	ResponseFile = "file" // ファイル・リンク提出（標準）
+	ResponseForm = "form" // 画面入力（定型・自動集計向け）
 )
 
 func CaseKindLabel(kind string) string {
@@ -184,6 +187,7 @@ type Case struct {
 	OwnerUserID      int64  // 担当者； 0 = unassigned
 	Deadline         string // external/answer deadline "2006-01-02" or ""
 	InternalDeadline string // earlier internal collection deadline, if any
+	ResponseMethod   string // ResponseFile (standard) or ResponseForm
 	Status           string
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
@@ -215,6 +219,15 @@ type Case struct {
 // purposes: explicitly marked annual, or structurally linked into
 // an edition series even if the flag was later turned off.
 func (c Case) KindLabel() string { return CaseKindLabel(c.Kind) }
+
+func ResponseMethodLabel(m string) string {
+	if m == ResponseForm {
+		return "画面入力"
+	}
+	return "ファイル・リンク提出"
+}
+func (c Case) ResponseMethodLabel() string { return ResponseMethodLabel(c.ResponseMethod) }
+func (c Case) IsForm() bool                { return c.ResponseMethod == ResponseForm }
 
 // EffectiveDeadline is the date internal work should be chased by.
 func (c Case) EffectiveDeadline() string {
@@ -605,6 +618,47 @@ type Attachment struct {
 	DeletedAt   time.Time // zero = live
 
 	UploaderName string // joined
+}
+
+// Submission is one immutable recipient version in a file/link case.
+// A return followed by resubmission creates another version; files
+// and links of old versions are never overwritten.
+type Submission struct {
+	ID              int64
+	CaseRecipientID int64
+	Version         int
+	SubmittedBy     int64
+	SubmittedByName string
+	Note            string
+	Proxy           bool
+	CreatedAt       time.Time
+	Files           []SubmissionFile
+	Links           []SubmissionLink
+}
+
+type SubmissionFile struct {
+	ID           int64
+	SubmissionID int64
+	FileName     string
+	ContentType  string
+	Size         int64
+	StorageName  string
+	SHA256       string
+	// Joined by single-file lookup.
+	CaseID          int64
+	CaseRecipientID int64
+	Version         int
+}
+
+type SubmissionLink struct {
+	ID           int64
+	SubmissionID int64
+	Location     string // http(s) URL, UNC path, or file URL
+	Label        string
+}
+
+func (l SubmissionLink) IsWeb() bool {
+	return strings.HasPrefix(strings.ToLower(l.Location), "http://") || strings.HasPrefix(strings.ToLower(l.Location), "https://")
 }
 
 // AuditEntry is one row of the audit log （監査証跡）.

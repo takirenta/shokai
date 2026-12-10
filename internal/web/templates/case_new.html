@@ -11,6 +11,12 @@
     {{if eq .Data.Kind "external_incoming"}}<p><strong>外部からの受照会</strong>：外部機関からの照会を登録し、複数の部署で分担します。あなたの部署が取りまとめます。</p>{{end}}
     {{if eq .Data.Kind "external_outgoing"}}<p><strong>外部への発照会（記録）</strong>：外部機関はログインしません。発出・催促・受領を記録し、返ってきた回答は職員が代理入力できます。</p>{{end}}
 
+    <label>回答方法</label>
+    <label style="font-weight:normal"><input type="radio" name="response_method" value="file" checked> ファイル・リンク提出（標準）</label>
+    <p class="muted">既存のExcel・Word・PDF様式で回収します。様式・原本は作成後に案件詳細へ添付してください。保存先リンクも提出できますが、リンク先の内容は固定されません。</p>
+    <label style="font-weight:normal"><input type="radio" name="response_method" value="form"> 画面入力（定型・自動集計向け）</label>
+    <p class="muted">項目が少なく、毎回同じ数値を自動集計したい場合だけ選びます。</p>
+
     <label>件名 *</label>
     <input type="text" name="title" required>
 
@@ -58,12 +64,12 @@
     {{end}}
   </div>
 
-  <h2>調査項目</h2>
+  <div id="question-builder" hidden><h2>調査項目</h2>
   <div class="card">
     <!-- 5 rows of question inputs; empty rows are ignored. -->
     <div id="questions"></div>
     <p class="muted">項目名を入力した行だけが登録されます。選択肢は1行に1つずつ入力してください。</p>
-  </div>
+  </div></div>
 
   <p><button class="btn" type="submit">作成する</button></p>
 </form>
@@ -104,6 +110,8 @@
       '<input type="text" name="q' + i + '_max">';
     wrap.appendChild(div);
   }
+  function toggle(){document.getElementById("question-builder").hidden=document.querySelector('input[name="response_method"]:checked').value!=="form";}
+  document.querySelectorAll('input[name="response_method"]').forEach(function(x){x.addEventListener("change",toggle);}); toggle();
 })();
 </script>
 {{end}}

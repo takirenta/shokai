@@ -1,8 +1,12 @@
 package web
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
@@ -90,6 +94,74 @@ func hasDangerousMagic(head []byte) bool {
 	return false
 }
 
+type savedUpload struct {
+	FileName, ContentType, StorageName, SHA256, Path string
+	Size                                             int64
+}
+
+// saveUploadedFile applies the one upload policy shared by case-level
+// attachments and recipient submissions: extension allowlist,
+// dangerous-magic check, 20 MB per file, server-generated storage
+// name, and a SHA-256 of the bytes actually written.
+func (srv *Server) saveUploadedFile(caseID int64, header *multipart.FileHeader) (savedUpload, error) {
+	if header.Size > maxAttachmentSize {
+		return savedUpload{}, errors.New("ファイルサイズが上限（20MB）を超えています")
+	}
+	name := strings.ReplaceAll(strings.TrimSpace(header.Filename), "\\", "/")
+	fileName := filepath.Base(name)
+	if fileName == "" || fileName == "." || fileName == "/" {
+		return savedUpload{}, errors.New("ファイル名が不正です")
+	}
+	if !attachmentAllowedExts[strings.ToLower(filepath.Ext(fileName))] {
+		return savedUpload{}, errors.New("このファイル形式は提出できません（PDF、Office文書、テキスト、画像のみ）")
+	}
+	file, err := header.Open()
+	if err != nil {
+		return savedUpload{}, errors.New("ファイルの読み取りに失敗しました")
+	}
+	defer file.Close()
+	head := make([]byte, 512)
+	n, err := io.ReadFull(file, head)
+	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
+		return savedUpload{}, errors.New("ファイルの読み取りに失敗しました")
+	}
+	head = head[:n]
+	if hasDangerousMagic(head) {
+		return savedUpload{}, errors.New("実行形式またはスクリプトと思われるファイルは提出できません")
+	}
+	storageName, err := store.NewStorageName()
+	if err != nil {
+		return savedUpload{}, errors.New("保存名の生成に失敗しました")
+	}
+	path := srv.store.AttachmentFilePath(caseID, storageName)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return savedUpload{}, errors.New("保存先の作成に失敗しました")
+	}
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return savedUpload{}, errors.New("ファイルの保存に失敗しました")
+	}
+	h := sha256.New()
+	w := io.MultiWriter(out, h)
+	written, err := w.Write(head)
+	if err == nil {
+		var copied int64
+		copied, err = io.Copy(w, io.LimitReader(file, maxAttachmentSize-int64(len(head))+1))
+		written += int(copied)
+	}
+	closeErr := out.Close()
+	if err != nil || closeErr != nil {
+		_ = os.Remove(path)
+		return savedUpload{}, errors.New("ファイルの保存に失敗しました")
+	}
+	if int64(written) > maxAttachmentSize {
+		_ = os.Remove(path)
+		return savedUpload{}, errors.New("ファイルサイズが上限（20MB）を超えています")
+	}
+	return savedUpload{FileName: fileName, ContentType: http.DetectContentType(head), StorageName: storageName,
+		SHA256: hex.EncodeToString(h.Sum(nil)), Path: path, Size: int64(written)}, nil
+}
+
 // uploadAttachment handles POST /cases/{id}/attachments
 // (multipart/form-data, file field "file").
 func (srv *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
@@ -102,98 +174,27 @@ func (srv *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := currentUser(r)
-	// Upload is a write: the user's organization must be involved.
 	if _, err := srv.store.GetCaseInvolved(caseID, user.OrgID); err != nil {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
 	}
-	file, header, err := r.FormFile("file")
+	_, header, err := r.FormFile("file")
 	if err != nil {
 		fail(w, http.StatusBadRequest, "ファイルが選択されていません")
 		return
 	}
-	defer file.Close()
-	if header.Size > maxAttachmentSize {
-		fail(w, http.StatusBadRequest, "ファイルサイズが上限（20MB）を超えています")
-		return
-	}
-	fileName := filepath.Base(strings.TrimSpace(header.Filename))
-	if fileName == "" || fileName == "." {
-		fail(w, http.StatusBadRequest, "ファイル名が不正です")
-		return
-	}
-	if !attachmentAllowedExts[strings.ToLower(filepath.Ext(fileName))] {
-		fail(w, http.StatusBadRequest, "このファイル形式は添付できません（PDF、Office文書、テキスト、画像のみ）")
-		return
-	}
-
-	// Sniff the leading bytes before anything reaches disk: the
-	// content check (magic) plus the content type we record.
-	head := make([]byte, 512)
-	n, err := io.ReadFull(file, head)
-	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
-		fail(w, http.StatusInternalServerError, "ファイルの読み取りに失敗しました")
-		return
-	}
-	head = head[:n]
-	if hasDangerousMagic(head) {
-		fail(w, http.StatusBadRequest, "実行形式またはスクリプトと思われるファイルは添付できません")
-		return
-	}
-	contentType := http.DetectContentType(head)
-
-	storageName, err := store.NewStorageName()
+	saved, err := srv.saveUploadedFile(caseID, header)
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "保存名の生成に失敗しました")
+		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	path := srv.store.AttachmentFilePath(caseID, storageName)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		fail(w, http.StatusInternalServerError, "保存先の作成に失敗しました")
-		return
-	}
-	// Write the file outside any DB transaction (architecture doc
-	// §2.1), counting bytes so an over-limit stream is cut off even
-	// if the multipart header understated the size.
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "ファイルの保存に失敗しました")
-		return
-	}
-	written, err := out.Write(head)
-	if err == nil {
-		var copied int64
-		copied, err = io.Copy(out, io.LimitReader(file, maxAttachmentSize-int64(len(head))+1))
-		written += int(copied)
-	}
-	closeErr := out.Close()
-	if err != nil || closeErr != nil {
-		_ = os.Remove(path)
-		fail(w, http.StatusInternalServerError, "ファイルの保存に失敗しました")
-		return
-	}
-	if int64(written) > maxAttachmentSize {
-		_ = os.Remove(path)
-		fail(w, http.StatusBadRequest, "ファイルサイズが上限（20MB）を超えています")
-		return
-	}
-
-	attID, err := srv.store.CreateAttachment(model.Attachment{
-		CaseID:      caseID,
-		FileName:    fileName,
-		ContentType: contentType,
-		Size:        int64(written),
-		StorageName: storageName,
-		UploadedBy:  user.ID,
-	})
-	if err != nil {
-		_ = os.Remove(path)
+	if _, err := srv.store.CreateAttachment(model.Attachment{CaseID: caseID, FileName: saved.FileName,
+		ContentType: saved.ContentType, Size: saved.Size, StorageName: saved.StorageName, UploadedBy: user.ID}); err != nil {
+		_ = os.Remove(saved.Path)
 		fail(w, http.StatusInternalServerError, "添付の登録に失敗しました")
 		return
 	}
-	_ = attID
-	_ = srv.store.Audit(user.ID, "attachment.upload", "case", caseID,
-		fmt.Sprintf("添付ファイル「%s」を追加", fileName))
+	_ = srv.store.Audit(user.ID, "attachment.upload", "case", caseID, fmt.Sprintf("添付ファイル「%s」を追加", saved.FileName))
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
 }
 
