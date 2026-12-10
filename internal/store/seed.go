@@ -85,10 +85,18 @@ func (s *Store) Seed() (bool, error) {
 		Deadline:    deadline(14),
 		Status:      model.CaseSent,
 		Questions: []model.Question{
-			{Label: "食品ロス削減の取組の有無", Type: model.QuestionSelect, Options: "実施している\n実施していない\n検討中", Required: true},
-			{Label: "令和7年度の食品ロス削減量（トン）", Type: model.QuestionNumber},
-			{Label: "担当部署名", Type: model.QuestionText, Required: true},
-			{Label: "取組の概要・課題", Type: model.QuestionFree},
+			{Label: "食品ロス削減の取組の有無", Type: model.QuestionSelect, Options: "実施している\n実施していない\n検討中", Required: true, Section: "取組状況"},
+			{Label: "令和7年度の食品ロス削減量", Type: model.QuestionNumber, Section: "取組状況",
+				Unit: "トン", DecimalPlaces: 1, MinValue: "0",
+				HelpText: "令和7年度に削減できた食品ロスの量を記入してください。", Example: "128.5"},
+			{Label: "令和7年度の食品ロス削減関連予算額", Type: model.QuestionAmount, Section: "取組状況",
+				MinValue: "0", HelpText: "関連事業の予算額の合計を記入してください。", Example: "1,500,000"},
+			{Label: "実施している取組", Type: model.QuestionSelectMulti, Section: "取組の内容",
+				Options:  "フードドライブ\n学校給食の残渣削減\n食品関連事業者との連携\n住民啓発\nその他",
+				HelpText: "当てはまるものをすべて選択してください。"},
+			{Label: "現在の取組を開始した日", Type: model.QuestionDate, Section: "取組の内容"},
+			{Label: "担当部署名", Type: model.QuestionText, Required: true, Section: "担当・詳細"},
+			{Label: "取組の概要・課題", Type: model.QuestionFree, Section: "担当・詳細"},
 		},
 		RecipientOrg: []int64{orgIDs["aozora-city"], orgIDs["kitakyushu-city"], orgIDs["midori-city"]},
 	})
@@ -115,10 +123,16 @@ func (s *Store) Seed() (bool, error) {
 			case 1:
 				answers[q.ID] = "実施している"
 			case 2:
-				answers[q.ID] = "128"
+				answers[q.ID] = "128.5"
 			case 3:
-				answers[q.ID] = "環境局 循環型社会推進課"
+				answers[q.ID] = "1500000"
 			case 4:
+				answers[q.ID] = "フードドライブ\n学校給食の残渣削減"
+			case 5:
+				answers[q.ID] = "2025-04-01"
+			case 6:
+				answers[q.ID] = "環境局 循環型社会推進課"
+			case 7:
 				answers[q.ID] = "学校給食の残渣削減とフードドライブを実施。課題は食品関連事業者との連携。"
 			}
 		}
@@ -140,7 +154,7 @@ func (s *Store) Seed() (bool, error) {
 		Deadline:    deadline(7),
 		Status:      model.CaseInProgress,
 		Questions: []model.Question{
-			{Label: "県内の取組件数", Type: model.QuestionNumber, Required: true},
+			{Label: "県内の取組件数", Type: model.QuestionNumber, Required: true, DecimalPlaces: -1},
 			{Label: "代表的な取組の概要", Type: model.QuestionFree},
 		},
 		RecipientOrg: []int64{pref},
@@ -159,7 +173,7 @@ func (s *Store) Seed() (bool, error) {
 		Deadline:    deadline(30),
 		Status:      model.CaseDraft,
 		Questions: []model.Question{
-			{Label: "会議資料の電子化率（％）", Type: model.QuestionNumber},
+			{Label: "会議資料の電子化率", Type: model.QuestionNumber, Unit: "％", DecimalPlaces: 1, MinValue: "0", MaxValue: "100"},
 		},
 		RecipientOrg: []int64{orgIDs["aozora-city"]},
 	}); err != nil {

@@ -238,25 +238,25 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Questions: the form provides a fixed number of rows; empty rows
-	// are skipped.
+	// are skipped. Definition settings (Q-02/Q-03) ride along via
+	// parseQuestionFields; an invalid definition is a form error.
 	var questions []model.Question
 	for i := 1; i <= 5; i++ {
-		label := strings.TrimSpace(r.FormValue(fmt.Sprintf("q%d_label", i)))
-		if label == "" {
+		if strings.TrimSpace(r.FormValue(fmt.Sprintf("q%d_label", i))) == "" {
 			continue
 		}
-		qtype := r.FormValue(fmt.Sprintf("q%d_type", i))
-		switch qtype {
-		case model.QuestionText, model.QuestionNumber, model.QuestionSelect, model.QuestionFree:
-		default:
-			qtype = model.QuestionText
+		q, defErr := parseQuestionFields(r, fmt.Sprintf("q%d", i))
+		if defErr != "" {
+			orgs, _ := srv.store.ListOrganizations()
+			users, _ := srv.store.ListUsers()
+			srv.render(w, r, "case_new.html", "案件を作成", newCaseData{
+				Organizations: orgs,
+				OrgUsers:      orgUsersOf(users, user.OrgID),
+				Error:         fmt.Sprintf("調査項目%d：%s", i, defErr),
+			})
+			return
 		}
-		questions = append(questions, model.Question{
-			Label:    label,
-			Type:     qtype,
-			Options:  strings.TrimSpace(r.FormValue(fmt.Sprintf("q%d_options", i))),
-			Required: r.FormValue(fmt.Sprintf("q%d_required", i)) != "",
-		})
+		questions = append(questions, q)
 	}
 
 	// Recipients: for outgoing cases, the checked organizations; for
@@ -416,11 +416,14 @@ type threadSection struct {
 }
 
 type caseDetailData struct {
-	Case        model.Case
-	Questions   []model.Question
-	Recipients  []model.Recipient
-	MyRecipient *model.Recipient // recipient row for the current user's org, if any
-	Activity    []activityItem
+	Case      model.Case
+	Questions []model.Question
+	// QuestionGroups is Questions grouped under their section
+	// headings (Q-03), for the detail page's rendering.
+	QuestionGroups []questionGroup
+	Recipients     []model.Recipient
+	MyRecipient    *model.Recipient // recipient row for the current user's org, if any
+	Activity       []activityItem
 
 	// Watchers （関係者， C-09). WatcherCandidates is populated only
 	// when the current user may manage watchers (see watchers.go).
@@ -497,7 +500,7 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 		recipients[i].Remindable = c.Direction == model.DirectionOutgoing &&
 			c.SenderOrgID == user.OrgID && remindableStatus(recipients[i].Status)
 	}
-	data := caseDetailData{Case: c, Questions: questions, Recipients: recipients}
+	data := caseDetailData{Case: c, Questions: questions, QuestionGroups: groupQuestions(questions), Recipients: recipients}
 	for i := range recipients {
 		if recipients[i].OrgID == user.OrgID {
 			data.MyRecipient = &recipients[i]
@@ -788,6 +791,9 @@ type answerData struct {
 	Case      model.Case
 	Recipient model.Recipient
 	Questions []model.Question
+	// QuestionGroups is Questions grouped under their section
+	// headings (Q-03), for the form's rendering.
+	QuestionGroups []questionGroup
 	// Answers holds the form's initial values: the draft value
 	// where a draft exists, otherwise the submitted value.
 	Answers map[int64]string
@@ -865,13 +871,14 @@ func (srv *Server) loadAnswerContext(w http.ResponseWriter, r *http.Request) (an
 	// organization (checked above), so exposing draft values here
 	// stays within Q-06 / U-03.
 	data = answerData{
-		Case:      c,
-		Recipient: rec,
-		Questions: questions,
-		Answers:   map[int64]string{},
-		Submitted: map[int64]string{},
-		Drafts:    map[int64]bool{},
-		Editable:  answerEditable(rec.Status),
+		Case:           c,
+		Recipient:      rec,
+		Questions:      questions,
+		QuestionGroups: groupQuestions(questions),
+		Answers:        map[int64]string{},
+		Submitted:      map[int64]string{},
+		Drafts:         map[int64]bool{},
+		Editable:       answerEditable(rec.Status),
 	}
 	for _, a := range rows {
 		data.Submitted[a.QuestionID] = a.Value
@@ -924,7 +931,26 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	values := map[int64]string{}
 	for _, q := range data.Questions {
-		values[q.ID] = strings.TrimSpace(r.FormValue(fmt.Sprintf("q_%d", q.ID)))
+		name := fmt.Sprintf("q_%d", q.ID)
+		switch q.Type {
+		case model.QuestionSelectMulti:
+			// Checkboxes post one value per chosen option; the
+			// stored answer joins them with newlines.
+			var chosen []string
+			for _, v := range r.Form[name] {
+				if v = strings.TrimSpace(v); v != "" {
+					chosen = append(chosen, v)
+				}
+			}
+			values[q.ID] = strings.Join(chosen, "\n")
+		case model.QuestionAmount:
+			// Commas are accepted on input and normalized away
+			// on save (drafts and submissions alike), so stored
+			// amounts are always plain integers.
+			values[q.ID] = normalizeAmountValue(strings.TrimSpace(r.FormValue(name)))
+		default:
+			values[q.ID] = strings.TrimSpace(r.FormValue(name))
+		}
 	}
 	user := currentUser(r)
 
@@ -1043,10 +1069,24 @@ type aggregateData struct {
 	Case       model.Case
 	Questions  []model.Question
 	Recipients []model.Recipient
+	// QuestionGroups is Questions grouped under their section
+	// headings (Q-03), for the per-question summary cards.
+	QuestionGroups []questionGroup
 	// Values[recipientID][questionID] = answer value
 	Values map[int64]map[int64]string
-	// SelectCounts[questionID][option] = count
+	// SelectCounts[questionID][option] = count, for select and
+	// select_multi questions. A multi-select answer counts once
+	// under each option it chose.
 	SelectCounts map[int64]map[string]int
+	// NumericSums / NumericCounts aggregate the number and amount
+	// questions: the sum of the submitted values and how many
+	// answers went into it. Amount values are stored normalized
+	// (plain integers), so they sum like numbers.
+	NumericSums   map[int64]float64
+	NumericCounts map[int64]int
+	// AnswerCounts[questionID] = number of non-empty submitted
+	// answers, for every question type.
+	AnswerCounts map[int64]int
 }
 
 func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
@@ -1077,11 +1117,20 @@ func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := aggregateData{
-		Case:         c,
-		Questions:    questions,
-		Recipients:   recipients,
-		Values:       map[int64]map[int64]string{},
-		SelectCounts: map[int64]map[string]int{},
+		Case:           c,
+		Questions:      questions,
+		Recipients:     recipients,
+		QuestionGroups: groupQuestions(questions),
+		Values:         map[int64]map[int64]string{},
+		SelectCounts:   map[int64]map[string]int{},
+		NumericSums:    map[int64]float64{},
+		NumericCounts:  map[int64]int{},
+		AnswerCounts:   map[int64]int{},
+	}
+	for _, a := range answers {
+		if a.Value != "" {
+			data.AnswerCounts[a.QuestionID]++
+		}
 	}
 	for _, rcp := range recipients {
 		data.Values[rcp.ID] = map[int64]string{}
@@ -1093,16 +1142,41 @@ func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 		data.Values[a.CaseRecipientID][a.QuestionID] = a.Value
 	}
 	for _, q := range questions {
-		if q.Type != model.QuestionSelect {
-			continue
-		}
-		counts := map[string]int{}
-		for _, a := range answers {
-			if a.QuestionID == q.ID && a.Value != "" {
-				counts[a.Value]++
+		switch q.Type {
+		case model.QuestionSelect:
+			counts := map[string]int{}
+			for _, a := range answers {
+				if a.QuestionID == q.ID && a.Value != "" {
+					counts[a.Value]++
+				}
 			}
+			data.SelectCounts[q.ID] = counts
+		case model.QuestionSelectMulti:
+			counts := map[string]int{}
+			for _, a := range answers {
+				if a.QuestionID != q.ID {
+					continue
+				}
+				for _, tok := range splitMultiValue(a.Value) {
+					counts[tok]++
+				}
+			}
+			data.SelectCounts[q.ID] = counts
+		case model.QuestionNumber, model.QuestionAmount:
+			var sum float64
+			var n int
+			for _, a := range answers {
+				if a.QuestionID != q.ID || a.Value == "" {
+					continue
+				}
+				if f, err := strconv.ParseFloat(a.Value, 64); err == nil {
+					sum += f
+					n++
+				}
+			}
+			data.NumericSums[q.ID] = sum
+			data.NumericCounts[q.ID] = n
 		}
-		data.SelectCounts[q.ID] = counts
 	}
 	srv.render(w, r, "aggregate.html", "集計："+c.Title, data)
 }

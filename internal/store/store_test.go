@@ -407,3 +407,75 @@ func TestSessionLifecycle(t *testing.T) {
 		t.Error("GetSession after DeleteSession succeeded, want error")
 	}
 }
+
+// TestQuestionDefinitionRoundTrip covers the Q-01/Q-02/Q-03
+// definition model (migration 0011): the new question types and
+// definition settings survive CreateCase → ListQuestions, and the
+// ID-based ReplaceQuestions of the edit screen preserves them.
+func TestQuestionDefinitionRoundTrip(t *testing.T) {
+	st := newTestStore(t)
+	f := newFixture(t, st, model.CaseDraft)
+
+	want := model.Question{
+		Label: "予算額", Type: model.QuestionAmount, Required: true,
+		Section: "取組状況", HelpText: "合計を記入", Example: "1,500,000",
+		DecimalPlaces: -1, MinValue: "0", MaxValue: "100000000",
+	}
+	id, err := st.CreateCase(NewCase{
+		Direction: model.DirectionOutgoing, Title: "定義テスト", SenderOrgID: f.senderOrg,
+		OwnerUserID: f.senderUser, Status: model.CaseDraft,
+		Questions: []model.Question{
+			want,
+			{Label: "取組", Type: model.QuestionSelectMulti, Options: "甲\n乙", Section: "取組状況", DecimalPlaces: -1},
+			{Label: "開始日", Type: model.QuestionDate, DecimalPlaces: -1},
+			{Label: "削減量", Type: model.QuestionNumber, Unit: "トン", DecimalPlaces: 1, MinValue: "0"},
+		},
+		RecipientOrg: []int64{f.recipientOrg},
+	})
+	if err != nil {
+		t.Fatalf("CreateCase: %v", err)
+	}
+	_ = id
+	qs, err := st.ListQuestions(id)
+	if err != nil {
+		t.Fatalf("ListQuestions: %v", err)
+	}
+	if len(qs) != 4 {
+		t.Fatalf("ListQuestions returned %d rows, want 4", len(qs))
+	}
+	got := qs[0]
+	if got.Type != model.QuestionAmount || got.Section != want.Section ||
+		got.HelpText != want.HelpText || got.Example != want.Example ||
+		got.MinValue != want.MinValue || got.MaxValue != want.MaxValue || !got.Required {
+		t.Errorf("amount question round-trip mismatch: %+v", got)
+	}
+	if qs[1].Type != model.QuestionSelectMulti || qs[2].Type != model.QuestionDate {
+		t.Errorf("new types not stored: %q, %q", qs[1].Type, qs[2].Type)
+	}
+	if qs[3].Unit != "トン" || qs[3].DecimalPlaces != 1 {
+		t.Errorf("number settings not stored: unit=%q decimals=%d", qs[3].Unit, qs[3].DecimalPlaces)
+	}
+
+	// Editing through ReplaceQuestions (by ID) keeps the fields and
+	// applies changes.
+	edited := qs[3]
+	edited.MinValue = "10"
+	edits := make([]QuestionEdit, len(qs))
+	for i, q := range qs {
+		edits[i] = QuestionEdit{ID: q.ID, Question: q}
+	}
+	edits[3].Question = edited
+	if err := st.ReplaceQuestions(id, edits); err != nil {
+		t.Fatalf("ReplaceQuestions: %v", err)
+	}
+	qs2, err := st.ListQuestions(id)
+	if err != nil {
+		t.Fatalf("ListQuestions after edit: %v", err)
+	}
+	if qs2[3].MinValue != "10" || qs2[3].Unit != "トン" || qs2[3].DecimalPlaces != 1 {
+		t.Errorf("edit did not preserve/apply definition fields: %+v", qs2[3])
+	}
+	if qs2[0].Type != model.QuestionAmount || qs2[0].Example != want.Example {
+		t.Errorf("untouched question lost fields after edit: %+v", qs2[0])
+	}
+}

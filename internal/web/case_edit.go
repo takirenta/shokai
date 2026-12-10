@@ -105,6 +105,14 @@ type editQuestionRow struct {
 	Type     string
 	Options  string
 	Required bool
+	// Q-02/Q-03 definition settings (migration 0011).
+	Section       string
+	HelpText      string
+	Example       string
+	Unit          string
+	DecimalPlaces int // -1 = unconstrained (blank in the form)
+	MinValue      string
+	MaxValue      string
 }
 
 type editCaseData struct {
@@ -140,10 +148,12 @@ func (srv *Server) buildEditCaseData(c model.Case, recipients []model.Recipient,
 	for i, q := range questions {
 		data.Rows = append(data.Rows, editQuestionRow{
 			Index: i + 1, ID: q.ID, Label: q.Label, Type: q.Type, Options: q.Options, Required: q.Required,
+			Section: q.Section, HelpText: q.HelpText, Example: q.Example, Unit: q.Unit,
+			DecimalPlaces: q.DecimalPlaces, MinValue: q.MinValue, MaxValue: q.MaxValue,
 		})
 	}
 	for i := 0; i < 5; i++ {
-		data.Rows = append(data.Rows, editQuestionRow{Index: len(data.Rows) + 1, Type: model.QuestionText})
+		data.Rows = append(data.Rows, editQuestionRow{Index: len(data.Rows) + 1, Type: model.QuestionText, DecimalPlaces: -1})
 	}
 	return data, nil
 }
@@ -239,25 +249,22 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		qid, _ := strconv.ParseInt(r.FormValue(fmt.Sprintf("q%d_id", i)), 10, 64)
-		label := strings.TrimSpace(r.FormValue(labelKey))
-		if label == "" {
+		if strings.TrimSpace(r.FormValue(labelKey)) == "" {
 			continue
 		}
-		qtype := r.FormValue(fmt.Sprintf("q%d_type", i))
-		switch qtype {
-		case model.QuestionText, model.QuestionNumber, model.QuestionSelect, model.QuestionFree:
-		default:
-			qtype = model.QuestionText
+		q, defErr := parseQuestionFields(r, fmt.Sprintf("q%d", i))
+		if defErr != "" {
+			data, err := srv.buildEditCaseData(c, recipients, fmt.Sprintf("調査項目%d：%s", i, defErr))
+			if err != nil {
+				fail(w, http.StatusInternalServerError, "編集画面の取得に失敗しました")
+				return
+			}
+			users, _ := srv.store.ListUsers()
+			data.OrgUsers = orgUsersOf(users, user.OrgID)
+			srv.render(w, r, "case_edit.html", "案件を編集", data)
+			return
 		}
-		edits = append(edits, store.QuestionEdit{
-			ID: qid,
-			Question: model.Question{
-				Label:    label,
-				Type:     qtype,
-				Options:  strings.TrimSpace(r.FormValue(fmt.Sprintf("q%d_options", i))),
-				Required: r.FormValue(fmt.Sprintf("q%d_required", i)) != "",
-			},
-		})
+		edits = append(edits, store.QuestionEdit{ID: qid, Question: q})
 	}
 
 	// Recipients: outgoing cases only (an incoming case's recipient
@@ -373,7 +380,10 @@ func questionsEdited(old []model.Question, edits []store.QuestionEdit) bool {
 		}
 		q := e.Question
 		if oq.Label != q.Label || oq.Type != q.Type || oq.Options != q.Options ||
-			oq.Required != q.Required || oq.Position != i+1 {
+			oq.Required != q.Required || oq.Position != i+1 ||
+			oq.Section != q.Section || oq.HelpText != q.HelpText || oq.Example != q.Example ||
+			oq.Unit != q.Unit || oq.DecimalPlaces != q.DecimalPlaces ||
+			oq.MinValue != q.MinValue || oq.MaxValue != q.MaxValue {
 			return true
 		}
 	}

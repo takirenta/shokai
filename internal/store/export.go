@@ -33,20 +33,17 @@ func (s *Store) ListAllRecipients() ([]model.Recipient, error) {
 // ListAllQuestions returns every question of every case, ordered by
 // case then position.
 func (s *Store) ListAllQuestions() ([]model.Question, error) {
-	rows, err := s.db.Query(`SELECT id, case_id, position, label, type, options, required
-		FROM questions ORDER BY case_id, position`)
+	rows, err := s.db.Query(questionSelect + ` ORDER BY case_id, position`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []model.Question
 	for rows.Next() {
-		var q model.Question
-		var required int
-		if err := rows.Scan(&q.ID, &q.CaseID, &q.Position, &q.Label, &q.Type, &q.Options, &required); err != nil {
+		q, err := scanQuestion(rows)
+		if err != nil {
 			return nil, err
 		}
-		q.Required = required != 0
 		out = append(out, q)
 	}
 	return out, rows.Err()

@@ -11,12 +11,19 @@
 
     <h2>調査項目</h2>
     <div class="card">
-      {{range .Data.Questions}}
+      {{range $g := .Data.QuestionGroups}}
+      {{if $g.Section}}<h3>{{$g.Section}}</h3>{{end}}
+      {{range $g.Questions}}
       <p><strong>{{.Position}}. {{.Label}}</strong>
         <span class="badge">{{questionLabel .Type}}</span>
         {{if .Required}}<span class="badge returned">必須</span>{{end}}
-        {{if eq .Type "select"}}<br><span class="muted">選択肢：{{range $i, $o := splitLines .Options}}{{if $i}} / {{end}}{{$o}}{{end}}</span>{{end}}
+        {{if or (eq .Type "select") (eq .Type "select_multi")}}<br><span class="muted">選択肢：{{range $i, $o := splitLines .Options}}{{if $i}} / {{end}}{{$o}}{{end}}</span>{{end}}
+        {{if eq .Type "amount"}}<br><span class="muted">単位：円{{if or .MinValue .MaxValue}}／範囲：{{.MinValue}}〜{{.MaxValue}}{{end}}</span>{{end}}
+        {{if eq .Type "number"}}{{if or .Unit .MinValue .MaxValue (ge .DecimalPlaces 0)}}<br><span class="muted">{{if .Unit}}単位：{{.Unit}}{{end}}{{if or .MinValue .MaxValue}}／範囲：{{.MinValue}}〜{{.MaxValue}}{{end}}{{if ge .DecimalPlaces 0}}／小数第{{.DecimalPlaces}}位まで{{end}}</span>{{end}}{{end}}
+        {{if .HelpText}}<br><span class="muted">記入要領：{{.HelpText}}</span>{{end}}
+        {{if .Example}}<br><span class="muted">記入例：{{.Example}}</span>{{end}}
       </p>
+      {{end}}
       {{else}}
       <p class="muted">調査項目はありません。</p>
       {{end}}

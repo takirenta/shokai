@@ -7,7 +7,10 @@
 // organization's answer status independently.
 package model
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Direction of a case.
 const (
@@ -41,12 +44,19 @@ const (
 	RecipientDone      = "done"      // 完了
 )
 
-// Question types （調査項目）.
+// Question types （調査項目， Q-01). The stored answer of a
+// select_multi question joins the chosen options with newlines —
+// the same separator the Options definition uses. An amount answer
+// is stored as a plain integer string (commas accepted on input
+// are normalized away on save); a date answer is "YYYY-MM-DD".
 const (
-	QuestionText   = "text"   // 短文
-	QuestionNumber = "number" // 数値
-	QuestionSelect = "select" // 選択肢
-	QuestionFree   = "free"   // 自由記述
+	QuestionText        = "text"         // 短文
+	QuestionNumber      = "number"       // 数値
+	QuestionAmount      = "amount"       // 金額
+	QuestionSelect      = "select"       // 単一選択
+	QuestionSelectMulti = "select_multi" // 複数選択
+	QuestionDate        = "date"         // 日付
+	QuestionFree        = "free"         // 自由記述（長文）
 )
 
 // Organization is an agency / municipality / department that can send
@@ -238,14 +248,59 @@ type Recipient struct {
 }
 
 // Question is one survey item （調査項目） of a case.
+//
+// The definition settings beyond label/type come from Q-02 and
+// Q-03 (migration 0011): Section groups questions under a heading
+// on the forms and in the aggregation; HelpText （記入要領） and
+// Example （記入例） guide the answerer; Unit and DecimalPlaces
+// belong to number questions (an amount's unit is fixed to 円）;
+// MinValue / MaxValue bound number and amount answers and are
+// stored as plain numeric text ("" = no bound), enforced on
+// submission only (Q-05) — drafts are never blocked by them.
 type Question struct {
 	ID       int64
 	CaseID   int64
 	Position int
 	Label    string
 	Type     string
-	Options  string // newline-separated choices, for Type == select
+	Options  string // newline-separated choices, for select / select_multi
 	Required bool
+
+	// Q-03 grouping: the section heading this question belongs
+	// to; "" = ungrouped.
+	Section string
+	// Q-02 definition settings.
+	HelpText      string // 補足説明（記入要領）
+	Example       string // 記入例
+	Unit          string // 単位 (number only)
+	DecimalPlaces int    // 小数桁数 (number only); -1 = unconstrained
+	MinValue      string // 入力値の下限 (number / amount); "" = none
+	MaxValue      string // 入力値の上限 (number / amount); "" = none
+}
+
+// OptionsList returns the defined options of a select /
+// select_multi question, trimmed and without blank lines.
+func (q Question) OptionsList() []string {
+	var out []string
+	for _, line := range strings.Split(q.Options, "\n") {
+		if opt := strings.TrimSpace(line); opt != "" {
+			out = append(out, opt)
+		}
+	}
+	return out
+}
+
+// DisplayUnit returns the unit shown next to a number / amount
+// input and in aggregation displays: 円 for amounts (fixed), the
+// question's Unit for numbers, "" for everything else.
+func (q Question) DisplayUnit() string {
+	switch q.Type {
+	case QuestionAmount:
+		return "円"
+	case QuestionNumber:
+		return q.Unit
+	}
+	return ""
 }
 
 // Answer is one recipient's answer to one question.
@@ -526,8 +581,14 @@ func QuestionTypeLabel(t string) string {
 		return "短文"
 	case QuestionNumber:
 		return "数値"
+	case QuestionAmount:
+		return "金額"
 	case QuestionSelect:
-		return "選択肢"
+		return "単一選択"
+	case QuestionSelectMulti:
+		return "複数選択"
+	case QuestionDate:
+		return "日付"
 	case QuestionFree:
 		return "自由記述"
 	}

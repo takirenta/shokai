@@ -117,8 +117,16 @@ type questionJSON struct {
 	Position int    `json:"position"`
 	Label    string `json:"label"`
 	Type     string `json:"type"`
-	Options  string `json:"options"` // newline-separated, for type == select
+	Options  string `json:"options"` // newline-separated, for select / select_multi
 	Required bool   `json:"required"`
+	// Q-02/Q-03 definition settings (migration 0011).
+	Section       string `json:"section"`
+	HelpText      string `json:"help_text"`
+	Example       string `json:"example"`
+	Unit          string `json:"unit"`           // number only
+	DecimalPlaces int    `json:"decimal_places"` // number only; -1 = unconstrained
+	MinValue      string `json:"min_value"`      // number / amount; "" = no bound
+	MaxValue      string `json:"max_value"`      // number / amount; "" = no bound
 }
 
 type answerJSON struct {
@@ -216,7 +224,9 @@ func toRecipientJSON(r model.Recipient) recipientJSON {
 
 func toQuestionJSON(q model.Question) questionJSON {
 	return questionJSON{ID: q.ID, CaseID: q.CaseID, Position: q.Position, Label: q.Label,
-		Type: q.Type, Options: q.Options, Required: q.Required}
+		Type: q.Type, Options: q.Options, Required: q.Required,
+		Section: q.Section, HelpText: q.HelpText, Example: q.Example, Unit: q.Unit,
+		DecimalPlaces: q.DecimalPlaces, MinValue: q.MinValue, MaxValue: q.MaxValue}
 }
 
 func toAnswerJSON(a model.Answer) answerJSON {

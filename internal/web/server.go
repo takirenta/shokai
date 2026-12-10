@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"shokai/internal/auth"
@@ -47,6 +48,11 @@ func New(st *store.Store) (*Server, error) {
 				return 0
 			}
 			return c.RecipientDone * 100 / c.RecipientTotal
+		},
+		// numFmt formats an aggregated float without scientific
+		// notation (1500000, not 1.5e+06).
+		"numFmt": func(f float64) string {
+			return strconv.FormatFloat(f, 'f', -1, 64)
 		},
 		"splitLines": func(s string) []string {
 			if strings.TrimSpace(s) == "" {

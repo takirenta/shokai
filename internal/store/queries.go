@@ -183,8 +183,11 @@ func (s *Store) CreateCase(nc NewCase) (int64, error) {
 		if q.Required {
 			required = 1
 		}
-		if _, err := tx.Exec(`INSERT INTO questions (case_id, position, label, type, options, required)
-			VALUES (?, ?, ?, ?, ?, ?)`, caseID, i+1, q.Label, q.Type, q.Options, required); err != nil {
+		if _, err := tx.Exec(`INSERT INTO questions (case_id, position, label, type, options, required,
+				section, help_text, example, unit, decimal_places, min_value, max_value)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			caseID, i+1, q.Label, q.Type, q.Options, required,
+			q.Section, q.HelpText, q.Example, q.Unit, q.DecimalPlaces, q.MinValue, q.MaxValue); err != nil {
 			return 0, fmt.Errorf("insert question: %w", err)
 		}
 	}
@@ -266,21 +269,34 @@ func (s *Store) UpdateRecipientStatus(recipientID int64, status string) error {
 
 // --- Questions & answers ---------------------------------------------------
 
+// questionSelect lists every question column, including the
+// Q-02/Q-03 definition settings (migration 0011).
+const questionSelect = `
+SELECT id, case_id, position, label, type, options, required,
+       section, help_text, example, unit, decimal_places, min_value, max_value
+FROM questions`
+
+func scanQuestion(row interface{ Scan(...any) error }) (model.Question, error) {
+	var q model.Question
+	var required int
+	err := row.Scan(&q.ID, &q.CaseID, &q.Position, &q.Label, &q.Type, &q.Options, &required,
+		&q.Section, &q.HelpText, &q.Example, &q.Unit, &q.DecimalPlaces, &q.MinValue, &q.MaxValue)
+	q.Required = required != 0
+	return q, err
+}
+
 func (s *Store) ListQuestions(caseID int64) ([]model.Question, error) {
-	rows, err := s.db.Query(`SELECT id, case_id, position, label, type, options, required
-		FROM questions WHERE case_id = ? ORDER BY position`, caseID)
+	rows, err := s.db.Query(questionSelect+` WHERE case_id = ? ORDER BY position`, caseID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []model.Question
 	for rows.Next() {
-		var q model.Question
-		var required int
-		if err := rows.Scan(&q.ID, &q.CaseID, &q.Position, &q.Label, &q.Type, &q.Options, &required); err != nil {
+		q, err := scanQuestion(rows)
+		if err != nil {
 			return nil, err
 		}
-		q.Required = required != 0
 		out = append(out, q)
 	}
 	return out, rows.Err()

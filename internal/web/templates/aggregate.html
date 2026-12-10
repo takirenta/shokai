@@ -22,19 +22,29 @@
   {{end}}
 </table>
 
-<h2>選択肢の集計</h2>
-{{range $q := .Data.Questions}}
-{{if eq $q.Type "select"}}
+<h2>項目別集計</h2>
+{{range $g := .Data.QuestionGroups}}
+{{if $g.Section}}<h3>{{$g.Section}}</h3>{{end}}
+{{range $q := $g.Questions}}
 <div class="card">
-  <p><strong>{{$q.Label}}</strong></p>
+  <p><strong>{{$q.Position}}. {{$q.Label}}</strong> <span class="muted">（{{questionLabel $q.Type}}）</span></p>
+  {{if or (eq $q.Type "select") (eq $q.Type "select_multi")}}
   <table>
     <tr><th>選択肢</th><th>件数</th></tr>
     {{range $opt := splitLines $q.Options}}
     <tr><td>{{$opt}}</td><td>{{index (index $.Data.SelectCounts $q.ID) $opt}} 件</td></tr>
     {{end}}
   </table>
+  {{else if or (eq $q.Type "number") (eq $q.Type "amount")}}
+  <p>合計：{{numFmt (index $.Data.NumericSums $q.ID)}}{{if eq $q.Type "amount"}} 円{{else if $q.Unit}} {{$q.Unit}}{{end}}
+     ／ 回答数：{{index $.Data.NumericCounts $q.ID}} 件</p>
+  {{else}}
+  <p>回答数：{{index $.Data.AnswerCounts $q.ID}} 件（回答内容は上記の回答一覧をご覧ください）</p>
+  {{end}}
 </div>
 {{end}}
+{{else}}
+<p class="muted">調査項目はありません。</p>
 {{end}}
 <h2>エクスポート</h2>
 <p>

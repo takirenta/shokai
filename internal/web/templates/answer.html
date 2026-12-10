@@ -13,22 +13,39 @@
 <form method="post" action="/cases/{{$d.Case.ID}}/recipients/{{$d.Recipient.ID}}/answer">
   <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
   <div class="card">
-    {{range .Data.Questions}}
+    {{range $g := .Data.QuestionGroups}}
+    {{if $g.Section}}<h3>{{$g.Section}}</h3>{{end}}
+    {{range $g.Questions}}
     {{$val := index $.Data.Answers .ID}}
     <label>{{.Position}}. {{.Label}}{{if .Required}} *{{end}} <span class="muted">（{{questionLabel .Type}}）</span>{{if index $.Data.Drafts .ID}} <span class="badge drafting">下書き</span>{{end}}</label>
+    {{if .HelpText}}<p class="muted" style="margin:2px 0 6px">{{.HelpText}}</p>{{end}}
     {{if eq .Type "select"}}
       <select name="q_{{.ID}}" {{if not $d.Editable}}disabled{{end}}>
         <option value="">（選択してください）</option>
         {{range $opt := splitLines .Options}}<option value="{{$opt}}" {{if eq $opt $val}}selected{{end}}>{{$opt}}</option>{{end}}
       </select>
+    {{else if eq .Type "select_multi"}}
+      {{$qid := .ID}}
+      {{$chosen := splitLines $val}}
+      {{range $opt := splitLines .Options}}
+      <div><label style="font-weight:normal; margin:2px 0;">
+        <input type="checkbox" name="q_{{$qid}}" value="{{$opt}}" {{range $chosen}}{{if eq . $opt}}checked{{end}}{{end}} {{if not $d.Editable}}disabled{{end}}> {{$opt}}
+      </label></div>
+      {{end}}
     {{else if eq .Type "number"}}
-      <input type="number" name="q_{{.ID}}" value="{{$val}}" step="any" inputmode="decimal" {{if not $d.Editable}}disabled{{end}}>
+      <input type="number" name="q_{{.ID}}" value="{{$val}}" step="any" inputmode="decimal" {{if .Example}}placeholder="{{.Example}}"{{end}} {{if not $d.Editable}}disabled{{end}}>{{if .Unit}} {{.Unit}}{{end}}
+    {{else if eq .Type "amount"}}
+      <input type="text" name="q_{{.ID}}" value="{{$val}}" inputmode="numeric" {{if .Example}}placeholder="{{.Example}}"{{end}} {{if not $d.Editable}}disabled{{end}}> 円
+    {{else if eq .Type "date"}}
+      <input type="date" name="q_{{.ID}}" value="{{$val}}" {{if not $d.Editable}}disabled{{end}}>
     {{else if eq .Type "free"}}
-      <textarea name="q_{{.ID}}" maxlength="10000" {{if not $d.Editable}}disabled{{end}}>{{$val}}</textarea>
+      <textarea name="q_{{.ID}}" maxlength="10000" {{if .Example}}placeholder="{{.Example}}"{{end}} {{if not $d.Editable}}disabled{{end}}>{{$val}}</textarea>
     {{else}}
-      <input type="text" name="q_{{.ID}}" value="{{$val}}" maxlength="1000" {{if not $d.Editable}}disabled{{end}}>
+      <input type="text" name="q_{{.ID}}" value="{{$val}}" maxlength="1000" {{if .Example}}placeholder="{{.Example}}"{{end}} {{if not $d.Editable}}disabled{{end}}>
     {{end}}
+    {{if and .Example (or (eq .Type "select") (eq .Type "select_multi") (eq .Type "date"))}}<p class="muted" style="margin:2px 0 6px">記入例：{{.Example}}</p>{{end}}
     {{with index $d.Errors .ID}}<p class="error">{{.}}</p>{{end}}
+    {{end}}
     {{else}}
     <p class="muted">調査項目はありません。</p>
     {{end}}

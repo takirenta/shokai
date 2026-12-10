@@ -140,13 +140,20 @@ func (s *Store) ReplaceQuestions(caseID int64, edits []QuestionEdit) error {
 			required = 1
 		}
 		if e.ID > 0 {
-			if _, err := tx.Exec(`UPDATE questions SET position = ?, label = ?, type = ?, options = ?, required = ?
-				WHERE id = ? AND case_id = ?`, i+1, q.Label, q.Type, q.Options, required, e.ID, caseID); err != nil {
+			if _, err := tx.Exec(`UPDATE questions SET position = ?, label = ?, type = ?, options = ?, required = ?,
+					section = ?, help_text = ?, example = ?, unit = ?, decimal_places = ?, min_value = ?, max_value = ?
+				WHERE id = ? AND case_id = ?`,
+				i+1, q.Label, q.Type, q.Options, required,
+				q.Section, q.HelpText, q.Example, q.Unit, q.DecimalPlaces, q.MinValue, q.MaxValue,
+				e.ID, caseID); err != nil {
 				return fmt.Errorf("update question: %w", err)
 			}
 		} else {
-			if _, err := tx.Exec(`INSERT INTO questions (case_id, position, label, type, options, required)
-				VALUES (?, ?, ?, ?, ?, ?)`, caseID, i+1, q.Label, q.Type, q.Options, required); err != nil {
+			if _, err := tx.Exec(`INSERT INTO questions (case_id, position, label, type, options, required,
+					section, help_text, example, unit, decimal_places, min_value, max_value)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				caseID, i+1, q.Label, q.Type, q.Options, required,
+				q.Section, q.HelpText, q.Example, q.Unit, q.DecimalPlaces, q.MinValue, q.MaxValue); err != nil {
 				return fmt.Errorf("insert question: %w", err)
 			}
 		}

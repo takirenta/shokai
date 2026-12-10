@@ -73,7 +73,7 @@
 // Plain DOM scripting (no framework): build 5 question rows and
 // toggle sender/recipient blocks by direction.
 (function () {
-  var types = [["text","短文"],["number","数値"],["select","選択肢"],["free","自由記述"]];
+  var types = [["text","短文"],["number","数値"],["amount","金額"],["select","単一選択"],["select_multi","複数選択"],["date","日付"],["free","自由記述"]];
   var wrap = document.getElementById("questions");
   for (var i = 1; i <= 5; i++) {
     var div = document.createElement("div");
@@ -86,9 +86,23 @@
       '<input type="text" name="q' + i + '_label">' +
       "<label>形式</label>" +
       '<select name="q' + i + '_type">' + opts + "</select>" +
-      "<label>選択肢（形式が「選択肢」の場合のみ、1行に1つ）</label>" +
+      "<label>選択肢（形式が「単一選択」「複数選択」の場合のみ、1行に1つ）</label>" +
       '<textarea name="q' + i + '_options" style="min-height:54px"></textarea>' +
-      '<label style="font-weight:normal"><input type="checkbox" name="q' + i + '_required" value="1"> 必須</label>';
+      '<label style="font-weight:normal"><input type="checkbox" name="q' + i + '_required" value="1"> 必須</label>' +
+      "<label>セクション（見出し）</label>" +
+      '<input type="text" name="q' + i + '_section">' +
+      "<label>補足説明（記入要領）</label>" +
+      '<input type="text" name="q' + i + '_help">' +
+      "<label>記入例</label>" +
+      '<input type="text" name="q' + i + '_example">' +
+      "<label>単位（数値のみ）</label>" +
+      '<input type="text" name="q' + i + '_unit">' +
+      "<label>小数桁数（数値のみ。空欄＝制限なし、0＝整数のみ）</label>" +
+      '<input type="number" name="q' + i + '_decimals" min="0" max="10">' +
+      "<label>入力値の範囲（数値・金額のみ。下限）</label>" +
+      '<input type="text" name="q' + i + '_min">' +
+      "<label>入力値の範囲（数値・金額のみ。上限）</label>" +
+      '<input type="text" name="q' + i + '_max">';
     wrap.appendChild(div);
   }
   var dir = document.getElementById("direction");
