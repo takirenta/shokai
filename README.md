@@ -10,7 +10,7 @@
 
 使い方とデモ案件のガイドツアーは [docs/manual.txt](docs/manual.txt) にあります。Windows試用版ZIPが手元にある場合は、展開して起動用バッチをダブルクリックするだけで、自分のPC内だけでデモを動かせます。
 
-なお、Windows試用版ZIPは現時点ではGitHub Releaseには添付されていません。現在のRelease v0.1.0の添付ファイルはLinux amd64版です。Windows版はソースからクロスビルドもできます。
+Windows試用版ZIPとLinux amd64版は、GitHub Release v0.1.1（https://github.com/takirenta/shokai/releases/tag/v0.1.1）から入手できます。Windows版はソースからクロスビルドもできます。
 
 ## 現在できること（フェーズ1）
 
