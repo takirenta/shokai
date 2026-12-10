@@ -88,13 +88,14 @@
 </p>
 <table>
   <tr>
-    <th>区分</th><th>件名</th><th>発出元</th><th>期限</th>
+    <th>区分</th><th>件名</th><th>文書番号</th><th>発出元</th><th>期限</th>
     <th>ステータス</th><th>回答進捗</th><th>担当</th><th>操作</th>
   </tr>
   {{range .Data.Cases}}
   <tr>
     <td><span class="badge">{{directionLabel .Direction}}</span></td>
     <td><a href="/cases/{{.ID}}">{{.Title}}</a></td>
+    <td>{{if .DocNumber}}{{.DocNumber}}{{else}}－{{end}}</td>
     <td>{{.SenderOrgName}}</td>
     <td>{{if .Deadline}}{{.Deadline}}{{else}}－{{end}}</td>
     <td><span class="badge">{{caseLabel .Case}}</span></td>
@@ -115,7 +116,7 @@
     </td>
   </tr>
   {{else}}
-  <tr><td colspan="8">条件に合う案件はありません。</td></tr>
+  <tr><td colspan="9">条件に合う案件はありません。</td></tr>
   {{end}}
 </table>
 {{end}}

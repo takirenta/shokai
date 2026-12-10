@@ -90,6 +90,12 @@ type caseJSON struct {
 	RecipientDone  int    `json:"recipient_done"`
 	CreatedAt      string `json:"created_at"`
 	UpdatedAt      string `json:"updated_at"`
+	// C-02 fields (migration 0010).
+	Basis          string `json:"basis"`
+	DocNumber      string `json:"doc_number"`
+	SentDate       string `json:"sent_date"`
+	ApproverUserID int64  `json:"approver_user_id"`
+	ApproverName   string `json:"approver_name"`
 }
 
 type recipientJSON struct {
@@ -194,6 +200,8 @@ func toCaseJSON(c model.Case) caseJSON {
 		Deadline: c.Deadline, Status: c.Status,
 		RecipientTotal: c.RecipientTotal, RecipientDone: c.RecipientDone,
 		CreatedAt: formatTimeJSON(c.CreatedAt), UpdatedAt: formatTimeJSON(c.UpdatedAt),
+		Basis: c.Basis, DocNumber: c.DocNumber, SentDate: c.SentDate,
+		ApproverUserID: c.ApproverUserID, ApproverName: c.ApproverName,
 	}
 }
 
@@ -578,7 +586,8 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := [][]string{
 		{"案件ID", "区分", "件名", "説明", "発出元組織", "担当者", "回答期限", "ステータス",
-			"宛先数", "回答済・完了数", "作成日時", "更新日時"},
+			"宛先数", "回答済・完了数", "作成日時", "更新日時",
+			"文書番号", "根拠", "発出日", "承認者"},
 	}
 	for _, c := range cases {
 		rows = append(rows, []string{
@@ -594,6 +603,10 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprint(c.RecipientDone),
 			formatTimeCSV(c.CreatedAt),
 			formatTimeCSV(c.UpdatedAt),
+			c.DocNumber,
+			c.Basis,
+			c.SentDate,
+			c.ApproverName,
 		})
 	}
 	_ = srv.store.Audit(user.ID, "export.cases_csv", "export", 0,

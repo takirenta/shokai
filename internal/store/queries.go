@@ -64,17 +64,21 @@ SELECT c.id, c.direction, c.title, c.description, c.sender_org_id,
        c.created_at, c.updated_at,
        COALESCE(o.name, ''), COALESCE(u.name, ''),
        (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id),
-       (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status IN ('answered', 'done'))
+       (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status IN ('answered', 'done')),
+       c.basis, c.doc_number, COALESCE(c.sent_date, ''),
+       COALESCE(c.approver_user_id, 0), COALESCE(au.name, '')
 FROM cases c
 LEFT JOIN organizations o ON o.id = c.sender_org_id
-LEFT JOIN users u ON u.id = c.owner_user_id`
+LEFT JOIN users u ON u.id = c.owner_user_id
+LEFT JOIN users au ON au.id = c.approver_user_id`
 
 func scanCase(row interface{ Scan(...any) error }) (model.Case, error) {
 	var c model.Case
 	var created, updated string
 	err := row.Scan(&c.ID, &c.Direction, &c.Title, &c.Description, &c.SenderOrgID,
 		&c.OwnerUserID, &c.Deadline, &c.Status, &created, &updated,
-		&c.SenderOrgName, &c.OwnerName, &c.RecipientTotal, &c.RecipientDone)
+		&c.SenderOrgName, &c.OwnerName, &c.RecipientTotal, &c.RecipientDone,
+		&c.Basis, &c.DocNumber, &c.SentDate, &c.ApproverUserID, &c.ApproverName)
 	c.CreatedAt = ParseTime(created)
 	c.UpdatedAt = ParseTime(updated)
 	return c, err
@@ -125,6 +129,16 @@ type NewCase struct {
 	Status       string
 	Questions    []model.Question
 	RecipientOrg []int64 // organization IDs to address the case to
+
+	// C-02 fields. SentDate is the issue date （発出日）: for an
+	// incoming case it is the sender's issue date as printed on
+	// the inquiry document; for an outgoing case created already
+	// issued, the caller stamps the issue date (today when not
+	// specified by hand).
+	Basis          string
+	DocNumber      string
+	SentDate       string
+	ApproverUserID int64
 }
 
 // CreateCase inserts a case with its questions and recipient rows in
@@ -144,9 +158,19 @@ func (s *Store) CreateCase(nc NewCase) (int64, error) {
 	if nc.Deadline != "" {
 		deadline = nc.Deadline
 	}
-	res, err := tx.Exec(`INSERT INTO cases (direction, title, description, sender_org_id, owner_user_id, deadline, status)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		nc.Direction, nc.Title, nc.Description, nc.SenderOrgID, owner, deadline, nc.Status)
+	var sentDate any
+	if nc.SentDate != "" {
+		sentDate = nc.SentDate
+	}
+	var approver any
+	if nc.ApproverUserID > 0 {
+		approver = nc.ApproverUserID
+	}
+	res, err := tx.Exec(`INSERT INTO cases (direction, title, description, sender_org_id, owner_user_id, deadline, status,
+			basis, doc_number, sent_date, approver_user_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		nc.Direction, nc.Title, nc.Description, nc.SenderOrgID, owner, deadline, nc.Status,
+		nc.Basis, nc.DocNumber, sentDate, approver)
 	if err != nil {
 		return 0, fmt.Errorf("insert case: %w", err)
 	}

@@ -8,6 +8,8 @@
 
 {{if $d.Drafts}}<p class="card">未提出の下書きがあります。下書きは提出するまで<strong>自組織の利用者だけ</strong>が閲覧でき、発出元には提出済みの回答（あれば）が表示され続けます。</p>{{end}}
 
+{{if $d.FormError}}<p class="error">{{$d.FormError}}</p>{{end}}
+
 <form method="post" action="/cases/{{$d.Case.ID}}/recipients/{{$d.Recipient.ID}}/answer">
   <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
   <div class="card">
@@ -20,12 +22,13 @@
         {{range $opt := splitLines .Options}}<option value="{{$opt}}" {{if eq $opt $val}}selected{{end}}>{{$opt}}</option>{{end}}
       </select>
     {{else if eq .Type "number"}}
-      <input type="number" name="q_{{.ID}}" value="{{$val}}" step="any" {{if not $d.Editable}}disabled{{end}}>
+      <input type="number" name="q_{{.ID}}" value="{{$val}}" step="any" inputmode="decimal" {{if not $d.Editable}}disabled{{end}}>
     {{else if eq .Type "free"}}
-      <textarea name="q_{{.ID}}" {{if not $d.Editable}}disabled{{end}}>{{$val}}</textarea>
+      <textarea name="q_{{.ID}}" maxlength="10000" {{if not $d.Editable}}disabled{{end}}>{{$val}}</textarea>
     {{else}}
-      <input type="text" name="q_{{.ID}}" value="{{$val}}" {{if not $d.Editable}}disabled{{end}}>
+      <input type="text" name="q_{{.ID}}" value="{{$val}}" maxlength="1000" {{if not $d.Editable}}disabled{{end}}>
     {{end}}
+    {{with index $d.Errors .ID}}<p class="error">{{.}}</p>{{end}}
     {{else}}
     <p class="muted">調査項目はありません。</p>
     {{end}}

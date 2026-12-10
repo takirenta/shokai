@@ -16,6 +16,26 @@
     <label>説明・依頼文</label>
     <textarea name="description"></textarea>
 
+    <label>根拠（法令名・依頼文書名等）</label>
+    <input type="text" name="basis">
+
+    <label>文書番号</label>
+    <input type="text" name="doc_number">
+
+    <label>発出日（受照会の場合は発出元の発出日。発照会で未入力のまま発出する場合は当日が記録されます）</label>
+    <input type="date" name="sent_date">
+
+    <label>担当者</label>
+    <select name="owner_user_id">
+      {{range .Data.OrgUsers}}<option value="{{.ID}}" {{if eq .ID $.CurrentUser.ID}}selected{{end}}>{{.Name}}</option>{{end}}
+    </select>
+
+    <label>承認者</label>
+    <select name="approver_user_id">
+      <option value="">（未設定）</option>
+      {{range .Data.OrgUsers}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+    </select>
+
     <label>回答期限</label>
     <input type="date" name="deadline">
 

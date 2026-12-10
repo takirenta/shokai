@@ -36,6 +36,7 @@ func New(st *store.Store) (*Server, error) {
 	funcs := template.FuncMap{
 		"directionLabel": model.DirectionLabel,
 		"recipientLabel": model.RecipientStatusLabel,
+		"extensionLabel": model.ExtensionRequestStatusLabel,
 		"questionLabel":  model.QuestionTypeLabel,
 		"roleLabel":      model.RoleLabel,
 		"caseLabel": func(c model.Case) string {
@@ -67,7 +68,7 @@ func New(st *store.Store) (*Server, error) {
 
 	pages := []string{
 		"dashboard.html",
-		"cases.html", "board.html", "case_new.html", "case_detail.html",
+		"cases.html", "board.html", "case_new.html", "case_detail.html", "case_edit.html",
 		"answer.html", "aggregate.html", "audit.html", "password.html", "reminders.html",
 		"notifications.html",
 		"admin_users.html", "admin_user_new.html", "admin_user_created.html", "admin_user_edit.html",
@@ -120,6 +121,13 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /cases/new", srv.newCaseForm)
 	mux.HandleFunc("POST /cases", srv.createCase)
 	mux.HandleFunc("GET /cases/{id}", srv.caseDetail)
+	// Case editing, deadline changes and extension requests
+	// (handlers in case_edit.go; C-01/C-02, D-05).
+	mux.HandleFunc("GET /cases/{id}/edit", srv.editCaseForm)
+	mux.HandleFunc("POST /cases/{id}/edit", srv.updateCase)
+	mux.HandleFunc("POST /cases/{id}/deadline", srv.changeDeadline)
+	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/extension", srv.requestExtension)
+	mux.HandleFunc("POST /cases/{id}/extensions/{eid}/decision", srv.decideExtension)
 	mux.HandleFunc("POST /cases/{id}/duplicate", srv.duplicateCase)
 	mux.HandleFunc("POST /cases/{id}/attachments", srv.uploadAttachment)
 	mux.HandleFunc("GET /cases/{id}/attachments/{aid}/download", srv.downloadAttachment)

@@ -49,6 +49,13 @@ func (s *Store) DuplicateCase(srcID, ownerUserID int64) (int64, error) {
 		Status:       status,
 		Questions:    questions,
 		RecipientOrg: orgIDs,
+		// C-02 fields: the 根拠 (legal/documentary basis) is part of
+		// the survey definition and carries over, as do the approver
+		// designation. The 文書番号 and 発出日 belong to the original
+		// issuance — the copy gets its own when it is issued — so
+		// they start empty.
+		Basis:          src.Basis,
+		ApproverUserID: src.ApproverUserID,
 	})
 }
 

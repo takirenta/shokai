@@ -63,6 +63,17 @@
         <td>
           {{if eq .OrgID $.CurrentUser.OrgID}}
           <a class="btn small" href="/cases/{{$c.ID}}/recipients/{{.ID}}/answer">回答を入力</a>
+          {{if and $c.Deadline (not (index $.Data.PendingExtension .ID))}}
+          <form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/extension" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <input type="date" name="requested_deadline" required>
+            <input type="text" name="reason" placeholder="延長理由" required style="width:130px">
+            <button class="btn small sub" type="submit">期限延長を依頼</button>
+          </form>
+          {{end}}
+          {{end}}
+          {{if index $.Data.PendingExtension .ID}}
+          <span class="badge reviewing">延長依頼中</span>
           {{end}}
           {{if and (eq $c.Direction "outgoing") (eq $c.SenderOrgID $.CurrentUser.OrgID)}}
           <form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/status" class="inline-form">
@@ -95,6 +106,49 @@
       <tr><td colspan="6">宛先が登録されていません。</td></tr>
       {{end}}
     </table>
+
+    {{if .Data.ExtensionRequests}}
+    <h2>延長依頼</h2>
+    <div class="card">
+      {{range .Data.ExtensionRequests}}
+      <div class="activity-item">
+        <p class="activity-head">
+          <strong>{{.RecipientOrgName}}</strong>
+          <span class="badge">{{extensionLabel .Status}}</span>
+          <span class="muted">{{.CreatedAt.Format "2006-01-02 15:04"}}</span>
+        </p>
+        <p class="activity-body">希望期限：{{.RequestedDeadline}}<br>理由：{{.Reason}}
+          {{if .RequestedByName}}<br><span class="muted">依頼者：{{.RequestedByName}}</span>{{end}}
+          {{if .DecidedByName}}<br><span class="muted">決定者：{{.DecidedByName}}{{if .DecisionNote}}／メモ：{{.DecisionNote}}{{end}}</span>{{end}}
+        </p>
+        {{if and (eq .Status "requested") (eq $c.SenderOrgID $.CurrentUser.OrgID)}}
+        <form method="post" action="/cases/{{$c.ID}}/extensions/{{.ID}}/decision" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <input type="text" name="note" placeholder="メモ（任意）" style="width:160px">
+          <button class="btn small" type="submit" name="decision" value="approve">承認する</button>
+          <button class="btn small sub" type="submit" name="decision" value="reject">却下する</button>
+        </form>
+        {{end}}
+      </div>
+      {{end}}
+    </div>
+    {{end}}
+
+    {{if .Data.DeadlineChanges}}
+    <h2>期限変更履歴</h2>
+    <div class="card">
+      {{range .Data.DeadlineChanges}}
+      <div class="activity-item">
+        <p class="activity-head">
+          <strong>{{if .ChangedByName}}{{.ChangedByName}}{{else}}システム{{end}}</strong>
+          <span class="muted">{{.CreatedAt.Format "2006-01-02 15:04"}}</span>
+          {{if eq .Source "extension_request"}}<span class="badge reviewing">延長依頼の承認による変更</span>{{end}}
+        </p>
+        <p class="activity-body">{{if .OldDeadline}}{{.OldDeadline}}{{else}}（未設定）{{end}} → {{if .NewDeadline}}{{.NewDeadline}}{{else}}（未設定）{{end}}<br>理由：{{.Reason}}</p>
+      </div>
+      {{end}}
+    </div>
+    {{end}}
 
     {{if .Data.Threads}}
     <h2>宛先別質疑スレッド</h2>
@@ -155,6 +209,10 @@
         <tr><th>ステータス</th><td><span class="badge">{{caseLabel $c}}</span></td></tr>
         <tr><th>発出元</th><td>{{$c.SenderOrgName}}</td></tr>
         <tr><th>担当</th><td>{{if $c.OwnerName}}{{$c.OwnerName}}{{else}}－{{end}}</td></tr>
+        <tr><th>承認者</th><td>{{if $c.ApproverName}}{{$c.ApproverName}}{{else}}－{{end}}</td></tr>
+        <tr><th>文書番号</th><td>{{if $c.DocNumber}}{{$c.DocNumber}}{{else}}－{{end}}</td></tr>
+        <tr><th>根拠</th><td>{{if $c.Basis}}{{$c.Basis}}{{else}}－{{end}}</td></tr>
+        <tr><th>発出日</th><td>{{if $c.SentDate}}{{$c.SentDate}}{{else}}－{{end}}</td></tr>
         <tr><th>回答期限</th><td>{{if $c.Deadline}}{{$c.Deadline}}{{else}}－{{end}}</td></tr>
         <tr><th>進捗</th><td>
           {{if $c.RecipientTotal}}
@@ -183,6 +241,19 @@
         </select>
         <p><button class="btn small" type="submit">変更する</button></p>
       </form>
+      {{if .Data.CanEdit}}
+      <p><a class="btn sub" href="/cases/{{$c.ID}}/edit">案件を編集する</a></p>
+      <p class="muted">発出前のみ編集できます（件名・根拠・文書番号・調査項目・宛先など）。</p>
+      {{end}}
+      {{if .Data.CanChangeDeadline}}
+      <form method="post" action="/cases/{{$c.ID}}/deadline">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <label>回答期限の変更（理由必須・履歴に残ります）</label>
+        <input type="date" name="deadline" value="{{$c.Deadline}}">
+        <input type="text" name="reason" placeholder="変更理由" required>
+        <p><button class="btn small" type="submit">期限を変更する</button></p>
+      </form>
+      {{end}}
       {{if .Data.CanDuplicate}}
       <form method="post" action="/cases/{{$c.ID}}/duplicate">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">

@@ -118,17 +118,99 @@ type Case struct {
 	Title       string
 	Description string
 	SenderOrgID int64
-	OwnerUserID int64  // 0 = unassigned
-	Deadline    string // "2006-01-02" or ""
+	OwnerUserID int64  // 担当者； 0 = unassigned
+	Deadline    string // 回答期限 "2006-01-02" or ""
 	Status      string
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 
+	// C-02 fields (migration 0010).
+	Basis          string // 根拠（法令名・依頼文書名等）
+	DocNumber      string // 文書番号
+	SentDate       string // 発出日 "2006-01-02" or "" (not issued / unknown yet)
+	ApproverUserID int64  // 承認者； 0 = unassigned. A named reference
+	// only: the approval flow itself remains the status model
+	// （決裁中）, see migration 0010.
+
 	// Joined / computed fields, filled by store queries.
 	SenderOrgName  string
 	OwnerName      string
+	ApproverName   string
 	RecipientTotal int
 	RecipientDone  int // answered + done
+}
+
+// Deadline change sources (D-05).
+const (
+	DeadlineChangeDirect           = "direct"            // 期限変更の直接操作
+	DeadlineChangeExtensionRequest = "extension_request" // 延長依頼の承認による変更
+)
+
+// DeadlineChange is one recorded change of a case's answer
+// deadline (D-05): the before/after deadlines, who changed it and
+// the mandatory reason. When the change came from approving an
+// extension request, Source says so and ExtensionRequestID points
+// at the request.
+type DeadlineChange struct {
+	ID                 int64
+	CaseID             int64
+	OldDeadline        string // "2006-01-02" or "" (was unset)
+	NewDeadline        string
+	ChangedBy          int64 // 0 = unknown / system
+	Reason             string
+	Source             string // one of the DeadlineChange* constants
+	ExtensionRequestID int64  // 0 unless Source is extension_request
+	CreatedAt          time.Time
+
+	ChangedByName string // joined
+}
+
+// Extension request statuses （延長依頼， 3.2 / D-05). The state
+// machine is deliberately minimal: a request is filed, then the
+// sending organization approves or rejects it.
+const (
+	ExtensionRequested = "requested" // 依頼中
+	ExtensionApproved  = "approved"  // 承認
+	ExtensionRejected  = "rejected"  // 却下
+)
+
+// ExtensionRequestStatusLabel returns the Japanese label for an
+// extension request status.
+func ExtensionRequestStatusLabel(status string) string {
+	switch status {
+	case ExtensionRequested:
+		return "依頼中"
+	case ExtensionApproved:
+		return "承認"
+	case ExtensionRejected:
+		return "却下"
+	}
+	return status
+}
+
+// ExtensionRequest is one recipient-side request to extend a
+// case's answer deadline (3.2 補足 / D-05), filed against one
+// recipient assignment. Because deadlines are case-level in this
+// schema, approving a request moves the whole case's deadline; the
+// application is recorded as a DeadlineChange with source
+// 'extension_request'.
+type ExtensionRequest struct {
+	ID                int64
+	CaseID            int64
+	CaseRecipientID   int64
+	RequestedBy       int64  // 0 = unknown
+	RequestedDeadline string // "2006-01-02"
+	Reason            string
+	Status            string // one of the Extension* constants
+	DecidedBy         int64  // 0 = not decided yet
+	DecisionNote      string
+	DecidedAt         time.Time // zero = not decided yet
+	CreatedAt         time.Time
+
+	// Joined fields.
+	RecipientOrgName string
+	RequestedByName  string
+	DecidedByName    string
 }
 
 // Recipient is one organization's assignment within a case.
@@ -212,13 +294,15 @@ type Comment struct {
 // Notification kinds (requirement N-01). The event → recipients
 // mapping is fixed; there is no per-user configuration.
 const (
-	NotifyCaseSent         = "case_sent"         // 照会が発出された
-	NotifyAnswerSubmitted  = "answer_submitted"  // 回答が提出された
-	NotifyAnswerReturned   = "answer_returned"   // 回答が差し戻された
-	NotifyRecipientDone    = "recipient_done"    // 確認が完了した
-	NotifyComment          = "comment"           // 案件コメントが投稿された
-	NotifyThreadComment    = "thread_comment"    // 質疑スレッドに投稿された
-	NotifyDeadlineReminder = "deadline_reminder" // 期限リマインド（別機能が生成）
+	NotifyCaseSent         = "case_sent"           // 照会が発出された
+	NotifyAnswerSubmitted  = "answer_submitted"    // 回答が提出された
+	NotifyAnswerReturned   = "answer_returned"     // 回答が差し戻された
+	NotifyRecipientDone    = "recipient_done"      // 確認が完了した
+	NotifyComment          = "comment"             // 案件コメントが投稿された
+	NotifyThreadComment    = "thread_comment"      // 質疑スレッドに投稿された
+	NotifyDeadlineReminder = "deadline_reminder"   // 期限リマインド（別機能が生成）
+	NotifyExtensionAsked   = "extension_requested" // 延長依頼が提出された
+	NotifyExtensionDecided = "extension_decided"   // 延長依頼が承認／却下された
 )
 
 // NotificationKindLabel returns the Japanese label for a
@@ -239,6 +323,10 @@ func NotificationKindLabel(kind string) string {
 		return "質疑"
 	case NotifyDeadlineReminder:
 		return "期限"
+	case NotifyExtensionAsked:
+		return "延長依頼"
+	case NotifyExtensionDecided:
+		return "延長依頼の決定"
 	}
 	return kind
 }

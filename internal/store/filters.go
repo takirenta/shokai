@@ -154,8 +154,12 @@ func (s *Store) SearchCases(f CaseFilter, orgID, userID int64) ([]model.Case, er
 		args = append(args, f.Direction)
 	}
 	if f.Query != "" {
-		q += ` AND c.title LIKE ? ESCAPE '\'`
-		args = append(args, "%"+escapeLike(f.Query)+"%")
+		// The keyword matches the title, the document number and
+		// the basis (C-02 fields), so past cases can be found by
+		// the 文書番号 on the inquiry letter (C-04).
+		q += ` AND (c.title LIKE ? ESCAPE '\' OR c.doc_number LIKE ? ESCAPE '\' OR c.basis LIKE ? ESCAPE '\')`
+		like := "%" + escapeLike(f.Query) + "%"
+		args = append(args, like, like, like)
 	}
 	if f.Status != "" {
 		q += ` AND c.status = ?`

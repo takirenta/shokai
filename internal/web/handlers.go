@@ -175,7 +175,10 @@ func (srv *Server) board(w http.ResponseWriter, r *http.Request) {
 
 type newCaseData struct {
 	Organizations []model.Organization
-	Error         string
+	// OrgUsers are the current user's own organization's users,
+	// offered for the 担当者・承認者 selects (C-02).
+	OrgUsers []model.User
+	Error    string
 }
 
 func (srv *Server) newCaseForm(w http.ResponseWriter, r *http.Request) {
@@ -187,7 +190,11 @@ func (srv *Server) newCaseForm(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "組織一覧の取得に失敗しました")
 		return
 	}
-	srv.render(w, r, "case_new.html", "案件を作成", newCaseData{Organizations: orgs})
+	users, _ := srv.store.ListUsers()
+	srv.render(w, r, "case_new.html", "案件を作成", newCaseData{
+		Organizations: orgs,
+		OrgUsers:      orgUsersOf(users, currentUser(r).OrgID),
+	})
 }
 
 func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
@@ -207,8 +214,11 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 	title := strings.TrimSpace(r.FormValue("title"))
 	if title == "" {
 		orgs, _ := srv.store.ListOrganizations()
+		users, _ := srv.store.ListUsers()
 		srv.render(w, r, "case_new.html", "案件を作成", newCaseData{
-			Organizations: orgs, Error: "件名は必須です",
+			Organizations: orgs,
+			OrgUsers:      orgUsersOf(users, user.OrgID),
+			Error:         "件名は必須です",
 		})
 		return
 	}
@@ -262,16 +272,37 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// C-02 fields: 担当者・承認者 are chosen from the creator's own
+	// organization (default: the creator as 担当者， no 承認者）.
+	// 発出日 is taken from the form — for an incoming case it is
+	// the sender's issue date as printed on the inquiry document —
+	// and an outgoing case created already-issued without one is
+	// stamped with today.
+	ownerID := user.ID
+	if v := r.FormValue("owner_user_id"); v != "" {
+		ownerID = parseOrgUserID(srv, v, user.OrgID, user.ID)
+	}
+	approverID := parseOrgUserID(srv, r.FormValue("approver_user_id"), user.OrgID, 0)
+	sentDate := r.FormValue("sent_date")
+	if direction == model.DirectionOutgoing && status == model.CaseSent && sentDate == "" {
+		sentDate = time.Now().Format("2006-01-02")
+	}
+
 	caseID, err := srv.store.CreateCase(store.NewCase{
 		Direction:    direction,
 		Title:        title,
 		Description:  strings.TrimSpace(r.FormValue("description")),
 		SenderOrgID:  senderOrg,
-		OwnerUserID:  user.ID,
+		OwnerUserID:  ownerID,
 		Deadline:     r.FormValue("deadline"),
 		Status:       status,
 		Questions:    questions,
 		RecipientOrg: recipients,
+
+		Basis:          strings.TrimSpace(r.FormValue("basis")),
+		DocNumber:      strings.TrimSpace(r.FormValue("doc_number")),
+		SentDate:       sentDate,
+		ApproverUserID: approverID,
 	})
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "案件の作成に失敗しました")
@@ -409,6 +440,21 @@ type caseDetailData struct {
 
 	// CanDuplicate drives the 複写 entry point on this page (J-07).
 	CanDuplicate bool
+
+	// Case editing (C-01/C-02) and deadline management (D-05):
+	// CanEdit opens the edit screen (owning organization, pre-
+	// issuance state), CanChangeDeadline shows the sender
+	// organization's reasoned deadline-change form.
+	CanEdit           bool
+	CanChangeDeadline bool
+	DeadlineChanges   []model.DeadlineChange
+	// ExtensionRequests holds the requests visible to the current
+	// user: all of them for the sender organization, only their
+	// own for a recipient organization, none for watchers.
+	ExtensionRequests []model.ExtensionRequest
+	// PendingExtension marks recipient rows with an undecided
+	// extension request (the filing form is hidden meanwhile).
+	PendingExtension map[int64]bool
 }
 
 func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
@@ -459,6 +505,40 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	data.CanDuplicate = duplicable(user, c, nil, data.MyRecipient != nil)
+
+	// Editing and deadline management (C-02, D-05). The edit
+	// screen belongs to the owning organization in a pre-issuance
+	// state; the deadline-change form to the sender organization
+	// once the case is issued.
+	data.CanEdit = hasRole(user, model.RoleAdmin, model.RoleSender, model.RoleResponder) &&
+		caseOwnedByOrg(c, recipients, user.OrgID) && caseEditableState(c)
+	data.CanChangeDeadline = hasRole(user, model.RoleAdmin, model.RoleSender) &&
+		c.SenderOrgID == user.OrgID &&
+		!(c.Direction == model.DirectionOutgoing && c.Status == model.CaseDraft)
+	deadlineChanges, err := srv.store.ListDeadlineChanges(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "期限変更履歴の取得に失敗しました")
+		return
+	}
+	data.DeadlineChanges = deadlineChanges
+	extRequests, err := srv.store.ListExtensionRequests(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "延長依頼の取得に失敗しました")
+		return
+	}
+	recipientOrg := map[int64]int64{}
+	for _, rec := range recipients {
+		recipientOrg[rec.ID] = rec.OrgID
+	}
+	data.PendingExtension = map[int64]bool{}
+	for _, ext := range extRequests {
+		if ext.Status == model.ExtensionRequested {
+			data.PendingExtension[ext.CaseRecipientID] = true
+		}
+		if user.OrgID == c.SenderOrgID || recipientOrg[ext.CaseRecipientID] == user.OrgID {
+			data.ExtensionRequests = append(data.ExtensionRequests, ext)
+		}
+	}
 	// Uploads are writes (involved organizations only — the sender
 	// organization or a recipient organization, never a watcher-only
 	// third organization) with a non-viewer role.
@@ -686,6 +766,11 @@ func (srv *Server) updateCaseStatus(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "ステータスの更新に失敗しました")
 		return
 	}
+	// Issuing an outgoing case stamps its 発出日 (C-02) when none
+	// was entered by hand.
+	if c.Direction == model.DirectionOutgoing && status == model.CaseSent && c.SentDate == "" {
+		_ = srv.store.StampSentDate(id, time.Now().Format("2006-01-02"))
+	}
 	user := currentUser(r)
 	_ = srv.store.Audit(user.ID, "case.status", "case", id,
 		fmt.Sprintf("ステータスを「%s」に変更", model.CaseStatusLabel(c.Direction, status)))
@@ -716,6 +801,12 @@ type answerData struct {
 	// has started, submitted answers are immutable in principle
 	// (Q-07) and the form is read-only.
 	Editable bool
+	// Errors holds per-question validation messages (Q-05), set
+	// only when a submit was rejected and the form is re-rendered
+	// with the posted values. FormError is the summary line shown
+	// above the form in that case.
+	Errors    map[int64]string
+	FormError string
 }
 
 // answerEditable reports whether a recipient in the given status
@@ -809,8 +900,12 @@ func (srv *Server) answerForm(w http.ResponseWriter, r *http.Request) {
 //	              recipient status becomes 作成中 and any previously
 //	              submitted values stay in force for everyone else.
 //	action=submit 提出 (the default, for compatibility): the values
-//	              become the submitted answers and the recipient
-//	              status becomes 回答済.
+//	              are validated first (Q-05, see validate.go). On a
+//	              validation failure nothing is stored, the status
+//	              does not change, and the form is re-rendered with
+//	              the posted values and per-question errors. On
+//	              success the values become the submitted answers
+//	              and the recipient status becomes 回答済.
 func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 	if !requireRole(w, r, model.RoleAdmin, model.RoleSender, model.RoleResponder) {
 		return
@@ -852,6 +947,24 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 		_ = srv.store.Audit(user.ID, "recipient.answer_draft", "case", data.Case.ID,
 			fmt.Sprintf("%s が回答を下書き保存", data.Recipient.OrgName))
 		http.Redirect(w, r, fmt.Sprintf("/cases/%d", data.Case.ID), http.StatusSeeOther)
+		return
+	}
+
+	// Q-05: submission is validated server-side (draft saves are
+	// not — see validate.go). A rejected submit persists nothing:
+	// the form is re-rendered with the posted values kept in the
+	// fields and an error per offending question, so no input is
+	// lost and the recipient status stays as it was.
+	if errs := validateAnswers(data.Questions, values); len(errs) > 0 {
+		data.Answers = values
+		data.Errors = errs
+		data.FormError = "入力内容に誤りがあります。赤字の項目を修正して、もう一度提出してください。（この内容を残したい場合は「下書き保存」を押してください）"
+		// render() would implicitly answer 200; send the 422
+		// status and content type first (render's own header set
+		// becomes a no-op once the header is written).
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		srv.render(w, r, "answer.html", "回答入力", data)
 		return
 	}
 
