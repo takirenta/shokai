@@ -104,6 +104,19 @@ type referenceRowsData struct {
 	ExtraOpen bool
 }
 
+// OptionalOpen keeps a re-rendered form's optional reference fields
+// visible when the person had typed (or the browser had hashed)
+// anything into them. A fresh row starts with only the minimum:
+// the route, and a document number or a location.
+func (r referenceRowData) OptionalOpen() bool {
+	for _, name := range []string{"label", "file_name", "size", "sha256", "note"} {
+		if strings.TrimSpace(r.Form.At("ref_"+name, r.Index)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // makeReferenceRows builds the shared reference fields: the first
 // row in the open, the rest folded away unless a re-rendered form
 // has typing in them. prefix keeps element IDs unique when one page
@@ -117,7 +130,7 @@ func makeReferenceRows(prefix string, n int, form formValues) referenceRowsData 
 			continue
 		}
 		out.Extra = append(out.Extra, row)
-		for _, name := range []string{"document_number", "location", "label", "file_name", "size", "sha256", "note"} {
+		for _, name := range []string{"route", "document_number", "location", "label", "file_name", "size", "sha256", "note"} {
 			if strings.TrimSpace(form.At("ref_"+name, i)) != "" {
 				out.ExtraOpen = true
 			}

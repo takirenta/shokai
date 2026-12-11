@@ -74,9 +74,9 @@ func TestQuickRecordJump(t *testing.T) {
 		{"b", "/cases/" + itoa(id), answerB},
 		// Somebody else's answer URL is a hint, not an entitlement.
 		{"b", f.base + answerPath(id, rec["c"].ID), answerB},
-		// The consolidator with two open rows goes to bulk recording;
-		// a named recipient goes to that proxy screen.
-		{"a", "[" + c.UID() + "] 売上実績", "/bulk-references?case=" + c.UID()},
+		// The consolidator with two open rows is asked to choose
+		// (friction_part_a_test.go); a named recipient goes straight
+		// to that proxy screen.
 		{"a", f.base + answerPath(id, rec["c"].ID), answerPath(id, rec["c"].ID) + "?proxy=1"},
 		{"w", c.UID(), fmt.Sprintf("/cases/%d", id)},
 	}
@@ -131,7 +131,8 @@ func TestQuickRecordJump(t *testing.T) {
 	}
 
 	// External outgoing: replies are proxy-recorded by the
-	// consolidator, one directly and several in bulk.
+	// consolidator; several open rows get the same choice of one
+	// assignee or bulk recording as an internal case.
 	ext, err := insertLegacyOutgoingCase(f.store, store.NewCase{Kind: model.CaseKindExternalOutgoing, Title: "取引先",
 		SenderOrgID: f.org["a"], OwnerOrgID: f.org["a"], Status: model.CaseSent,
 		ResponseMethod: model.ResponseFile, RecipientOrg: []int64{f.org["x"], f.org["y"]}})
@@ -139,8 +140,9 @@ func TestQuickRecordJump(t *testing.T) {
 		t.Fatal(err)
 	}
 	ec, _ := f.store.GetCase(ext)
-	if _, loc, _ := quickPost(t, f, "a", "Re: ["+ec.UID()+"] 取引先"); loc != "/bulk-references?case="+ec.UID() {
-		t.Errorf("external bulk %q", loc)
+	if code, loc, body := quickPost(t, f, "a", "Re: ["+ec.UID()+"] 取引先"); code != http.StatusOK ||
+		loc != "" || !strings.Contains(body, "/bulk-references?case="+ec.UID()) {
+		t.Errorf("external choice %d %q %s", code, loc, body)
 	}
 
 	// Periodic masked UID: b cannot see the root, so the export

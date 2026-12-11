@@ -26,8 +26,10 @@ import (
 // silently carried — they are shown, with the reason, and cannot
 // be chosen.
 //
-// What crosses: the survey definition (as before), current
-// templates only (ListCurrentTemplates — old templates, originals
+// What crosses: the survey definition (as before; the 依頼文・説明
+// is shown in full in the preview and may be edited there, never
+// carried unseen), current templates only (ListCurrentTemplates
+// — old templates, originals
 // and references belong to the previous round's record), the case
 // owner, recipient assignees who are still valid for the chosen
 // unit, and chosen watchers. What never crosses: submissions,
@@ -121,6 +123,13 @@ func (p NextEditionPlan) Fingerprint() string {
 
 // NextEditionChoices is the preview as decided.
 type NextEditionChoices struct {
+	// Description is the 依頼文・説明 as left in the preview, where
+	// the previous edition's text is shown in full and editable —
+	// last round's dates and names are exactly what silently
+	// carrying it would reissue. nil (the programmatic default)
+	// carries the source text unchanged; a pointer to "" is a
+	// person deliberately clearing it, not an absent field.
+	Description      *string
 	OwnerUserID      int64 // 0 = unassigned
 	RecipientActions map[int64]string
 	AddOrgIDs        []int64
@@ -528,8 +537,12 @@ func (s *Store) CreateNextEditionWithChoices(srcID, creatorID int64, c NextEditi
 	for i, r := range rows {
 		orgIDs[i] = r.orgID
 	}
+	description := src.Description
+	if c.Description != nil {
+		description = strings.TrimSpace(*c.Description)
+	}
 	nc, err := normalizeNewCase(NewCase{Direction: src.Direction, Kind: src.Kind, OwnerOrgID: p.OwnerOrg.ID,
-		Title: p.Title, Description: src.Description, SenderOrgID: src.SenderOrgID,
+		Title: p.Title, Description: description, SenderOrgID: src.SenderOrgID,
 		OwnerUserID: c.OwnerUserID, Deadline: p.Deadline, InternalDeadline: p.InternalDeadline, Status: status,
 		Questions: qs, RecipientOrg: orgIDs, ResponseMethod: src.ResponseMethod, Basis: src.Basis,
 		ApproverUserID: p.ApproverID, PreviousCaseID: srcID, SeriesID: series, Cadence: p.Cadence,
@@ -614,6 +627,9 @@ func (s *Store) CreateNextEditionWithChoices(srcID, creatorID int64, c NextEditi
 	}
 	if len(c.AddOrgIDs) > 0 {
 		parts = append(parts, fmt.Sprintf("前回分以降の部署%d件を担当先に追加", len(c.AddOrgIDs)))
+	}
+	if description != src.Description {
+		parts = append(parts, "依頼文・説明は次回分の作成時に編集された（前回分の文面のままではない）")
 	}
 	if err := s.auditTx(tx, creatorID, "case.next_edition_carry", "case", newID, strings.Join(parts, "／")); err != nil {
 		return fail(err)

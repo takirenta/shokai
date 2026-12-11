@@ -23,6 +23,14 @@ import (
 type nextEditionData struct {
 	Plan  store.NextEditionPlan
 	Error string
+	// Description is the 依頼文・説明 shown in the preview: the
+	// previous edition's text on a fresh preview, and whatever
+	// the person edited it to on an error re-render, so a refused
+	// preview never throws the edit away.
+	Description string
+	// NoDeadlineConfirmed keeps the deadline-less confirmation
+	// checked across an error re-render.
+	NoDeadlineConfirmed bool
 }
 
 func (srv *Server) loadNextEdition(w http.ResponseWriter, r *http.Request) (model.Case, store.NextEditionPlan, bool) {
@@ -63,7 +71,8 @@ func (srv *Server) nextEditionForm(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	srv.render(w, r, "next_edition.html", "定期照会の次回分", nextEditionData{Plan: plan})
+	srv.render(w, r, "next_edition.html", "定期照会の次回分",
+		nextEditionData{Plan: plan, Description: plan.Source.Description})
 }
 
 func formIDs(r *http.Request, name string) ([]int64, bool) {
@@ -89,11 +98,26 @@ func (srv *Server) nextEdition(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "フォームの解析に失敗しました")
 		return
 	}
+	description := plan.Source.Description
+	if _, present := r.Form["description"]; present {
+		description = r.FormValue("description")
+	}
 	renderErr := func(msg string) {
-		srv.render(w, r, "next_edition.html", "定期照会の次回分", nextEditionData{Plan: plan, Error: msg})
+		srv.render(w, r, "next_edition.html", "定期照会の次回分", nextEditionData{Plan: plan, Error: msg,
+			Description: description, NoDeadlineConfirmed: r.FormValue("no_deadline_confirm") == "1"})
 	}
 	if r.FormValue("confirm") == "" || r.FormValue("fingerprint") == "" {
 		renderErr("内容を確認して、確認欄にチェックしてください。何も作成していません")
+		return
+	}
+	// An external-origin edition is active the moment it is
+	// created (there is no draft to fix it in), so a missing
+	// external deadline needs the same explicit confirmation as
+	// registering one by hand. An internal-origin edition is a
+	// draft: the preview warns, and issuance asks then.
+	if c.Kind == model.CaseKindExternalIncoming && plan.Deadline == "" &&
+		r.FormValue("no_deadline_confirm") != "1" {
+		renderErr("外部への提出期限が空欄です。期限なしで次回分を作成する場合は、その確認にチェックしてください。何も作成していません")
 		return
 	}
 	owner, err := strconv.ParseInt(r.FormValue("owner_user_id"), 10, 64)
@@ -103,6 +127,9 @@ func (srv *Server) nextEdition(w http.ResponseWriter, r *http.Request) {
 	}
 	choices := store.NextEditionChoices{OwnerUserID: owner,
 		RecipientActions: map[int64]string{}, ExpectedPrint: r.FormValue("fingerprint")}
+	if _, present := r.Form["description"]; present {
+		choices.Description = &description
+	}
 	for name, values := range r.Form {
 		if !strings.HasPrefix(name, "recipient_") || len(values) != 1 {
 			continue

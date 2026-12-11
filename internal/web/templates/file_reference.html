@@ -1,9 +1,9 @@
 {{define "referenceRow"}}
 {{$r := .}}{{$id := printf "%s-ref-%d" $r.Prefix $r.Number}}
-<fieldset data-reference-row data-no-shortcuts>
+<fieldset data-reference-row data-no-shortcuts aria-describedby="{{$id}}-minimum">
 <legend>外部ファイル参照{{$r.Number}}</legend>
-<p class="muted">文書・受付番号または保存先の少なくとも一方が必要です。実体はShokaiへ送られません。使わない参照は空のままにしてください。</p>
-<label for="{{$id}}-route">受け渡し・保管経路</label>
+<p id="{{$id}}-minimum"><strong>最低限は、経路と、文書・受付番号または保存先のどちらかだけです。</strong>ハッシュなしでも記録できますが、その参照は内容未固定です。実体はShokaiへ送られません。使わない参照は空のままにしてください。</p>
+<label for="{{$id}}-route">受け渡し・保管経路（必須）</label>
 <select id="{{$id}}-route" name="ref_route">
 <option value=""{{if not ($r.Form.At "ref_route" $r.Index)}} selected{{end}}>経路を選んでください</option>
 <option value="approval_system"{{if eq ($r.Form.At "ref_route" $r.Index) "approval_system"}} selected{{end}}>決裁・承認システム</option>
@@ -12,20 +12,23 @@
 <option value="national_system"{{if eq ($r.Form.At "ref_route" $r.Index) "national_system"}} selected{{end}}>国・相手先システム</option>
 <option value="other"{{if eq ($r.Form.At "ref_route" $r.Index) "other"}} selected{{end}}>その他</option>
 </select>
-<label for="{{$id}}-document">文書・受付番号</label><input id="{{$id}}-document" type="text" name="ref_document_number" maxlength="200" value="{{$r.Form.At "ref_document_number" $r.Index}}">
-<label for="{{$id}}-location">保存先（任意。https://…、\\サーバ\共有\…、file://…）</label><input id="{{$id}}-location" type="text" name="ref_location" maxlength="2048" value="{{$r.Form.At "ref_location" $r.Index}}">
+<label for="{{$id}}-document">文書・受付番号（保存先とどちらか必須）</label><input id="{{$id}}-document" type="text" name="ref_document_number" maxlength="200" value="{{$r.Form.At "ref_document_number" $r.Index}}">
+<label for="{{$id}}-location">保存先（文書・受付番号とどちらか必須。https://…、\\サーバ\共有\…、file://…）</label><input id="{{$id}}-location" type="text" name="ref_location" maxlength="2048" value="{{$r.Form.At "ref_location" $r.Index}}">
+<details data-reference-optional{{if $r.OptionalOpen}} open{{end}}>
+<summary>任意：ファイル名・サイズ・SHA-256・表示名・備考（ローカルファイルからハッシュ計算もできます）</summary>
 <div class="dropzone" data-reference-drop tabindex="0" role="group" aria-label="ハッシュ計算だけに使うローカルファイルのドロップ先">
 <p><strong>ローカルファイルをここにドロップ</strong>するか選ぶと、このブラウザ内だけでSHA-256・ファイル名・サイズを計算します。ファイル入力には送信名がなく、実体はアップロードされません。</p>
 <label for="{{$id}}-file">ハッシュ計算用のローカルファイル（送信されません）</label>
 <input id="{{$id}}-file" type="file" data-reference-file>
 <p class="muted" data-reference-hash-status aria-live="polite"></p>
 </div>
-<label for="{{$id}}-name">ファイル名（手入力も可）</label><input id="{{$id}}-name" type="text" name="ref_file_name" maxlength="255" data-reference-name value="{{$r.Form.At "ref_file_name" $r.Index}}">
-<label for="{{$id}}-size">サイズ（バイト、手入力も可）</label><input id="{{$id}}-size" type="number" name="ref_size" min="0" data-reference-size value="{{$r.Form.At "ref_size" $r.Index}}">
+<label for="{{$id}}-name">ファイル名（任意、手入力も可）</label><input id="{{$id}}-name" type="text" name="ref_file_name" maxlength="255" data-reference-name value="{{$r.Form.At "ref_file_name" $r.Index}}">
+<label for="{{$id}}-size">サイズ（任意、バイト、手入力も可）</label><input id="{{$id}}-size" type="number" name="ref_size" min="0" data-reference-size value="{{$r.Form.At "ref_size" $r.Index}}">
 <label for="{{$id}}-sha256">SHA-256（任意、64桁。手入力も可）</label><input id="{{$id}}-sha256" type="text" name="ref_sha256" maxlength="64" data-reference-sha256 value="{{$r.Form.At "ref_sha256" $r.Index}}">
 <p class="muted">ハッシュは記録する側の申告です。サーバは実体を受け取っていないため、実体と一致するか検証できません。空欄の参照は<strong>内容未固定</strong>です。</p>
 <label for="{{$id}}-label">表示名（任意）</label><input id="{{$id}}-label" type="text" name="ref_label" maxlength="200" value="{{$r.Form.At "ref_label" $r.Index}}">
 <label for="{{$id}}-note">備考（任意）</label><input id="{{$id}}-note" type="text" name="ref_note" maxlength="1000" value="{{$r.Form.At "ref_note" $r.Index}}">
+</details>
 </fieldset>
 {{end}}
 
@@ -57,6 +60,8 @@
     if (!input || !zone) return;
     async function hash(file) {
       if (!file) return;
+      var optional = row.querySelector("[data-reference-optional]");
+      if (optional) optional.open = true;
       row.querySelector("[data-reference-name]").value = file.name;
       row.querySelector("[data-reference-size]").value = file.size;
       if (!window.crypto || !window.crypto.subtle) {

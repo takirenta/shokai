@@ -362,9 +362,18 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 	senderOrg := user.OrgID
 	status := model.CaseSent
 	if direction == model.DirectionIncoming {
-		if id, err := strconv.ParseInt(r.FormValue("sender_org_id"), 10, 64); err == nil && id > 0 {
-			senderOrg = id
+		// The sender is never guessed. The form's select starts
+		// blank (a preselected first external organization is how
+		// an inquiry gets filed under whoever sorts first), and
+		// the server refuses a blank or malformed choice too, so
+		// a post that skips the screen cannot fall back to the
+		// creator's own unit or any other default.
+		id, err := strconv.ParseInt(r.FormValue("sender_org_id"), 10, 64)
+		if err != nil || id <= 0 {
+			again(http.StatusBadRequest, "発出元の外部組織を選んでください。案件は作成されていません")
+			return
 		}
+		senderOrg = id
 		status = model.CaseNotStarted
 	} else if r.FormValue("as_draft") != "" {
 		status = model.CaseDraft
@@ -482,6 +491,23 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		again(http.StatusBadRequest, "不正な定期区分です")
 		return
 	}
+	// A deadline stays optional — some inquiries really have none
+	// — but going live without one is a decision, not an oversight
+	// to slide past. Issuing at creation and registering an
+	// external-origin case (active at once, no draft) both need
+	// the explicit confirmation when the primary deadline is
+	// blank; a draft is never blocked, and its issuance asks then
+	// (updateCaseStatus). An internal collection deadline alone
+	// does not stand in for the external one.
+	if status != model.CaseDraft && r.FormValue("deadline") == "" &&
+		r.FormValue("no_deadline_confirm") != "1" {
+		if kind == model.CaseKindExternalIncoming {
+			again(http.StatusBadRequest, "外部への提出期限が空欄です。期限を入れるか、期限なしで登録することの確認にチェックしてください。案件は作成されていません")
+		} else {
+			again(http.StatusBadRequest, "回答期限が空欄です。期限を入れるか、期限なしで発出することの確認にチェックしてください（下書きならそのまま作成できます）。案件は作成されていません")
+		}
+		return
+	}
 	caseID, err := srv.store.CreateCaseAudited(store.NewCase{
 		Direction: direction, Kind: kind, OwnerOrgID: user.OrgID,
 		Title:       title,
@@ -534,6 +560,26 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
 }
 
+// noDeadlineConfirmData is the one confirmation screen for a case
+// going live without a primary deadline on a path that has no
+// form of its own to carry the checkbox: issuing a draft (the
+// status form is a general transition picker) and duplicating an
+// external-origin case (active at once). Creation and the
+// next-edition preview carry the same confirmation inline. The
+// deadline stays optional everywhere; only silence is refused.
+type noDeadlineConfirmData struct {
+	Case    model.Case
+	Action  string
+	Status  string // status transition to repeat, "" = not a transition
+	Reason  string // reason already stated, carried through untouched
+	Message string
+	Button  string
+}
+
+func (srv *Server) confirmNoDeadline(w http.ResponseWriter, r *http.Request, data noDeadlineConfirmData) {
+	srv.render(w, r, "no_deadline_confirm.html", "期限なしの確認", data)
+}
+
 // duplicateCase handles POST /cases/{id}/duplicate （案件の複写，
 // C-01/C-04, J-07): the copy is created immediately as a draft in
 // the direction's initial state and the user lands on its detail
@@ -568,6 +614,18 @@ func (srv *Server) duplicateCase(w http.ResponseWriter, r *http.Request) {
 	}
 	if c.Kind == model.CaseKindExternalOutgoing {
 		fail(w, http.StatusBadRequest, "旧・外部への発照会（記録）は複写できません。"+legacyOutgoingRefused)
+		return
+	}
+	// An internal-origin copy is a draft and needs nothing here.
+	// An external-origin copy is active the moment it exists, so
+	// copying a deadline-less case asks first, exactly as
+	// registering one by hand does.
+	if c.Kind == model.CaseKindExternalIncoming && c.Deadline == "" &&
+		r.FormValue("no_deadline_confirm") != "1" {
+		srv.confirmNoDeadline(w, r, noDeadlineConfirmData{Case: c,
+			Action:  fmt.Sprintf("/cases/%d/duplicate", id),
+			Message: "この案件には外部への提出期限がありません。起点：外部の複写は下書きにならず、作成するとすぐ担当部署に見えます。何も作成していません。",
+			Button:  "期限なしで複写する"})
 		return
 	}
 	newID, err := srv.store.DuplicateCase(id, user.ID)
@@ -1205,6 +1263,24 @@ func (srv *Server) updateCaseStatus(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusBadRequest, "決着していない担当先（"+strings.Join(unresolved, "、")+"）があるまま締め切るには理由が必要です")
 			return
 		}
+	}
+	// Going to 発出済み without a deadline — issuing a draft, or
+	// reopening a closed case that never had one — needs the
+	// explicit confirmation creation asks for. The status form is
+	// a general picker with no place for that checkbox, so the
+	// confirmation is its own screen; a reason already stated
+	// (reopening needs one) rides through untouched. Nothing has
+	// changed when it is shown.
+	if status == model.CaseSent && c.Status != model.CaseSent && c.Deadline == "" &&
+		r.FormValue("no_deadline_confirm") != "1" {
+		msg, button := "この案件には回答期限がありません。発出済みに戻す前に確認してください。何も変更していません。", "期限なしで発出済みに戻す"
+		if c.Status == model.CaseDraft {
+			msg, button = "この下書きには回答期限がありません。期限を入れる場合はキャンセルして案件を編集してください。何も変更していません。", "期限なしで発出する"
+		}
+		srv.confirmNoDeadline(w, r, noDeadlineConfirmData{Case: c,
+			Action: fmt.Sprintf("/cases/%d/status", id), Status: status, Reason: reason,
+			Message: msg, Button: button})
+		return
 	}
 	user := currentUser(r)
 	detail := fmt.Sprintf("ステータスを「%s」から「%s」に変更",

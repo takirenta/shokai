@@ -1,5 +1,5 @@
 {{define "content"}}
-{{$c := .Data.Case}}
+{{$c := .Data.Case}}{{$many := ge (len .Data.Recipients) 8}}
 <h1>{{$c.Title}}</h1>
 <p><span class="uid">{{$c.UID}}</span>{{if $c.IsPeriodic}} <span class="badge">定期・{{$c.CadenceLabel}}</span>{{end}}{{if $c.IsArchived}} <span class="badge">アーカイブ済み（読み取り専用）</span>{{end}}{{if $c.HasHold}} <span class="badge returned">{{$c.HoldLabel}}</span>{{end}}</p>
 {{if eq $c.Kind "external_outgoing"}}<div class="card"><p><strong>旧・外部への発照会（記録）です。</strong>現在この形の案件は新規作成できません（複写・次回分もありません）。既存の記録として、代理記録・締切・中止・アーカイブ・書き出しはできます。組織内の案件ページURLを外部向けの文面に入れないため、連絡文は生成しません。外部との連絡は既存のメール・文書で行ってください。</p>{{if not $c.IsForm}}<p><a href="/bulk-references?case={{$c.UID}}">既存経路の提出参照を一括記録</a></p>{{end}}</div>{{end}}
@@ -8,6 +8,7 @@
 <p>{{.Text}}</p>
 {{if .URL}}<p><a class="btn" href="{{.URL}}">{{.Label}}</a></p>{{end}}
 </div>{{end}}
+{{if $many}}<nav aria-label="このページ" data-case-nav><p class="muted">担当先 {{len .Data.Recipients}}件{{with $c.ProgressBreakdown}}（{{.}}）{{end}}：<a href="#recipient-summary">担当先の早見</a>　<a href="#recipients">担当先ごとの状況</a>{{if and .Data.CanManageCase $c.IsOpenForWork}}　<a href="#bulk">まとめて処理する</a>{{end}}{{if .Data.Threads}}　<a href="#threads">担当先ごとの質疑</a>{{end}}　<a href="#activity">履歴とコメント</a></p></nav>{{end}}
 
 <div class="issue">
   <div class="issue-main">
@@ -189,10 +190,20 @@
     </div>
 
     <h2 id="recipients">担当先ごとの状況</h2>{{if eq $c.Kind "external_outgoing"}}<p class="muted">外部組織はログインしません。電話・メールの質疑は下の担当者コメントに記録し、返ってきた回答は代理入力します。</p>{{end}}
+    {{if $many}}<nav class="card" id="recipient-summary" aria-label="担当先の早見" tabindex="-1">
+      <h3 style="margin-top:0">担当先の早見</h3>
+      <p class="muted">全{{len .Data.Recipients}}件{{with $c.ProgressBreakdown}}（{{.}}）{{end}}。名前を選ぶと下の表のその行へ移ります。表の並びと表示は変えていません。</p>
+      {{if or $c.ProgressUnsubmitted $c.ProgressReturned}}<p><strong>まだ提出が要る</strong><br>
+      {{range .Data.Recipients}}{{if or (eq .Status "not_sent") (eq .Status "sent") (eq .Status "drafting") (eq .Status "returned")}}<a href="#recipient-{{.ID}}">{{.OrgName}}</a> <span class="badge {{.Status}}">{{recipientLabel .Status}}</span>　{{end}}{{end}}</p>{{end}}
+      {{if or $c.ProgressSubmitted $c.ProgressReviewing}}<p><strong>提出済み・確認中</strong><br>
+      {{range .Data.Recipients}}{{if or (eq .Status "answered") (eq .Status "reviewing")}}<a href="#recipient-{{.ID}}">{{.OrgName}}</a> <span class="badge {{.Status}}">{{recipientLabel .Status}}</span>　{{end}}{{end}}</p>{{end}}
+      {{if or $c.ProgressCompleted $c.ProgressNotApplicable $c.ProgressExcluded}}<p><strong>決着</strong><br>
+      {{range .Data.Recipients}}{{if or (eq .Status "done") (eq .Status "not_applicable") (eq .Status "excluded")}}<a href="#recipient-{{.ID}}">{{.OrgName}}</a> <span class="badge {{.Status}}">{{recipientLabel .Status}}</span>　{{end}}{{end}}</p>{{end}}
+    </nav>{{end}}
     <table>
       <thead><tr><th scope="col">担当部署・外部組織</th><th scope="col">担当者</th><th scope="col">ステータス</th><th scope="col">回答日時</th><th scope="col">催促</th>{{if not $c.IsForm}}<th scope="col">最新の提出</th>{{end}}<th scope="col">操作</th></tr></thead>
       {{range $recRow := .Data.Recipients}}
-      <tr>
+      <tr id="recipient-{{.ID}}" tabindex="-1">
         <td>{{.OrgName}}{{if not .OrgActive}} <span class="badge returned">廃止</span>{{end}}{{with index $.Data.FormerNames .OrgID}}<br><span class="muted">旧名：{{range $i, $h := .}}{{if $i}}、{{end}}{{$h.OldPath}}{{end}}</span>{{end}}</td>
         <td>{{.AssignedUserName}}</td>
         <td><span class="badge {{.Status}}">{{recipientLabel .Status}}</span>{{if .StatusReason}}<br>理由：{{.StatusReason}}<br><span class="muted">{{.StatusSetByName}}／{{jstTime .StatusSetAt}}</span>{{end}}
@@ -280,24 +291,34 @@
     </table>
     <p class="muted">該当なしは担当先自身の申告（外部組織分は取りまとめ部署が記録）、対象外は取りまとめ部署の決定です。どちらも理由が要り、催促・進捗の対象分・集約からは外れますが、完了や提出とは別に表示されます。担当先は削除しません。外すときは対象外にしてください。</p>
     {{if and .Data.CanManageCase $c.IsOpenForWork}}
-    <div class="card" data-bulk>
+    <div class="card" id="bulk" data-bulk tabindex="-1">
       <h3 style="margin-top:0">まとめて処理する（取りまとめ部署）</h3>
       <p class="muted">一括でできるのは確認中・完了・催促の記録だけです。差し戻し・該当なし・対象外・再開は、担当先ごとの判断と理由が要るので1件ずつ行ってください。対象にできない担当先が混ざっていたり、状況が変わっていたりしたら、全部を取りやめます。履歴は担当先ごとに残ります。</p>
       {{if .Data.BulkReview}}
-      <form method="post" action="/cases/{{$c.ID}}/recipients/bulk-status">
+      <form method="post" action="/cases/{{$c.ID}}/recipients/bulk-status" data-bulk-select="reviewing">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <input type="hidden" name="status" value="reviewing">
         <p style="font-weight:bold; margin:14px 0 4px; font-size:14px">提出済みをまとめて確認中にする</p>
+        <div data-bulk-select-controls hidden>
+          <button class="btn small sub" type="button" data-bulk-select-all aria-label="確認中にする担当先を表示中すべて選択">表示中をすべて選択</button>
+          <button class="btn small sub" type="button" data-bulk-select-clear aria-label="確認中にする担当先の選択を解除">選択を解除</button>
+          <span class="muted" data-bulk-select-count aria-live="polite"></span>
+        </div>
         {{range .Data.BulkReview}}<div><label style="font-weight:normal; margin:2px 0;"><input type="checkbox" name="recipient_id" value="{{.ID}}"> {{.OrgName}}（{{recipientLabel .Status}}）</label></div>{{end}}
         <label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> 選んだ担当先すべてを確認中にします</label>
         <p><button class="btn small" type="submit">まとめて確認中にする</button></p>
       </form>
       {{end}}
       {{if .Data.BulkComplete}}
-      <form method="post" action="/cases/{{$c.ID}}/recipients/bulk-status">
+      <form method="post" action="/cases/{{$c.ID}}/recipients/bulk-status" data-bulk-select="done">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <input type="hidden" name="status" value="done">
         <p style="font-weight:bold; margin:14px 0 4px; font-size:14px">まとめて完了にする（完了・該当なし・対象外は対象外です）</p>
+        <div data-bulk-select-controls hidden>
+          <button class="btn small sub" type="button" data-bulk-select-all aria-label="完了にする担当先を表示中すべて選択">表示中をすべて選択</button>
+          <button class="btn small sub" type="button" data-bulk-select-clear aria-label="完了にする担当先の選択を解除">選択を解除</button>
+          <span class="muted" data-bulk-select-count aria-live="polite"></span>
+        </div>
         {{range .Data.BulkComplete}}<div><label style="font-weight:normal; margin:2px 0;"><input type="checkbox" name="recipient_id" value="{{.ID}}"> {{.OrgName}}（{{recipientLabel .Status}}{{if not .HasResponse}}／提出物・回答なし{{end}}）</label></div>{{end}}
         <input type="text" name="reason" aria-label="提出物・回答がない担当先を含むときの理由（その担当先だけに残ります）" placeholder="提出物・回答がない担当先を含むときの理由（その担当先だけに残ります）">
         <label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> 選んだ担当先すべてを完了にします</label>
@@ -323,6 +344,40 @@
         <p><button class="btn small" type="submit">共通連絡を投稿する</button></p>
       </form>
     </div>
+    <script>
+    // Select-all for the bulk review and completion forms, one form
+    // at a time. It touches only that form's recipient_id boxes:
+    // never the other form, and never the confirmation checkbox,
+    // which stays a separate decision. The controls start hidden and
+    // are revealed here, so without JavaScript the plain checkbox
+    // lists work exactly as before and no dead buttons are offered.
+    (function () {
+      document.querySelectorAll("[data-bulk-select]").forEach(function (form) {
+        var controls = form.querySelector("[data-bulk-select-controls]");
+        var count = form.querySelector("[data-bulk-select-count]");
+        var boxes = Array.prototype.slice.call(
+          form.querySelectorAll('input[type="checkbox"][name="recipient_id"]'));
+        if (!controls || !boxes.length) return;
+        function visible(box) {
+          return !box.disabled && box.offsetParent !== null && !box.closest("[hidden]");
+        }
+        function refresh() {
+          count.textContent = boxes.filter(function (b) { return b.checked; }).length + "件選択中";
+        }
+        form.querySelector("[data-bulk-select-all]").addEventListener("click", function () {
+          boxes.forEach(function (b) { if (visible(b)) b.checked = true; });
+          refresh();
+        });
+        form.querySelector("[data-bulk-select-clear]").addEventListener("click", function () {
+          boxes.forEach(function (b) { b.checked = false; });
+          refresh();
+        });
+        boxes.forEach(function (b) { b.addEventListener("change", refresh); });
+        controls.hidden = false;
+        refresh();
+      });
+    })();
+    </script>
     {{end}}
     {{if .Data.RecipientCandidates}}
     <div class="card">
@@ -419,7 +474,7 @@
     {{end}}
 
     {{if .Data.Threads}}
-    <h2>担当先ごとの質疑</h2>
+    <h2 id="threads" tabindex="-1">担当先ごとの質疑</h2>
     <p class="muted">担当先ごとの質疑（疑義照会）の往復です。各質疑は取りまとめ部署とその担当部署だけが閲覧・投稿できます。</p>
     {{range .Data.Threads}}
     <div class="card">
@@ -445,7 +500,7 @@
     {{end}}
     {{end}}
 
-    <h2>履歴とコメント</h2>
+    <h2 id="activity" tabindex="-1">履歴とコメント</h2>
     <div class="card">
       {{range .Data.Activity}}
       <div class="activity-item {{.Kind}}">

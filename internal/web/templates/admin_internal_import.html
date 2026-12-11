@@ -1,0 +1,54 @@
+{{define "content"}}
+<h1>部署CSV取り込み</h1>
+{{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
+
+{{if eq .Data.Stage "upload"}}
+<p class="muted">まず差分だけを表示し、確認して「この差分で取り込む」を押すまで何も変更しません。エラーが1件でもあるファイルは取り込めません。プレビューの有効期限は15分です。</p>
+<div class="card">
+<h2>CSVの形</h2>
+<p><code>{{.Data.Columns}}</code></p>
+<table>
+<thead><tr><th scope="col">列</th><th scope="col">内容</th></tr></thead>
+<tr><td>code</td><td>部署コード。これがキーです。外部組織コードは使えません。</td></tr>
+<tr><td>name</td><td>部署名。変えると旧名が残ります。</td></tr>
+<tr><td>parent_code</td><td>親部署コード。空欄なら最上位です。既存の部署か、このCSVの別の行にしてください（行の順番は問いません）。循環する階層は取り込めません。</td></tr>
+<tr><td>sort_order</td><td>表示順（整数）。空欄は0です。</td></tr>
+<tr><td>active</td><td>1＝有効、0＝無効。既存の有効な部署の廃止はCSVではできません。組織改編・廃止の画面で、後継部署と開いている案件・利用者の扱いを確認して行ってください。無効の部署を新しく作ることと、無効な部署を有効に戻すことはできます。</td></tr>
+</table>
+<p class="muted">ファイルにない部署は変更しません。文字コードは UTF-8（BOM付きでも可）か Shift_JIS。2MB・5000行まで。見出しはこの5列ちょうどで、順番は問いません。</p>
+<form method="post" action="/admin/orgs/import" enctype="multipart/form-data" data-primary-form>
+<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+<label for="admin-internal-import-file">CSVファイル</label><input id="admin-internal-import-file" type="file" name="file" accept=".csv" required>
+<p><button class="btn" type="submit" data-primary-submit>差分を確認する</button> <a class="btn sub" href="/admin/orgs">キャンセル</a></p>
+</form>
+</div>
+{{end}}
+
+{{if eq .Data.Stage "preview"}}
+<p>文字コード：{{.Data.Plan.Encoding}}／新規 {{.Data.Plan.Count "new"}}・変更 {{.Data.Plan.Count "update"}}・変更なし {{.Data.Plan.Count "unchanged"}}・エラー {{.Data.Plan.Count "error"}}</p>
+<p class="muted">まだ何も変更していません。ファイルにない部署は変更しません。</p>
+{{range .Data.Plan.FileErrors}}<p class="error" role="alert">{{.}}</p>{{end}}
+<table>
+<thead><tr><th scope="col">行</th><th scope="col">区分</th><th scope="col">コード</th><th scope="col">部署名</th><th scope="col">親部署</th><th scope="col">表示順</th><th scope="col">状態</th><th scope="col">差分・エラー</th></tr></thead>
+{{range .Data.Plan.Rows}}
+<tr><td>{{.Line}}</td><td>{{.ActionLabel}}</td><td>{{.Code}}</td><td>{{.Name}}</td><td>{{if .ParentCode}}{{.ParentName}}（{{.ParentCode}}）{{else}}最上位{{end}}</td><td>{{.SortOrder}}</td><td>{{if .Active}}有効{{else}}廃止（無効）{{end}}</td>
+<td>{{range .Changes}}<div>{{.}}</div>{{end}}{{range .Errors}}<div class="error">{{.}}</div>{{end}}</td></tr>
+{{end}}
+</table>
+{{if .Data.Token}}
+<form method="post" action="/admin/orgs/import/apply" data-primary-form>
+<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+<input type="hidden" name="token" value="{{.Data.Token}}">
+<p><button class="btn" type="submit" data-primary-submit>この差分で取り込む</button> <a class="btn sub" href="/admin/orgs/import">選び直す</a></p>
+</form>
+{{else}}
+<p class="error" role="alert">エラーがあるため取り込めません。CSVを直して選び直してください。</p>
+<p><a class="btn sub" href="/admin/orgs/import">選び直す</a></p>
+{{end}}
+{{end}}
+
+{{if eq .Data.Stage "result"}}
+<p>取り込みました。新規 {{.Data.Plan.Count "new"}}・変更 {{.Data.Plan.Count "update"}}・変更なし {{.Data.Plan.Count "unchanged"}}。ファイルになかった部署は変更していません。</p>
+<p><a class="btn" href="/admin/orgs">部署・外部組織管理へ</a></p>
+{{end}}
+{{end}}

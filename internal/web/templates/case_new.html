@@ -28,10 +28,15 @@
     <label for="case-deadline">{{if eq .Data.Kind "external_incoming"}}外部への提出期限{{else}}回答期限{{end}}</label>
     <input id="case-deadline" type="date" name="deadline" value="{{$f.Get "deadline"}}"> <input type="time" name="deadline_time" value="{{$f.Get "deadline_time"}}" aria-label="期限の時刻（任意）"> <span class="muted">時刻は任意（空欄＝時刻の定めなし）</span>
     {{if eq .Data.Kind "external_incoming"}}<label for="case-internal-deadline">内部期限（各部署から取りまとめる期限）</label><input id="case-internal-deadline" type="date" name="internal_deadline" value="{{$f.Get "internal_deadline"}}"> <input type="time" name="internal_deadline_time" value="{{$f.Get "internal_deadline_time"}}" aria-label="内部期限の時刻（任意）">{{end}}
+    {{if eq .Data.Kind "external_incoming"}}
+    <label style="font-weight:normal"><input type="checkbox" name="no_deadline_confirm" value="1"{{if eq ($f.Get "no_deadline_confirm") "1"}} checked{{end}}> 外部への提出期限を空欄のまま登録する場合は、期限なしで登録することを確認しました（期限を入れた場合は不要です）</label>
+    {{else}}
+    <label style="font-weight:normal"><input type="checkbox" name="no_deadline_confirm" value="1"{{if eq ($f.Get "no_deadline_confirm") "1"}} checked{{end}}> 回答期限を空欄のまま発出する場合は、期限なしで発出することを確認しました（期限を入れた場合と、下書きの場合は不要です）</label>
+    {{end}}
 
     {{if eq .Data.Kind "external_incoming"}}
-    <label for="case-sender">発出元の外部組織</label>
-    <select id="case-sender" name="sender_org_id">{{range .Data.ExternalOrgs}}<option value="{{.ID}}"{{if eq ($f.Get "sender_org_id") (printf "%d" .ID)}} selected{{end}}>{{.Name}}</option>{{end}}</select>
+    <label for="case-sender">発出元の外部組織（必須）</label>
+    <select id="case-sender" name="sender_org_id" required><option value=""{{if eq ($f.Get "sender_org_id") ""}} selected{{end}}>発出元の外部組織を選んでください</option>{{range .Data.ExternalOrgs}}<option value="{{.ID}}"{{if eq ($f.Get "sender_org_id") (printf "%d" .ID)}} selected{{end}}>{{.Name}}</option>{{end}}</select>
     {{end}}
 
     <fieldset data-recipient-picker data-no-shortcuts>

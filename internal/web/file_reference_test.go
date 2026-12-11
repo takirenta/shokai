@@ -40,7 +40,7 @@ func TestExternalReferenceWebLedger(t *testing.T) {
 	hash := hex.EncodeToString(sum[:])
 
 	code, body := f.post(t, "a", "/cases", url.Values{
-		"kind": {"internal"}, "response_method": {"file"}, "title": {"参照台帳"},
+		"kind": {"internal"}, "response_method": {"file"}, "title": {"参照台帳"}, "deadline": {"2026-12-31"},
 		"recipient_org_id": {itoa(f.org["b"]), itoa(f.org["c"])},
 		"attachment_kind":  {"template"}, "ref_route": {"shared_folder"},
 		"ref_location": {`\\server\share\template.xlsx`}, "ref_file_name": {"template.xlsx"},

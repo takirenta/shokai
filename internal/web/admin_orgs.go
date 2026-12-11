@@ -1,7 +1,6 @@
 package web
 
 import (
-	"encoding/csv"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -247,45 +246,4 @@ func (f adminOrgFormData) organization(id int64) model.Organization {
 		o.ContactEmail, o.ContactPhone = f.ContactEmail, f.ContactPhone
 	}
 	return o
-}
-
-func (srv *Server) adminImportUnits(w http.ResponseWriter, r *http.Request) {
-	if !requireRole(w, r, model.RoleAdmin) {
-		return
-	}
-	if err := r.ParseMultipartForm(2 << 20); err != nil {
-		fail(w, 400, "CSVの読み込みに失敗しました")
-		return
-	}
-	f, _, err := r.FormFile("file")
-	if err != nil {
-		fail(w, 400, "CSVファイルを選んでください")
-		return
-	}
-	defer f.Close()
-	records, err := csv.NewReader(f).ReadAll()
-	if err != nil || len(records) < 2 || len(records) > 5001 {
-		fail(w, 400, "CSVの形式が正しくありません")
-		return
-	}
-	var rows []store.InternalUnitImport
-	for i, rec := range records {
-		if i == 0 {
-			continue
-		}
-		if len(rec) < 5 || len(rec) > 32 {
-			fail(w, 400, "列は code,name,parent_code,sort_order,active です")
-			return
-		}
-		order, _ := strconv.Atoi(strings.TrimSpace(rec[3]))
-		active := strings.TrimSpace(rec[4])
-		rows = append(rows, store.InternalUnitImport{Code: strings.TrimSpace(rec[0]), Name: strings.TrimSpace(rec[1]), ParentCode: strings.TrimSpace(rec[2]), SortOrder: order, Active: active == "1" || strings.EqualFold(active, "true")})
-	}
-	n, err := srv.store.ImportInternalUnitsBy(currentUser(r).ID, rows)
-	if err != nil {
-		fail(w, 400, "部署CSVを取り込めません。コード・親部署・循環を確認してください。既存部署の廃止はCSVではできません（組織改編・廃止の画面から行ってください）")
-		return
-	}
-	_ = srv.store.Audit(currentUser(r).ID, "admin.org_import", "organization", 0, fmt.Sprintf("部署CSVを%d件取り込み", n))
-	http.Redirect(w, r, "/admin/orgs", 303)
 }

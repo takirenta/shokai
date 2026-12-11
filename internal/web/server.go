@@ -134,11 +134,11 @@ func NewWithDeployment(st *store.Store, deployment Deployment) (*Server, error) 
 
 	pages := []string{
 		"dashboard.html", "error.html", "help.html",
-		"cases.html", "board.html", "case_new.html", "case_detail.html", "case_edit.html",
+		"cases.html", "board.html", "case_new.html", "case_detail.html", "case_edit.html", "no_deadline_confirm.html",
 		"answer.html", "submission.html", "aggregate.html", "audit.html", "password.html", "reminders.html", "handover.html",
 		"notifications.html", "quick.html", "archive.html", "bulk_references.html", "bulk_cases.html",
 		"admin_users.html", "admin_user_new.html", "admin_user_created.html", "admin_user_edit.html",
-		"admin_orgs.html", "admin_org_form.html", "admin_restructure.html", "next_edition.html", "admin_user_import.html", "admin_external_import.html", "admin_system.html", "admin_setup.html", "admin_accidents.html",
+		"admin_orgs.html", "admin_org_form.html", "admin_restructure.html", "next_edition.html", "admin_user_import.html", "admin_external_import.html", "admin_internal_import.html", "admin_system.html", "admin_setup.html", "admin_accidents.html",
 	}
 	tmpl := map[string]*template.Template{}
 	for _, page := range pages {
@@ -316,7 +316,9 @@ func (srv *Server) handler() http.Handler {
 	mux.HandleFunc("GET /admin/orgs", srv.adminListOrgs)
 	mux.HandleFunc("GET /admin/orgs/new", srv.adminNewOrgForm)
 	mux.HandleFunc("POST /admin/orgs", srv.adminCreateOrg)
-	mux.HandleFunc("POST /admin/orgs/import", srv.adminImportUnits)
+	mux.HandleFunc("GET /admin/orgs/import", srv.adminInternalImportForm)
+	mux.HandleFunc("POST /admin/orgs/import", srv.adminInternalImportPreview)
+	mux.HandleFunc("POST /admin/orgs/import/apply", srv.adminInternalImportApply)
 	mux.HandleFunc("GET /admin/orgs/external/import", srv.adminExternalImportForm)
 	mux.HandleFunc("POST /admin/orgs/external/import/preview", srv.adminExternalImportPreview)
 	mux.HandleFunc("POST /admin/orgs/external/import/apply", srv.adminExternalImportApply)

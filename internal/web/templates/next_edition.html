@@ -5,16 +5,31 @@
 <p>前回分：<a href="/cases/{{$p.Source.ID}}">{{$p.Source.Title}}</a> <span class="uid">{{$p.Source.UID}}</span></p>
 <table>
 <tr><th scope="row">次回分の件名</th><td>{{$p.Title}}</td></tr>
-<tr><th scope="row">回答期限</th><td>{{if $p.Deadline}}{{withWeekday $p.DeadlineText}}{{else}}－{{end}}{{if $p.InternalDeadline}}（組織内期限 {{withWeekday $p.InternalDeadlineText}}）{{end}}</td></tr>
+<tr><th scope="row">{{if eq $p.Source.Kind "external_incoming"}}外部への提出期限{{else}}回答期限{{end}}</th><td>{{if $p.Deadline}}{{withWeekday $p.DeadlineText}}{{else}}空欄（期限なし）{{end}}{{if $p.InternalDeadline}}（組織内期限 {{withWeekday $p.InternalDeadlineText}}）{{end}}</td></tr>
 <tr><th scope="row">ファイルの受け渡し</th><td>{{$p.Source.FileHandoffLabel}}</td></tr>
 <tr><th scope="row">取りまとめ部署</th><td>{{$p.OwnerOrg.DisplayName}}</td></tr>
 </table>
-<p class="muted">調査項目・根拠と、下で選んだ現行様式・担当先・担当者・関係者を引き継ぎます。旧様式・原本・参考資料、提出物・回答・コメント・質疑・催促・履歴は引き継ぎません。件名と期限は作成後の下書きで直せます。</p>
+<p class="muted">調査項目・根拠と、下で選んだ現行様式・担当先・担当者・関係者を引き継ぎます。旧様式・原本・参考資料、提出物・回答・コメント・質疑・催促・履歴は引き継ぎません。{{if eq $p.Source.Kind "external_incoming"}}起点：外部の次回分は下書きにならず、作成するとすぐ担当部署に見えます。{{else}}件名と期限は作成後の下書きで直せます。{{end}}</p>
 {{range $p.Warnings}}<p class="error" role="alert">{{.}}</p>{{end}}
 
 <form method="post" action="/cases/{{$p.Source.ID}}/next-edition">
 <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
 <input type="hidden" name="fingerprint" value="{{$p.Fingerprint}}">
+
+{{if not $p.Deadline}}
+{{if eq $p.Source.Kind "external_incoming"}}
+<p class="error" role="alert">外部への提出期限が空欄です（前回分にも期限がありませんでした）。起点：外部の次回分は、作成するとすぐ担当部署に見えます。</p>
+<label style="font-weight:normal"><input type="checkbox" name="no_deadline_confirm" value="1"{{if .Data.NoDeadlineConfirmed}} checked{{end}} required> 期限なしで次回分を作成することを確認しました</label>
+{{else}}
+<p class="error" role="alert">回答期限が空欄です（前回分にも期限がありませんでした）。次回分は下書きで作成されます。発出する前に期限を入れるか、発出時に期限なしであることを確認してください。</p>
+{{end}}
+{{end}}
+
+<h2>依頼文・説明</h2>
+{{if $p.Source.Description}}<p><strong>前回分の文面をそのまま引き継いで表示しています。</strong>前回の日付・期限・担当者・宛先・文書番号などが残っていないか確認し、必要ならここで直してください。空欄にすれば説明なしで作成します。</p>
+{{else}}<p class="muted">前回分に依頼文・説明はありません。必要ならここで入力してください。</p>{{end}}
+<label for="next-description">次回分の依頼文・説明</label>
+<textarea id="next-description" name="description">{{.Data.Description}}</textarea>
 
 <h2>案件担当者</h2>
 <select name="owner_user_id">

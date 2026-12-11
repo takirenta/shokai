@@ -482,7 +482,7 @@ func TestUploadLimitsLeaveNothingBehind(t *testing.T) {
 	// (memory is 512 bytes here) — and the temp file is removed.
 	f.srv.limits.multiUpload = 1 << 20
 	r = multipartPost(t, "/cases", "template_files", "form.txt", 4096,
-		map[string]string{"kind": "internal", "title": "通常の案件", "recipient_org_id": strconv.FormatInt(f.orgB, 10)})
+		map[string]string{"kind": "internal", "title": "通常の案件", "deadline": "2027-02-01", "recipient_org_id": strconv.FormatInt(f.orgB, 10)})
 	rec = f.do(r)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("normal create = %d %q", rec.Code, rec.Body)

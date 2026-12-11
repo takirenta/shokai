@@ -105,7 +105,7 @@ func TestFileSubmissionFlowsAndPrivacy(t *testing.T) {
 	}
 
 	// Browser default: no questions required.
-	code, body := post(owner, "/cases", url.Values{"kind": {"internal"}, "response_method": {"file"}, "file_handoff": {"upload"}, "title": {"令和8年度 ファイル調査"}, "recipient_org_id": {itoa(b), itoa(cOrg)}, "is_periodic": {"1"}})
+	code, body := post(owner, "/cases", url.Values{"kind": {"internal"}, "response_method": {"file"}, "file_handoff": {"upload"}, "title": {"令和8年度 ファイル調査"}, "deadline": {"2026-12-31"}, "recipient_org_id": {itoa(b), itoa(cOrg)}, "is_periodic": {"1"}})
 	if code != 200 || !strings.Contains(body, "Shokaiへ実体も置ける（例外）") {
 		t.Fatalf("create %d %s", code, body)
 	}

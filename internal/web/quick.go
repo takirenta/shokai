@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -94,52 +95,91 @@ func quickAction(c model.Case, rec model.Recipient, user model.User) string {
 	return ""
 }
 
-// quickDestination picks where a resolved case takes this user: the
+// quickChoice is one assignee the consolidating unit may
+// proxy-record right now, with the individual screen for that row.
+type quickChoice struct {
+	Recipient model.Recipient
+	URL       string
+}
+
+// quickResolution picks where a resolved case takes this user: the
 // recipient an answer URL named, when they may act on it; their own
 // unit's submission/answer screen; for the consolidating unit, the
-// one proxy row that is open, or the bulk reference recording scoped
-// to the case when several file rows are; otherwise the case page.
-// Viewers and watchers read the case page.
-func quickDestination(c model.Case, recipients []model.Recipient, user model.User, hintRecipientID int64) string {
+// one proxy row that is open; otherwise the case page. Viewers and
+// watchers read the case page.
+//
+// The one case with no single destination is a file case where
+// several proxy rows are open: that returns the rows instead, so
+// the screen can ask. It used to go straight to the bulk reference
+// table, which made recording the one submission that just arrived
+// by mail start with an eleven-column table meant for a system
+// export. Choosing one assignee is now the plain path and bulk
+// recording stays one explicit link away.
+func quickResolution(c model.Case, recipients []model.Recipient, user model.User, hintRecipientID int64) (string, []quickChoice) {
 	detail := fmt.Sprintf("/cases/%d", c.ID)
 	if !hasRole(user, model.RoleAdmin, model.RoleStaff) {
-		return detail
+		return detail, nil
 	}
 	for _, rec := range recipients {
 		if hintRecipientID > 0 && rec.ID == hintRecipientID {
 			if action := quickAction(c, rec, user); action != "" {
-				return action
+				return action, nil
 			}
 		}
 	}
 	for _, rec := range recipients {
 		if rec.OrgID == user.OrgID && c.Kind != model.CaseKindExternalOutgoing {
 			if action := quickAction(c, rec, user); action != "" {
-				return action
+				return action, nil
 			}
 		}
 	}
-	var proxy []string
+	var proxy []quickChoice
 	for _, rec := range recipients {
 		if rec.OrgID == user.OrgID && c.Kind != model.CaseKindExternalOutgoing {
 			continue // a unit never proxy-registers itself
 		}
 		if action := quickAction(c, rec, user); action != "" {
-			proxy = append(proxy, action)
+			proxy = append(proxy, quickChoice{Recipient: rec, URL: action})
 		}
 	}
 	switch {
 	case len(proxy) == 1:
-		return proxy[0]
+		return proxy[0].URL, nil
 	case len(proxy) > 1 && !c.IsForm():
-		return "/bulk-references?case=" + url.QueryEscape(c.UID())
+		// Rows still owing a submission first — the mail that just
+		// arrived is almost always one of those — and rows that
+		// already submitted (a correcting version) after them.
+		// The store's order is kept inside each group.
+		sort.SliceStable(proxy, func(i, j int) bool {
+			return proxy[i].Recipient.Status != model.RecipientAnswered &&
+				proxy[j].Recipient.Status == model.RecipientAnswered
+		})
+		return "", proxy
 	}
-	return detail
+	return detail, nil
+}
+
+// quickDestination is quickResolution for callers that only care
+// about a single destination; it is "" when the user has to choose
+// an assignee first.
+func quickDestination(c model.Case, recipients []model.Recipient, user model.User, hintRecipientID int64) string {
+	destination, _ := quickResolution(c, recipients, user, hintRecipientID)
+	return destination
 }
 
 type quickData struct {
 	Query string
 	Error string
+	// Choice, when set, replaces the paste box with the assignee
+	// choice for one resolved, visible case.
+	Choice *quickChoiceData
+}
+
+type quickChoiceData struct {
+	Case    model.Case
+	Rows    []quickChoice
+	BulkURL string
 }
 
 // quickForm serves GET /quick.
@@ -184,5 +224,17 @@ func (srv *Server) quickJump(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "担当先の取得に失敗しました")
 		return
 	}
-	http.Redirect(w, r, quickDestination(c, recipients, user, recipientID), http.StatusSeeOther)
+	destination, rows := quickResolution(c, recipients, user, recipientID)
+	if len(rows) > 0 {
+		// Answered here, on the POST that already resolved the case
+		// inside this user's visibility: no new address names a case,
+		// so there is no new way to probe for one. Every row and the
+		// bulk link are rebuilt locally, as the redirect was.
+		srv.render(w, r, "quick.html", "クイック記録", quickData{Choice: &quickChoiceData{
+			Case: c, Rows: rows,
+			BulkURL: "/bulk-references?case=" + url.QueryEscape(c.UID()),
+		}})
+		return
+	}
+	http.Redirect(w, r, destination, http.StatusSeeOther)
 }

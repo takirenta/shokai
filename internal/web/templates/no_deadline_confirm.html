@@ -1,0 +1,14 @@
+{{define "content"}}
+{{$d := .Data}}
+<h1>期限なしの確認</h1>
+<p>案件：<a href="/cases/{{$d.Case.ID}}">{{$d.Case.Title}}</a> <span class="uid">{{$d.Case.UID}}</span></p>
+<p class="error" role="alert">{{$d.Message}}</p>
+<p class="muted">期限がない案件も扱えます。空欄のままでよい場合だけ進んでください。</p>
+<form method="post" action="{{$d.Action}}">
+<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+{{if $d.Status}}<input type="hidden" name="status" value="{{$d.Status}}">{{end}}
+{{if $d.Reason}}<input type="hidden" name="reason" value="{{$d.Reason}}">{{end}}
+<label style="font-weight:normal"><input type="checkbox" name="no_deadline_confirm" value="1" required autofocus> 期限なしであることを確認しました</label>
+<p><button class="btn" type="submit">{{$d.Button}}</button> <a class="btn sub" href="/cases/{{$d.Case.ID}}">キャンセル</a></p>
+</form>
+{{end}}
