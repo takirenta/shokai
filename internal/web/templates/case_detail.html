@@ -2,7 +2,8 @@
 {{$c := .Data.Case}}
 <h1>{{$c.Title}}</h1>
 <p><span class="uid">{{$c.UID}}</span>{{if $c.IsPeriodic}} <span class="badge">定期・{{$c.CadenceLabel}}</span>{{end}}{{if $c.IsArchived}} <span class="badge">アーカイブ済み（読み取り専用）</span>{{end}}{{if $c.HasHold}} <span class="badge returned">{{$c.HoldLabel}}</span>{{end}}</p>
-{{if $c.IsArchived}}<p class="muted">この案件はアーカイブ済みで読み取り専用です。削除はしていません。複写と書き出しはそのままできます。変更や次回分の作成には、取りまとめ部署が先にアーカイブを解除してください。</p>{{end}}
+{{if eq $c.Kind "external_outgoing"}}<div class="card"><p><strong>旧・外部への発照会（記録）です。</strong>現在この形の案件は新規作成できません（複写・次回分もありません）。既存の記録として、代理記録・締切・中止・アーカイブ・書き出しはできます。組織内の案件ページURLを外部向けの文面に入れないため、連絡文は生成しません。外部との連絡は既存のメール・文書で行ってください。</p>{{if not $c.IsForm}}<p><a href="/bulk-references?case={{$c.UID}}">既存経路の提出参照を一括記録</a></p>{{end}}</div>{{end}}
+{{if $c.IsArchived}}<p class="muted">この案件はアーカイブ済みで読み取り専用です。削除はしていません。{{if eq $c.Kind "external_outgoing"}}書き出しはそのままできます。変更には{{else}}複写と書き出しはそのままできます。変更や次回分の作成には{{end}}、取りまとめ部署が先にアーカイブを解除してください。</p>{{end}}
 {{with .Data.NextAction}}<div class="card next-action"><strong>次にやること</strong>
 <p>{{.Text}}</p>
 {{if .URL}}<p><a class="btn" href="{{.URL}}">{{.Label}}</a></p>{{end}}
@@ -19,7 +20,7 @@
     <div class="card" data-handoff data-no-shortcuts>
       <details>
         <summary>連絡文をコピー（メール・Teams・Slack・LoGoチャット用）{{if $h.Reminder}} <span class="badge returned">催促対象 {{$h.Missing}}件</span>{{end}}</summary>
-        <p class="muted">Shokaiは送信しません。文面をコピーして、いつものメールやチャットに貼ってください。提出ファイル名・保存先・メモは文面に入りません。{{if not $h.ExternalOK}}この案件の文面は組織内向けの記録共有です。外部組織はログインできないので、案件ページのURLを外部へ送らないでください。外部メールに使えるのは、UID入り件名の1行だけです。{{end}}</p>
+        <p class="muted">Shokaiは送信しません。文面をコピーして、いつものメールやチャットに貼ってください。提出ファイル名・保存先・メモは文面に入りません。この文面は組織内職員向けです。外部組織はログインできないので、案件ページのURLを外部へ送らないでください。</p>
         <label for="handoff-announcement">案内文</label>
         <textarea class="copy-text" id="handoff-announcement" readonly>{{$h.Announcement}}</textarea>
         <p><button class="btn small" type="button" data-copy-target="handoff-announcement">案内文をコピー</button>
@@ -507,7 +508,7 @@
         <p><button class="btn small" type="submit">案件担当者を変更する</button></p>
       </form>
       {{end}}
-      {{if eq $c.Status "cancelled"}}<p class="muted">中止・無効の案件は再開できません。必要な場合は複写または次回分として新しい案件を作ってください。提出済みのものと履歴はこのまま残ります。</p>{{end}}
+      {{if eq $c.Status "cancelled"}}<p class="muted">中止・無効の案件は再開できません。{{if eq $c.Kind "external_outgoing"}}旧記録の複写・次回分もありません。{{else}}必要な場合は複写または次回分として新しい案件を作ってください。{{end}}提出済みのものと履歴はこのまま残ります。</p>{{end}}
       {{if and .Data.CanManageCase (ne $c.Status "cancelled")}}
       <form id="case-status" method="post" action="/cases/{{$c.ID}}/status">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">

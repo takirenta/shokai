@@ -128,21 +128,17 @@ func TestHierarchyPartiesIssuePeriodicVisibility(t *testing.T) {
 	if nc.Kind != "internal" || !strings.Contains(nc.UID(), "-P") || len(nr) != 1 || nr[0].OrgActive {
 		t.Fatalf("next %+v %+v", nc, nr)
 	}
-	for _, kind := range []string{"external_incoming", "external_outgoing"} {
-		sender, rec := ext, other
-		status := "in_progress"
-		if kind == "external_outgoing" {
-			sender, rec, status = kei, ext, "sent"
-		}
-		cid, _ := st.CreateCase(NewCase{Kind: kind, Title: "令和8年度", SenderOrgID: sender, OwnerOrgID: kei, OwnerUserID: uid, Status: status, Deadline: "2026-12-20", InternalDeadline: "2026-12-15", RecipientOrg: []int64{rec}})
-		nid, err := st.CreateNextEdition(cid, uid)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c, _ := st.GetCase(nid)
-		if c.Kind != kind || c.OwnerOrgID != kei || c.InternalDeadline != "2027-12-15" {
-			t.Fatalf("%+v", c)
-		}
+	// External origin continues into a next edition like internal
+	// origin; a legacy external-outgoing source is refused
+	// (legacy_case_test.go). The legacy party shape above still
+	// validates, so existing records stay editable.
+	cid, _ := st.CreateCase(NewCase{Kind: "external_incoming", Title: "令和8年度", SenderOrgID: ext, OwnerOrgID: kei, OwnerUserID: uid, Status: "in_progress", Deadline: "2026-12-20", InternalDeadline: "2026-12-15", RecipientOrg: []int64{other}})
+	nid, err := st.CreateNextEdition(cid, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := st.GetCase(nid); c.Kind != "external_incoming" || c.OwnerOrgID != kei || c.InternalDeadline != "2027-12-15" {
+		t.Fatalf("%+v", c)
 	}
 	if n, err := st.ImportInternalUnits([]InternalUnitImport{{Code: "child", Name: "子", ParentCode: "parent", Active: true}, {Code: "parent", Name: "親", Active: true}}); err != nil || n != 2 {
 		t.Fatalf("csv import %d %v", n, err)

@@ -44,7 +44,8 @@ func CaseUIDsInText(s string) []string {
 // at the end, then an optional marker such as 催促， then the title
 // collapsed to one line. Only the case's own code and title are in
 // it — never a filename, location, note, hash or URL, which is what
-// lets the external-outgoing subject travel in a real external mail
+// lets the subject travel in a real external mail (an external-origin
+// case's final submission, a legacy record)
 // while the case page URL stays inside.
 func CaseSubjectLine(c Case, marker string) string {
 	title := strings.Join(strings.Fields(c.Title), " ")

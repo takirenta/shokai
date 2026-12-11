@@ -28,10 +28,9 @@ type handoffTexts struct {
 	Announcement string
 	// Reminder is "" when nobody is remindable; the template then
 	// says so instead of offering an empty text.
-	Reminder   string
-	Missing    int
-	CaseURL    string
-	ExternalOK bool // false for external_outgoing: the text is an internal record note
+	Reminder string
+	Missing  int
+	CaseURL  string
 }
 
 // caseURL is the URL copied into announcement and reminder texts:
@@ -103,34 +102,27 @@ func handoffHead(c model.Case, caseURL string) []string {
 }
 
 // handoffSubject is the labelled subject line both texts open
-// with. Inside the organization it is simply the mail/chat subject
-// to keep on replies, so a pasted reply subject finds the case in
-// the quick-record entry. For external_outgoing the line is split
-// deliberately: the subject alone — code and title, no URL — may
-// travel in the real external mail, while everything under it,
-// case page URL included, is the internal record note and says so.
+// with: the mail/chat subject internal staff keep on replies, so a
+// pasted reply subject finds the case in the quick-record entry.
 func handoffSubject(c model.Case, marker string) []string {
-	subject := model.CaseSubjectLine(c, marker)
-	if c.Kind == model.CaseKindExternalOutgoing {
-		return []string{
-			"外部メールに使える件名（この1行だけ）：" + subject,
-			"※以下の本文は組織内向けの記録共有です。案件ページのURLを外部へ送らないでください。返信がこの件名のままなら、件名をクイック記録に貼って代理記録できます。",
-		}
-	}
 	return []string{
-		"件名：" + subject,
+		"件名：" + model.CaseSubjectLine(c, marker),
 		"※返信・提出の連絡では、この件名をそのまま使ってください。",
 	}
 }
 
 // buildHandoffTexts renders the announcement and reminder for one
-// case. External organizations never log in, so the
-// external_outgoing texts are internal record notes (what was sent
-// out, who has not come back) rather than a message implying the
-// counterparty should open Shokai; the case URL in them is for
-// colleagues, and the template warns against pasting it outside.
+// current case. Both origins are worked by internal units only, so
+// both texts are addressed to internal staff and may carry the case
+// URL. A legacy external-outgoing record gets no text at all: its
+// counterparties are outside, never log in, and no generated text
+// may put the internal URL in an external-facing message. Finishing
+// such a case uses the existing mail/document routes, unassisted.
 func buildHandoffTexts(c model.Case, recipients []model.Recipient, caseURL string) handoffTexts {
-	out := handoffTexts{CaseURL: caseURL, ExternalOK: c.Kind != model.CaseKindExternalOutgoing}
+	if c.Kind == model.CaseKindExternalOutgoing {
+		return handoffTexts{}
+	}
+	out := handoffTexts{CaseURL: caseURL}
 	var missing []model.Recipient
 	for _, rec := range recipients {
 		// 該当なし・対象外 are not remindable, and a terminal case
@@ -149,23 +141,19 @@ func buildHandoffTexts(c model.Case, recipients []model.Recipient, caseURL strin
 		a = append(a, "※この案件は中止・無効です。提出は不要です。")
 	}
 	a = append(a, handoffSubject(c, "")...)
-	switch c.Kind {
-	case model.CaseKindExternalOutgoing:
-		a = append(a, "外部への発照会をShokaiに記録しました。",
-			"外部組織はShokaiにログインしません。送付と催促はメール・電話などで行い、返ってきた回答は担当者が代理記録します。")
-	case model.CaseKindExternalIncoming:
+	if c.Kind == model.CaseKindExternalIncoming {
 		by := "期限"
 		if c.InternalDeadline != "" {
 			by = "内部期限"
 		}
-		a = append(a, "外部からの受照会をShokaiに登録しました。担当先のみなさんは、"+by+"までに提出し、案件ページに記録してください。")
-	default:
-		a = append(a, "Shokaiに照会を登録しました。担当先のみなさんは、期限までに提出し、案件ページに記録してください。")
+		a = append(a, "外部から届いた照会（起点：外部）をShokaiに登録しました。担当先の組織内部署のみなさんは、"+by+"までに提出し、案件ページに記録してください。外部への最終提出は取りまとめ部署が既存の経路で行います。")
+	} else {
+		a = append(a, "組織内で始まる照会（起点：組織内）をShokaiに登録しました。担当先の組織内部署のみなさんは、期限までに提出し、案件ページに記録してください。")
 	}
 	a = append(a, handoffHead(c, caseURL)...)
 	if c.IsForm() {
 		a = append(a, "回答は案件ページの画面入力でお願いします。")
-	} else if c.Kind != model.CaseKindExternalOutgoing {
+	} else {
 		a = append(a, fileHandoffInstruction(c))
 	}
 	if desc := strings.TrimSpace(c.Description); desc != "" {
@@ -177,14 +165,9 @@ func buildHandoffTexts(c model.Case, recipients []model.Recipient, caseURL strin
 		return out
 	}
 	r := handoffSubject(c, "催促")
-	if c.Kind == model.CaseKindExternalOutgoing {
-		r = append(r, "外部への発照会で、まだ回答が返っていない相手先です。",
-			"外部組織はShokaiにログインしません。メール・電話などで催促し、結果を案件ページに記録してください。")
-	} else {
-		r = append(r, "次の照会がまだそろっていません。担当先のみなさんは、期限までに提出し、案件ページに記録してください。")
-	}
+	r = append(r, "次の照会がまだそろっていません。担当先の組織内部署のみなさんは、期限までに提出し、案件ページに記録してください。")
 	r = append(r, handoffHead(c, caseURL)...)
-	if !c.IsForm() && c.Kind != model.CaseKindExternalOutgoing {
+	if !c.IsForm() {
 		r = append(r, fileHandoffInstruction(c))
 	}
 	r = append(r, "", "未提出・対応中：")

@@ -258,7 +258,7 @@ func TestFileSubmissionFlowsAndPrivacy(t *testing.T) {
 		t.Fatal("form aggregate")
 	}
 	// Proxy file registration and audit.
-	extID, _ := st.CreateCase(store.NewCase{Kind: "external_outgoing", Title: "市調査", SenderOrgID: a, OwnerOrgID: a, OwnerUserID: users["a@x.jp"], Status: "sent", ResponseMethod: "file", RecipientOrg: []int64{ext}})
+	extID, _ := insertLegacyOutgoingCase(st, store.NewCase{Kind: "external_outgoing", Title: "市調査", SenderOrgID: a, OwnerOrgID: a, OwnerUserID: users["a@x.jp"], Status: "sent", ResponseMethod: "file", RecipientOrg: []int64{ext}})
 	erecs, _ := st.ListRecipients(extID)
 	post(owner, fmt.Sprintf("/cases/%d/recipients/%d/answer", extID, erecs[0].ID), url.Values{"received_at": {"2026-12-10T09:30"}, "received_method": {"mail"}, "ref_route": {"email"}, "ref_document_number": {"市メール-1"}, "ref_file_name": {"city.csv"}})
 	esubs, _ := st.ListSubmissionsForRecipient(erecs[0].ID)

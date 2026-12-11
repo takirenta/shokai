@@ -5,17 +5,17 @@
 
 {{if eq $d.Stage "upload"}}
 <div class="card">
-<p>年間の照会一覧のような、既に表計算で持っている一覧から、<strong>下書き</strong>をまとめて作ります。発出も通知もしません。様式・原本の参照、定期照会の指定、発出は、作成後に案件ごとに行ってください。プレビューで全行を確認してから、1回で反映します。1行でもエラーがあれば何も作成しません。</p>
-<p class="muted">外部からの受照会はここでは作れません。受照会に下書きはなく、登録した時点で受付になって担当部署に見えるため、<a href="/cases/new?kind=external_incoming">案件作成画面</a>で1件ずつ登録してください。画面入力の案件も、調査項目と一緒に1件ずつ作ってください。</p>
+<p>年間の照会一覧のような、既に表計算で持っている一覧から、<strong>起点：組織内</strong>の<strong>下書き</strong>をまとめて作ります。担当先は組織内部署だけです。発出も通知もしません。様式・原本の参照、定期照会の指定、発出は、作成後に案件ごとに行ってください。プレビューで全行を確認してから、1回で反映します。1行でもエラーがあれば何も作成しません。</p>
+<p class="muted">起点：外部はここでは作れません。起点：外部に下書きはなく、登録した時点で受付になって担当部署に見えるため、<a href="/cases/new?kind=external_incoming">案件作成画面</a>で1件ずつ登録してください。画面入力の案件も、調査項目と一緒に1件ずつ作ってください。</p>
 <p>見出しはこの列ちょうど（順番は自由）：</p>
 <p><code>{{$d.Columns}}</code></p>
 <table>
 <thead><tr><th scope="col">列</th><th scope="col">内容</th></tr></thead>
-<tr><td><code>kind</code></td><td><code>internal</code>（組織内照会）か <code>external_outgoing</code>（外部への発照会（記録））。日本語表示でも可。発出元・取りまとめは常にあなたの部署です</td></tr>
+<tr><td><code>kind</code></td><td><code>internal</code>（起点：組織内）だけです。発出元・取りまとめは常にあなたの部署です</td></tr>
 <tr><td><code>title</code></td><td>件名（必須）</td></tr>
 <tr><td><code>deadline</code>、<code>deadline_time</code></td><td>回答期限。<code>2026-12-20</code>（<code>2026/12/20</code> も可）と、任意の時刻 <code>15:00</code>。空でも可</td></tr>
 <tr><td><code>file_handoff</code></td><td>空か <code>reference</code>＝既存経路で受け渡し、参照を記録（標準）。<code>upload</code>＝例外としてShokaiへ実体も置ける</td></tr>
-<tr><td><code>recipient_codes</code></td><td>宛先の部署・外部組織コード（完全一致）を <code>;</code> 区切りで1つ以上。組織内照会は有効な組織内部署（自部署を除く）、外部への発照会は有効な外部組織だけです。マスタはここでは作りません</td></tr>
+<tr><td><code>recipient_codes</code></td><td>担当先の組織内部署コード（完全一致）を <code>;</code> 区切りで1つ以上。有効な組織内部署（自部署を除く）だけです。マスタはここでは作りません</td></tr>
 <tr><td><code>owner_login_id</code></td><td>担当者のログインID（任意。空＝あなた）。自部署の有効な利用者・管理者だけです</td></tr>
 <tr><td><code>description</code>、<code>doc_number</code>、<code>basis</code></td><td>依頼文・説明、文書・依頼番号、根拠・参考（いずれも任意）</td></tr>
 </table>
@@ -51,7 +51,7 @@
 <p>{{$p.Delimiter}}／{{$p.Encoding}}／{{len $p.Rows}}行{{if $p.ActorOrgName}}／発出元・取りまとめ：{{$p.ActorOrgName}}{{end}}</p>
 {{range $p.FileErrors}}<p class="error" role="alert">{{.}}</p>{{end}}
 <table>
-<thead><tr><th scope="col">行</th><th scope="col">案件</th><th scope="col">期限</th><th scope="col">宛先</th><th scope="col">担当者</th><th scope="col">警告・エラー</th></tr></thead>
+<thead><tr><th scope="col">行</th><th scope="col">案件</th><th scope="col">期限</th><th scope="col">担当部署</th><th scope="col">担当者</th><th scope="col">警告・エラー</th></tr></thead>
 {{range $p.Rows}}<tr>
 <td>{{.Line}}</td>
 <td><span class="badge">{{.KindLabel}}</span><br>{{if .CaseID}}<a href="/cases/{{.CaseID}}">{{.Title}}</a><br><span class="uid">{{.UID}}</span>{{else}}{{.Title}}{{end}}<br><span class="muted">{{.FileHandoffLabel}}</span>{{if .DocNumber}}<br>文書・依頼番号：{{.DocNumber}}{{end}}{{if .Basis}}<br>根拠・参考：{{.Basis}}{{end}}{{if .Description}}<br>{{.Description}}{{end}}</td>

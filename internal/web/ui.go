@@ -142,6 +142,8 @@ func buildNextAction(d caseDetailData) *nextAction {
 	switch {
 	case c.IsArchived():
 		return &nextAction{Text: "アーカイブ済みで読み取り専用です。検索と書き出しはできます。"}
+	case c.Status == model.CaseCancelled && c.Kind == model.CaseKindExternalOutgoing:
+		return &nextAction{Text: "中止・無効の旧記録です。再開も複写もできません。"}
 	case c.Status == model.CaseCancelled:
 		return &nextAction{Text: "中止・無効の案件です。再開はできません。必要なら複写または次回分から新しい案件を作ってください。"}
 	case d.MyRecipient != nil && d.CanWork && submissionEditable(c, *d.MyRecipient, false) &&

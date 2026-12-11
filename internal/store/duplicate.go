@@ -29,6 +29,12 @@ func (s *Store) DuplicateCase(srcID, ownerUserID int64) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	// Explicit, not merely incidental to CreateCase's gate: a legacy
+	// external-outgoing record can be finished, never copied into a
+	// new case.
+	if src.Kind == model.CaseKindExternalOutgoing {
+		return 0, ErrLegacyExternalOutgoing
+	}
 	questions, err := s.ListQuestions(srcID)
 	if err != nil {
 		return 0, err

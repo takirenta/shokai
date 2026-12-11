@@ -6,13 +6,13 @@
 {{if eq $d.Stage "upload"}}
 {{if $d.CaseUID}}<p>案件：<span class="uid">{{$d.CaseUID}}</span> {{$d.CaseTitle}}（他の取りまとめ案件の行も同じ表に入れられます）</p>{{end}}
 <div class="card">
-<p>決裁・承認システムの書き出しや、メールで受け取った提出の一覧を、取りまとめ部署の代理記録としてまとめて記録します。ファイルの実体は受け取りません。外部組織はログインしないので、外部への発照会の返信も組織コードで記録できます。プレビューで全行を確認してから、1回で反映します。1行でもエラーがあれば何も記録しません。</p>
+<p>決裁・承認システムの書き出しや、メールで受け取った提出の一覧を、取りまとめ部署の代理記録としてまとめて記録します。ファイルの実体は受け取りません。旧・外部への発照会（記録）の返信も、既存案件を完結させるため組織コードで記録できます（その形の案件は新規作成できません）。プレビューで全行を確認してから、1回で反映します。1行でもエラーがあれば何も記録しません。</p>
 <p>見出しはこの列ちょうど（順番は自由）：</p>
 <p><code>{{$d.Columns}}</code></p>
 <table>
 <thead><tr><th scope="col">列</th><th scope="col">内容</th></tr></thead>
 <tr><td><code>case_uid</code></td><td>案件のUID全体（例 <span class="uid">SHK-000123</span>、<span class="uid">SHK-P42-000123</span>）。件名のUIDがそのまま使えます</td></tr>
-<tr><td><code>unit_code</code></td><td>担当先の部署・外部組織コード（完全一致）</td></tr>
+<tr><td><code>unit_code</code></td><td>担当先の組織内部署コード（完全一致。旧記録は外部組織コード）</td></tr>
 <tr><td><code>route</code></td><td>ファイルの経路・保管先：<code>approval_system</code>（決裁・承認システム）／<code>email</code>（メール）／<code>shared_folder</code>（共有フォルダ・ストレージ）／<code>national_system</code>（国・相手先システム）／<code>other</code>（その他）。日本語表示でも可</td></tr>
 <tr><td><code>document_number</code>、<code>location</code></td><td>文書・受付番号と、保存先（http(s) URL、UNCパス、file URL）。少なくとも一方。保存先は取得・確認しません</td></tr>
 <tr><td><code>file_name</code>、<code>size</code>、<code>sha256</code></td><td>申告されたファイル名、サイズ（バイト、カンマなし）、SHA-256（64桁）。空でも可。ハッシュはサーバ未検証で、なければ内容未固定です</td></tr>

@@ -145,6 +145,13 @@ func (s *Store) planNextEditionQ(q querier, srcID, creatorID int64) (NextEdition
 	if err != nil {
 		return p, err
 	}
+	// Explicit, and in the plan so the preview, the programmatic
+	// CreateNextEdition and CreateNextEditionWithChoices (which
+	// re-plans) all refuse alike: a legacy external-outgoing record
+	// can be finished, never continued into a new edition.
+	if src.Kind == model.CaseKindExternalOutgoing {
+		return p, ErrLegacyExternalOutgoing
+	}
 	var next int64
 	if err := q.QueryRow(`SELECT COALESCE((SELECT id FROM cases WHERE previous_case_id=?),0)`, srcID).Scan(&next); err != nil {
 		return p, err
@@ -284,12 +291,10 @@ func (s *Store) planNextEditionQ(q querier, srcID, creatorID int64) (NextEdition
 		p.Recipients = append(p.Recipients, nr)
 	}
 
-	recipientKind := model.OrgKindInternal
-	if src.Kind == model.CaseKindExternalOutgoing {
-		recipientKind = model.OrgKindExternal
-	}
+	// Assignees are always internal units (legacy sources were
+	// refused above), so new-unit suggestions are internal only.
 	for _, o := range all {
-		if o.Kind != recipientKind || !o.Active || onCase[o.ID] || suggested[o.ID] {
+		if o.Kind != model.OrgKindInternal || !o.Active || onCase[o.ID] || suggested[o.ID] {
 			continue
 		}
 		if src.Kind != model.CaseKindExternalIncoming && (o.ID == ownerID || o.ID == src.SenderOrgID) {

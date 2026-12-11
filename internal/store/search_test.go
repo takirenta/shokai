@@ -196,9 +196,11 @@ func TestSearchKeywordFieldsAndPrivacy(t *testing.T) {
 		w.want(t, "a", q)
 		w.want(t, "b", q)
 	}
-	// A proxy-registered external submission is the consolidating
-	// unit's file: a watcher of the record does not find its name.
-	proxy := w.mk(t, NewCase{Kind: "external_outgoing", Title: "外部記録",
+	// A proxy-registered submission on a legacy external-outgoing
+	// record is the consolidating unit's file: a watcher of the
+	// record does not find its name. The record itself predates the
+	// correction, so the fixture inserts it directly.
+	proxy := insertLegacyExternalOutgoing(t, w.st, NewCase{Title: "外部記録",
 		SenderOrgID: w.org["a"], OwnerOrgID: w.org["a"], Status: "sent", FileHandoff: model.FileHandoffUpload,
 		RecipientOrg: []int64{w.org["e"]}})
 	if _, err := w.st.AddWatcher(proxy, w.user["w"], w.user["a"]); err != nil {

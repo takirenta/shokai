@@ -8,7 +8,21 @@ import (
 
 var ErrInvalidCaseParties = errors.New("invalid case parties")
 
-// ValidateCaseParties enforces the three Phase 1 shapes. existing
+// ErrLegacyExternalOutgoing refuses creating a new external-outgoing
+// case by any path (direct, audited, bulk, duplication, next
+// edition). Phase 1 is internal consolidation only, differing by
+// origin; cases stored as external_outgoing before this correction
+// stay viewable, exportable, finishable and archivable, but spawn
+// nothing. The text is user-facing Japanese on purpose.
+var ErrLegacyExternalOutgoing = errors.New("旧・外部への発照会（記録）は新規に作成できません。案件は組織内の取りまとめのみで、起点が組織内か外部かだけが違います。既存の旧案件は閲覧・完了・アーカイブできます")
+
+// ValidateCaseParties enforces the party shape of each stored kind,
+// including the legacy external-outgoing shape. That is deliberate:
+// this runs on edits of existing cases too, and a legacy case must
+// stay editable and finishable, not trapped. Refusing NEW legacy
+// cases is a separate, creation-only check (normalizeNewCase, plus
+// explicit source checks in duplication and next edition), never
+// this function. existing
 // contains organization IDs already on an edited case, so a unit made
 // inactive by a reorganization stays visible/editable there while new
 // assignments can only choose active rows.

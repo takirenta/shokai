@@ -588,9 +588,9 @@ func TestProxyInternalAndExternal(t *testing.T) {
 	code, _ = f.upload(t, "a", path, proxy, []excFile{{"files", "z.txt", "z"}})
 	want(t, "proxy while reviewing", code, 403, "")
 
-	// External: the same received facts, and the consolidating unit
+	// Legacy external record: the same received facts, and the consolidating unit
 	// records an external 該当なし.
-	extID, err := f.store.CreateCase(store.NewCase{Kind: model.CaseKindExternalOutgoing, Title: "市調査",
+	extID, err := insertLegacyOutgoingCase(f.store, store.NewCase{Kind: model.CaseKindExternalOutgoing, Title: "市調査",
 		SenderOrgID: f.org["a"], OwnerOrgID: f.org["a"], OwnerUserID: f.user["a"], Status: model.CaseSent,
 		ResponseMethod: model.ResponseFile, RecipientOrg: []int64{f.org["x"], f.org["y"]}})
 	if err != nil {

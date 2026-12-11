@@ -2,7 +2,7 @@
 <h1>状態別ボード</h1>
 <p class="muted">状態ごとに見るだけの画面です。ドラッグでは動かしません。状態の変更は案件詳細で行い、理由が要るものは理由と一緒に残ります。</p>
 <p class="tabs">
-  <a href="/board?kind=internal">組織内照会</a> <a href="/board?kind=external_incoming">外部からの受照会</a> <a href="/board?kind=external_outgoing">外部への発照会（記録）</a>
+  <a href="/board?kind=internal">起点：組織内</a> <a href="/board?kind=external_incoming">起点：外部</a> <a href="/board?kind=external_outgoing">旧・外部への発照会（記録）</a>
   <a href="/cases">一覧表示に戻る</a>
   {{if canWork .CurrentUser}}<a class="btn" href="/cases/new">＋ 案件を作成</a>{{end}}
 </p>

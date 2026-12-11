@@ -43,7 +43,7 @@ func countRows(t *testing.T, st *Store, query string, args ...any) int {
 	return n
 }
 
-func TestBulkCasesDraftsExternalAndAudit(t *testing.T) {
+func TestBulkCasesDraftsAndAudit(t *testing.T) {
 	w := newBulkWorld(t)
 	colleague, err := w.st.CreateUser(w.org["a"], "同僚", "a2@x.jp", model.RoleStaff, "x", false)
 	if err != nil {
@@ -52,9 +52,9 @@ func TestBulkCasesDraftsExternalAndAudit(t *testing.T) {
 	internal := bulkCaseRow()
 	internal[2], internal[3] = "2026/12/20", "9:30"
 	internal[6], internal[7], internal[8], internal[9] = "A2@x.jp", "依頼文です", "企第1号", "社内規程"
-	external := []string{"外部への発照会（記録）", "取引先調査", "2027-01-15", "15:00",
-		"upload", "x; y", "", "", "", ""}
-	data := bulkCaseTable(t, ',', internal, external)
+	second := []string{"起点：組織内", "体制確認調査", "2027-01-15", "15:00",
+		"upload", "c; d", "", "", "", ""}
+	data := bulkCaseTable(t, ',', internal, second)
 
 	plan, err := w.st.PreviewBulkCases(data, w.actor)
 	if err != nil || plan.HasErrors() {
@@ -92,9 +92,9 @@ func TestBulkCasesDraftsExternalAndAudit(t *testing.T) {
 		}
 	}
 	c, _ := w.st.GetCase(applied.Rows[1].CaseID)
-	if c.Kind != model.CaseKindExternalOutgoing || c.FileHandoff != model.FileHandoffUpload ||
+	if c.Kind != model.CaseKindInternal || c.FileHandoff != model.FileHandoffUpload ||
 		c.OwnerUserID != w.actor.ID {
-		t.Errorf("external draft %+v", c)
+		t.Errorf("second draft %+v", c)
 	}
 	if n := countRows(t, w.st, `SELECT COUNT(*) FROM notifications`); n != 0 {
 		t.Errorf("drafts notified %d people", n)
@@ -145,7 +145,7 @@ func TestBulkCasesValidationAndNoPartialSuccess(t *testing.T) {
 		"own unit":        mutate(func(r []string) { r[5] = "a" }),
 		"duplicate code":  mutate(func(r []string) { r[5] = "b;b" }),
 		"empty code":      mutate(func(r []string) { r[5] = "b;" }),
-		"internal outside": mutate(func(r []string) {
+		"legacy outgoing": mutate(func(r []string) {
 			r[0], r[5] = "external_outgoing", "b"
 		}),
 		"owner elsewhere": mutate(func(r []string) { r[6] = "b@x.jp" }),

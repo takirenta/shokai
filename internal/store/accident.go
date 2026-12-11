@@ -760,7 +760,7 @@ func (s *Store) ListReassignCandidates() ([]ReassignCandidate, error) {
 //   - external_incoming: the sender is the external counterparty
 //     and never changes; the new unit may already be a recipient
 //     (it keeps its own share, as the shape allows).
-//   - internal / external_outgoing: sender and owner are the same
+//   - internal / legacy external_outgoing: sender and owner are the same
 //     unit by shape, so both move. A target unit that is already a
 //     recipient of an internal case is refused — the shape forbids
 //     sender = recipient, and silently dropping or keeping the row

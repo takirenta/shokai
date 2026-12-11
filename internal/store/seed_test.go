@@ -54,7 +54,7 @@ func TestSeedCompany(t *testing.T) {
 			t.Errorf("internal unit %s = %+v, %v", code, o, ok)
 		}
 	}
-	for _, code := range []string{"auditor", "customer", "subsidiary", "supplier"} {
+	for _, code := range []string{"auditor", "customer"} {
 		if o, ok := orgs[code]; !ok || o.Kind != model.OrgKindExternal || !strings.Contains(o.Name, "デモ") {
 			t.Errorf("external record %s = %+v, %v", code, o, ok)
 		}
@@ -74,7 +74,7 @@ func TestSeedCompany(t *testing.T) {
 		if !strings.HasSuffix(u.Email, "@example.com") {
 			t.Errorf("demo login %q is not on example.com", u.Email)
 		}
-		for _, code := range []string{"auditor", "customer", "subsidiary", "supplier"} {
+		for _, code := range []string{"auditor", "customer"} {
 			if u.OrgID == orgs[code].ID {
 				t.Errorf("external %s holds an account (%s); external bodies never log in", code, u.Email)
 			}
@@ -192,17 +192,21 @@ func TestSeedCompany(t *testing.T) {
 		t.Errorf("accounting evidence status = %s", r.Status)
 	}
 
-	// External survey record: proxy registration, one still missing.
-	external := seedCaseByTitle(t, cases, "子会社・仕入先")
-	if external.Kind != model.CaseKindExternalOutgoing || external.ResponseMethod != model.ResponseFile {
-		t.Errorf("external case = kind %s method %s", external.Kind, external.ResponseMethod)
+	// Customer-origin survey, consolidated internally: one site has
+	// submitted its share, another is still missing, and the
+	// customer is the origin, never an assignee.
+	customer := seedCaseByTitle(t, cases, "サステナビリティ調査")
+	if customer.Kind != model.CaseKindExternalIncoming || customer.SenderOrgID != orgs["customer"].ID ||
+		customer.ResponseMethod != model.ResponseFile || customer.InternalDeadline == "" ||
+		customer.InternalDeadline >= customer.Deadline {
+		t.Errorf("customer case = %+v", customer)
 	}
-	subs, _ = st.ListSubmissionsForCase(external.ID)
-	if len(subs) != 1 || !subs[0].Proxy || subs[0].SubmittedBy != owner.ID || len(subs[0].Files) != 0 || len(subs[0].Links) != 1 || subs[0].Links[0].Route != model.ReferenceEmail {
-		t.Errorf("external proxy submission = %+v", subs)
+	subs, _ = st.ListSubmissionsForCase(customer.ID)
+	if len(subs) != 1 || subs[0].Proxy || len(subs[0].Files) != 0 || len(subs[0].Links) != 1 || subs[0].Links[0].Route != model.ReferenceApprovalSystem {
+		t.Errorf("customer-case site submission = %+v", subs)
 	}
-	if r := seedRecipient(t, st, external.ID, orgs["supplier"].ID); r.Status != model.RecipientSent {
-		t.Errorf("supplier should still be missing, status %s", r.Status)
+	if r := seedRecipient(t, st, customer.ID, orgs["west"].ID); r.Status != model.RecipientSent {
+		t.Errorf("west should still be missing, status %s", r.Status)
 	}
 
 	// The one small form case.
@@ -249,7 +253,7 @@ func TestSeedGovernmentStaysTheDefault(t *testing.T) {
 		t.Fatalf("government demo cases = %d, want 4", len(cases))
 	}
 	seedCaseByTitle(t, cases, "組織内食品ロス削減取組状況調査")
-	seedCaseByTitle(t, cases, "市町村食品ロス削減取組状況調査")
+	seedCaseByTitle(t, cases, "環境省 食品ロス削減取組状況調査（県内取りまとめ）")
 	if inserted, err := st.SeedDemo(DemoCompany); err != nil || inserted {
 		t.Errorf("company seed over government data = %v, %v", inserted, err)
 	}
@@ -271,5 +275,28 @@ func TestSeedDemoUnknownKind(t *testing.T) {
 	}
 	if _, err := st.SeedDemo("compny"); err == nil {
 		t.Errorf("unknown demo on a non-empty database was silently ignored")
+	}
+}
+
+// Neither demo may mint a legacy external-outgoing case or put an
+// external organization on a case as an assignee; the external
+// master names origins only.
+func TestSeedDemosHaveNoLegacyOrExternalRecipients(t *testing.T) {
+	for _, demo := range []string{DemoGovernment, DemoCompany} {
+		st := newTestStore(t)
+		if _, err := st.SeedDemo(demo); err != nil {
+			t.Fatal(err)
+		}
+		if n := countRows(t, st, `SELECT COUNT(*) FROM cases WHERE kind = 'external_outgoing'`); n != 0 {
+			t.Errorf("%s demo has %d legacy external-outgoing cases", demo, n)
+		}
+		if n := countRows(t, st, `SELECT COUNT(*) FROM case_recipients r
+			JOIN organizations o ON o.id = r.org_id WHERE o.kind <> 'internal'`); n != 0 {
+			t.Errorf("%s demo has %d external recipients", demo, n)
+		}
+		if n := countRows(t, st, `SELECT COUNT(*) FROM organizations o WHERE o.kind = 'external'
+			AND NOT EXISTS (SELECT 1 FROM cases c WHERE c.sender_org_id = o.id AND c.kind = 'external_incoming')`); n != 0 {
+			t.Errorf("%s demo has %d external master rows that are no case's origin", demo, n)
+		}
 	}
 }

@@ -97,7 +97,13 @@ func TestCaseEditRecipientCandidatesAllKinds(t *testing.T) {
 	}
 
 	mkCase := func(nc store.NewCase) int64 {
-		id, err := st.CreateCase(nc)
+		// A legacy external-outgoing fixture is pre-existing data,
+		// inserted directly; production creation refuses it.
+		create := st.CreateCase
+		if nc.Kind == model.CaseKindExternalOutgoing {
+			create = func(nc store.NewCase) (int64, error) { return insertLegacyOutgoingCase(st, nc) }
+		}
+		id, err := create(nc)
 		if err != nil {
 			t.Fatalf("CreateCase(%s): %v", nc.Title, err)
 		}

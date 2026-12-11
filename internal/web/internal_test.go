@@ -54,8 +54,22 @@ func TestInternalDemoFlows(t *testing.T) {
 	}
 	y := login("yamada@aozora-city.example.com")
 	s := login("suzuki@aozora-city.example.com")
+	// The seed holds only the two origins. A legacy
+	// external-outgoing record is pre-existing data, inserted
+	// directly, and must stay visible and finishable.
+	ownerOrg, _ := st.GetOrganizationByCode("env-planning")
+	cityOrg, err := st.CreateOrganizationFull(model.Organization{Name: "みどり市", Code: "midori-city", Kind: "external", Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyID, err := insertLegacyOutgoingCase(st, store.NewCase{Title: "旧い市町村調査",
+		SenderOrgID: ownerOrg.ID, OwnerOrgID: ownerOrg.ID, OwnerUserID: 1,
+		Status: model.CaseSent, ResponseMethod: model.ResponseFile, RecipientOrg: []int64{cityOrg}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, body := get(t, y, ts.URL+"/cases/new?kind=internal")
-	if !strings.Contains(body, "環境部／廃棄物対策課") || strings.Contains(body, "さくら市</label>") {
+	if !strings.Contains(body, "環境部／廃棄物対策課") || strings.Contains(body, "環境省</label>") {
 		t.Fatal("internal choices")
 	}
 	_, body = get(t, y, ts.URL+"/cases/new?kind=external_incoming")
@@ -64,7 +78,7 @@ func TestInternalDemoFlows(t *testing.T) {
 	}
 	for _, path := range []string{"/dashboard", "/cases", "/board?kind=external_outgoing"} {
 		_, body = get(t, y, ts.URL+path)
-		if !strings.Contains(body, "外部への発照会（記録）") {
+		if !strings.Contains(body, "旧・外部への発照会（記録）") {
 			t.Errorf("%s label", path)
 		}
 	}
@@ -72,7 +86,10 @@ func TestInternalDemoFlows(t *testing.T) {
 	byKind := map[string]model.Case{}
 	var draft model.Case
 	for _, c := range cases {
-		byKind[c.Kind] = c
+		// The form-method external-origin case, of the two seeded.
+		if c.Kind != "external_incoming" || c.IsForm() {
+			byKind[c.Kind] = c
+		}
 		if c.Status == "draft" {
 			draft = c
 		}
@@ -107,8 +124,8 @@ func TestInternalDemoFlows(t *testing.T) {
 	if !strings.Contains(body, "組織内ペーパーレス") {
 		t.Fatal("internal notification")
 	}
-	// Proxy: non-owner cannot see, owner entry is labelled/audited.
-	ext := byKind["external_outgoing"]
+	// Legacy proxy: non-owner cannot see, owner entry is labelled/audited.
+	ext := model.Case{ID: legacyID}
 	if code, _ := get(t, s, fmt.Sprintf("%s/cases/%d", ts.URL, ext.ID)); code != 404 {
 		t.Fatalf("proxy visibility %d", code)
 	}

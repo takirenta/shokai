@@ -2,6 +2,8 @@
 {{$c := .Data.Case}}
 <h1>案件を編集</h1>
 {{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
+<p><span class="badge">{{$c.KindLabel}}</span></p>
+{{if eq $c.Kind "external_outgoing"}}<p class="muted">旧・外部への発照会（記録）です。新規作成はできませんが、この既存記録は編集して完結できます。案件の形そのものは変更できません。</p>{{end}}
 <p class="muted">編集できるのは発出前の案件のみです。発出後は調査項目・宛先を変更できません。回答期限の変更は理由が必須で、変更履歴に残ります。</p>
 <form data-primary-form method="post" action="/cases/{{$c.ID}}/edit">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
@@ -58,7 +60,7 @@
     <input type="text" id="edit-deadline-reason" name="deadline_reason" value="{{.Data.DeadlineReason}}">
   </div>
 
-  <h2>{{if eq $c.Kind "external_incoming"}}担当部署{{else}}宛先{{end}}</h2>
+  <h2>{{if eq $c.Kind "external_outgoing"}}宛先（旧記録）{{else}}担当部署（組織内部署）{{end}}</h2>
   <div class="card">
     {{range .Data.Organizations}}
     <div><label style="font-weight:normal; margin:2px 0;">

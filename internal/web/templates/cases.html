@@ -12,9 +12,9 @@
   <label for="filter-kind">区分</label>
   <select id="filter-kind" name="kind">
     <option value="">すべて</option>
-    <option value="internal" {{if eq .Data.Filter.Kind "internal"}}selected{{end}}>組織内照会</option>
-    <option value="external_incoming" {{if eq .Data.Filter.Kind "external_incoming"}}selected{{end}}>外部からの受照会</option>
-    <option value="external_outgoing" {{if eq .Data.Filter.Kind "external_outgoing"}}selected{{end}}>外部への発照会（記録）</option>
+    <option value="internal" {{if eq .Data.Filter.Kind "internal"}}selected{{end}}>起点：組織内</option>
+    <option value="external_incoming" {{if eq .Data.Filter.Kind "external_incoming"}}selected{{end}}>起点：外部</option>
+    <option value="external_outgoing" {{if eq .Data.Filter.Kind "external_outgoing"}}selected{{end}}>旧・外部への発照会（記録）</option>
   </select>
   <label for="filter-q">キーワード（空白区切りで、すべてに合う案件）</label>
   <input type="text" id="filter-q" name="q" data-case-search aria-keyshortcuts="/ Control+k" value="{{.Data.Filter.Query}}">
@@ -23,10 +23,10 @@
   <label for="filter-status">ステータス</label>
   <select id="filter-status" name="status">
     <option value="" {{if eq .Data.Filter.Status ""}}selected{{end}}>すべて</option>
-    <optgroup label="発照会">
+    <optgroup label="起点：組織内／旧記録">
       {{range .Data.OutgoingStatuses}}<option value="{{.Value}}" {{if eq $.Data.Filter.Status .Value}}selected{{end}}>{{.Label}}</option>{{end}}
     </optgroup>
-    <optgroup label="受照会">
+    <optgroup label="起点：外部">
       {{range .Data.IncomingStatuses}}<option value="{{.Value}}" {{if eq $.Data.Filter.Status .Value}}selected{{end}}>{{.Label}}</option>{{end}}
     </optgroup>
   </select>
@@ -51,7 +51,7 @@
     <option value="" {{if eq .Data.Filter.RecipientOrgID 0}}selected{{end}}>すべて</option>
     {{range .Data.Organizations}}<option value="{{.ID}}" {{if eq $.Data.Filter.RecipientOrgID .ID}}selected{{end}}>{{.DisplayName}}{{if not .Active}}（廃止）{{end}}</option>{{end}}
   </select>
-  <label for="filter-from">期限の期間（作成日ではありません。外部からの受照会で組織内期限がある案件は組織内期限）</label>
+  <label for="filter-from">期限の期間（作成日ではありません。起点：外部で内部期限がある案件は内部期限）</label>
   <input id="filter-from" type="date" name="from" aria-label="期限の期間の初め" value="{{.Data.Filter.DeadlineFrom}}"> から
   <input type="date" name="to" aria-label="期限の期間の終わり" value="{{.Data.Filter.DeadlineTo}}"> まで
   <label><input type="checkbox" name="undated" value="1" {{if .Data.Filter.IncludeUndated}}checked{{end}}> 期間を指定したとき、期限のない案件も含む</label>

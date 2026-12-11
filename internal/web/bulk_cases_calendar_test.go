@@ -99,10 +99,10 @@ func TestBulkCasesScreensAndCalendarDownload(t *testing.T) {
 	header := store.BulkCaseColumns()
 	table := header + "\n" +
 		"internal,年次調査,2027-01-20,15:00,,b;c,,,,\n" +
-		"external_outgoing,取引先調査,2027-02-01,,,x,,,,\n"
+		"internal,支店調査,2027-02-01,,,d,,,,\n"
 	code, body := f.post(t, "a", "/bulk-cases/preview", url.Values{"table": {table}})
 	want(t, "preview", code, 200, body)
-	for _, s := range []string{"2行", "年次調査", "廃棄物対策課（b）", "さくら市（x）", "発出も通知もしません"} {
+	for _, s := range []string{"2行", "年次調査", "廃棄物対策課（b）", "総務課（d）", "発出も通知もしません"} {
 		if !strings.Contains(body, s) {
 			t.Errorf("preview missing %s:\n%s", s, body)
 		}

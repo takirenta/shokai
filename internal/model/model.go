@@ -1,10 +1,15 @@
 // Package model defines the core data types of Shokai.
 //
-// Shokai models inquiry work （照会） as "cases". A case is either
-// outgoing （発照会： our organization asks other organizations) or
-// incoming （受照会： another organization asks us). Every organization
-// a case is addressed to gets a case_recipients row that tracks that
-// organization's answer status independently.
+// Shokai models inquiry work （照会） as "cases". Phase 1 has one
+// case concept, internal consolidation: only our own staff log in,
+// assignees are always internal units, and cases differ only by
+// origin — internal, or external (registered by the consolidating
+// unit, worked by internal units, with the final submission over
+// an existing route recorded here). Every internal unit a case is
+// assigned to gets a case_recipients row that tracks that unit's
+// answer status independently. The stored external_outgoing kind
+// survives only so cases created before this correction stay
+// readable and finishable; no new such case can be created.
 package model
 
 import (
@@ -13,17 +18,17 @@ import (
 	"time"
 )
 
-// Direction remains the workflow/status axis. Kind is the Phase 1
-// internal/external axis: keeping both avoids rebuilding every status
-// and periodic-edition path, while Kind determines who may log in,
-// answer, or merely be recorded as a counterparty.
+// Direction remains the workflow/status axis. Kind records the
+// origin (plus the legacy external-outgoing shape): keeping both
+// avoids rebuilding every status and periodic-edition path, and
+// keeping the stored values avoids a needless migration.
 const (
 	DirectionOutgoing = "outgoing"
 	DirectionIncoming = "incoming"
 
-	CaseKindInternal         = "internal"          // 組織内照会
-	CaseKindExternalIncoming = "external_incoming" // 外部からの受照会
-	CaseKindExternalOutgoing = "external_outgoing" // 外部への発照会（記録）
+	CaseKindInternal         = "internal"          // 起点：組織内
+	CaseKindExternalIncoming = "external_incoming" // 起点：外部
+	CaseKindExternalOutgoing = "external_outgoing" // 旧・外部への発照会（記録）。既存案件のみ
 
 	OrgKindInternal = "internal"
 	OrgKindExternal = "external"
@@ -60,11 +65,11 @@ func ValidCadence(cadence string) bool {
 func CaseKindLabel(kind string) string {
 	switch kind {
 	case CaseKindInternal:
-		return "組織内照会"
+		return "起点：組織内"
 	case CaseKindExternalIncoming:
-		return "外部からの受照会"
+		return "起点：外部"
 	case CaseKindExternalOutgoing:
-		return "外部への発照会（記録）"
+		return "旧・外部への発照会（記録）"
 	}
 	return kind
 }

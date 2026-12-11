@@ -30,25 +30,15 @@ func TestHandoffSubjectLines(t *testing.T) {
 		t.Fatal("assignee leaked")
 	}
 
-	// External outgoing: the subject alone may travel in the real
-	// external mail; the URL under it is internal and says so.
+	// Legacy external-outgoing gets no generated text at all: its
+	// counterparties are outside and must never receive the
+	// internal case URL.
 	ext := model.Case{ID: 8, Kind: model.CaseKindExternalOutgoing, Direction: model.DirectionOutgoing,
 		Title: "取引先調査", Status: model.CaseSent, ResponseMethod: model.ResponseFile}
 	h = buildHandoffTexts(ext, []model.Recipient{{OrgName: "甲社", Status: model.RecipientSent}},
 		"http://intranet/cases/8")
-	for _, text := range []string{h.Announcement, h.Reminder} {
-		first, _, _ := strings.Cut(text, "\n")
-		if !strings.HasPrefix(first, "外部メールに使える件名（この1行だけ）：[SHK-000008]") ||
-			strings.Contains(first, "http") {
-			t.Errorf("external subject %q", first)
-		}
-		if !strings.Contains(text, "案件ページのURLを外部へ送らないでください") ||
-			!strings.Contains(text, "ログインしません") {
-			t.Errorf("external warning missing:\n%s", text)
-		}
-	}
-	if !strings.Contains(h.Reminder, "") {
-		t.Errorf("reminder marker:\n%s", h.Reminder)
+	if h.Announcement != "" || h.Reminder != "" {
+		t.Errorf("legacy handoff not empty: %+v", h)
 	}
 }
 
@@ -142,7 +132,7 @@ func TestQuickRecordJump(t *testing.T) {
 
 	// External outgoing: replies are proxy-recorded by the
 	// consolidator, one directly and several in bulk.
-	ext, err := f.store.CreateCase(store.NewCase{Kind: model.CaseKindExternalOutgoing, Title: "取引先",
+	ext, err := insertLegacyOutgoingCase(f.store, store.NewCase{Kind: model.CaseKindExternalOutgoing, Title: "取引先",
 		SenderOrgID: f.org["a"], OwnerOrgID: f.org["a"], Status: model.CaseSent,
 		ResponseMethod: model.ResponseFile, RecipientOrg: []int64{f.org["x"], f.org["y"]}})
 	if err != nil {

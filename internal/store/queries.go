@@ -211,6 +211,14 @@ func normalizeNewCase(nc NewCase) (NewCase, error) {
 			nc.Kind = model.CaseKindInternal
 		}
 	}
+	// Creation-only gate: every store creation path (CreateCase,
+	// CreateCaseAudited, bulk apply, next edition; duplication goes
+	// through CreateCase) normalizes here before insertCaseQ, so no
+	// path can mint a legacy external-outgoing case. Existing rows
+	// are untouched — nothing here runs on read or edit.
+	if nc.Kind == model.CaseKindExternalOutgoing {
+		return nc, ErrLegacyExternalOutgoing
+	}
 	if nc.Direction == "" {
 		nc.Direction = model.DirectionForKind(nc.Kind)
 	}

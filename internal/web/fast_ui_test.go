@@ -60,27 +60,16 @@ func TestCaseAbsoluteURL(t *testing.T) {
 }
 
 func TestBuildHandoffTexts(t *testing.T) {
-	// External outgoing: an internal record note, never an
-	// invitation for the counterparty to log in.
+	// Legacy external-outgoing: no text at all, so no internal URL
+	// can ride in an external-facing message.
 	ext := model.Case{ID: 5, Kind: model.CaseKindExternalOutgoing, Direction: model.DirectionOutgoing,
 		Title: "取引先調査", Status: model.CaseSent, Deadline: "2027-01-31", ResponseMethod: model.ResponseFile}
 	h := buildHandoffTexts(ext, []model.Recipient{
 		{OrgName: "甲社", Status: model.RecipientSent, AssignedUserName: "SECRET-ASSIGNEE"},
 		{OrgName: "乙社", Status: model.RecipientDone},
 	}, "http://intranet/cases/5")
-	for _, want := range []string{"取引先調査", "SHK-000005", "2027-01-31", "http://intranet/cases/5", "ログインしません", "代理記録"} {
-		if !strings.Contains(h.Announcement, want) {
-			t.Errorf("external announcement missing %q:\n%s", want, h.Announcement)
-		}
-	}
-	if h.ExternalOK {
-		t.Error("external outgoing must be flagged internal-only")
-	}
-	if !strings.Contains(h.Reminder, "甲社（送付済（未回答））") || strings.Contains(h.Reminder, "乙社") {
-		t.Errorf("reminder recipients:\n%s", h.Reminder)
-	}
-	if strings.Contains(h.Announcement+h.Reminder, "SECRET-ASSIGNEE") {
-		t.Error("assigned user leaked into handoff text")
+	if h.Announcement != "" || h.Reminder != "" || h.CaseURL != "" || h.Missing != 0 {
+		t.Errorf("legacy handoff must be empty: %+v", h)
 	}
 
 	// Incoming carries sender and both deadlines; nobody missing

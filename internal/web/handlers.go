@@ -37,15 +37,16 @@ type caseView struct {
 }
 
 // duplicable reports whether user may duplicate case c: they need
-// the case-create permission （管理者／発照会担当）, and for an
-// outgoing case they must belong to the sender organization (the
-// copy is that organization's new draft survey); for an incoming
-// case their organization must be one of its recipients.
+// the case-create permission （管理者／発照会担当） and their unit must
+// own the case. A legacy external-outgoing record is never
+// duplicable (nor next-editioned, which shares this flag): Phase 1
+// creates only internal-consolidation cases, internal- or
+// external-origin, so legacy data may be finished but not spawned.
 // recipientOf is the set of case IDs the user's organization
 // receives (store.RecipientCaseIDs); isRecipient overrides it for
 // single-case callers that already know.
 func duplicable(user model.User, c model.Case, recipientOf map[int64]bool, isRecipient bool) bool {
-	if !hasRole(user, model.RoleAdmin, model.RoleStaff) {
+	if !hasRole(user, model.RoleAdmin, model.RoleStaff) || c.Kind == model.CaseKindExternalOutgoing {
 		return false
 	}
 	_ = recipientOf
@@ -155,7 +156,13 @@ func (srv *Server) listCases(w http.ResponseWriter, r *http.Request) {
 		f.OwnerOrgID > 0 || f.RecipientOrgID > 0 || f.DeadlineFrom != "" || f.DeadlineTo != "" ||
 		f.IncludeUndated || f.OpenOnly || f.Archived != "" || f.Review
 	if f.Direction != "" {
-		data.HiddenConditions = append(data.HiddenConditions, "方向："+model.DirectionLabel(f.Direction))
+		// The stored direction is a workflow, not a case concept:
+		// outgoing covers internal-origin and the legacy records.
+		label := "起点：組織内／旧記録"
+		if f.Direction == model.DirectionIncoming {
+			label = "起点：外部"
+		}
+		data.HiddenConditions = append(data.HiddenConditions, "区分："+label)
 	}
 	if f.Waiting {
 		data.HiddenConditions = append(data.HiddenConditions, "自部署の対応待ち")
@@ -255,9 +262,9 @@ type newCaseData struct {
 	// offered for the 担当者・承認者（記録のみ） selects (C-02).
 	OrgUsers []model.User
 	// RecipientOptions / RecipientLabel are the one recipient
-	// picker of the selected kind: internal units (own unit
-	// excluded), responsible units for an incoming case, or
-	// external organizations. Computed here so the template has a
+	// picker of the selected origin: always internal units (own
+	// unit excluded for internal-origin, included for
+	// external-origin). Computed here so the template has a
 	// single picker instead of three near-copies.
 	RecipientOptions []model.Organization
 	RecipientLabel   string
@@ -265,8 +272,14 @@ type newCaseData struct {
 	Form             formValues
 }
 
+const legacyOutgoingRefused = "旧・外部への発照会（記録）は新規作成できません。案件は「起点：組織内」か「起点：外部」で作成してください（担当先は組織内部署だけです）。既存の旧記録はそのまま閲覧・完結・アーカイブできます"
+
 func (srv *Server) newCaseForm(w http.ResponseWriter, r *http.Request) {
 	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
+		return
+	}
+	if r.URL.Query().Get("kind") == model.CaseKindExternalOutgoing {
+		fail(w, http.StatusBadRequest, legacyOutgoingRefused)
 		return
 	}
 	orgs, err := srv.store.ListOrganizations()
@@ -313,7 +326,14 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 			kind = model.CaseKindInternal
 		}
 	}
-	if kind != model.CaseKindInternal && kind != model.CaseKindExternalIncoming && kind != model.CaseKindExternalOutgoing {
+	if kind == model.CaseKindExternalOutgoing {
+		// Refused outright, never silently converted to another
+		// origin: the posted parties would not mean the same thing.
+		// The store refuses it too.
+		fail(w, http.StatusBadRequest, legacyOutgoingRefused)
+		return
+	}
+	if kind != model.CaseKindInternal && kind != model.CaseKindExternalIncoming {
 		fail(w, http.StatusBadRequest, "不正な案件種類です")
 		return
 	}
@@ -546,6 +566,10 @@ func (srv *Server) duplicateCase(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
 	}
+	if c.Kind == model.CaseKindExternalOutgoing {
+		fail(w, http.StatusBadRequest, "旧・外部への発照会（記録）は複写できません。"+legacyOutgoingRefused)
+		return
+	}
 	newID, err := srv.store.DuplicateCase(id, user.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "案件の複写に失敗しました")
@@ -752,8 +776,14 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 	data.CanManageCase = hasRole(user, model.RoleAdmin, model.RoleStaff) && caseOwnedByOrg(c, nil, user.OrgID)
 	data.CanWork = hasRole(user, model.RoleAdmin, model.RoleStaff)
 	if data.CanManageCase {
-		handoff := buildHandoffTexts(c, recipients, srv.caseURL(r, c.ID))
-		data.Handoff = &handoff
+		// No copy-ready text for a legacy external-outgoing record:
+		// an announcement would be addressed outside and must never
+		// carry the internal case URL (buildHandoffTexts also
+		// returns nothing for it).
+		if c.Kind != model.CaseKindExternalOutgoing {
+			handoff := buildHandoffTexts(c, recipients, srv.caseURL(r, c.ID))
+			data.Handoff = &handoff
+		}
 		data.RecipientCandidates = srv.recipientCandidates(c, recipients)
 		if c.IsOpenForWork() {
 			data.BulkReview, data.BulkComplete, data.BulkRemind = srv.bulkViews(recipients)
@@ -1137,7 +1167,11 @@ func (srv *Server) updateCaseStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	var unresolved []string
 	if c.Status == model.CaseCancelled {
-		fail(w, http.StatusBadRequest, "中止・無効の案件は再開できません。必要な場合は複写または次回分として新しい案件を作ってください")
+		msg := "中止・無効の案件は再開できません。必要な場合は複写または次回分として新しい案件を作ってください"
+		if c.Kind == model.CaseKindExternalOutgoing {
+			msg = "中止・無効の旧記録は再開も複写もできません"
+		}
+		fail(w, http.StatusBadRequest, msg)
 		return
 	}
 	closing := (c.Direction == model.DirectionOutgoing && status == model.CaseClosed) ||
@@ -1734,7 +1768,10 @@ func (srv *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 // The audit log lives in records.go (0022: filters, pagination, CSV).
 
 func makeNewCaseData(orgs []model.Organization, users []model.User, user model.User, kind, errMsg string) newCaseData {
-	if kind != model.CaseKindExternalIncoming && kind != model.CaseKindExternalOutgoing {
+	// Only the two origins are creatable; a legacy kind never
+	// reaches here (the handlers refuse it), and anything else
+	// falls back to internal-origin.
+	if kind != model.CaseKindExternalIncoming {
 		kind = model.CaseKindInternal
 	}
 	d := newCaseData{Organizations: orgs, OrgUsers: orgUsersOf(users, user.OrgID), Kind: kind, CurrentOrgID: user.OrgID, Error: errMsg}
@@ -1752,11 +1789,8 @@ func makeNewCaseData(orgs []model.Organization, users []model.User, user model.U
 	case model.CaseKindExternalIncoming:
 		d.RecipientLabel = "担当部署（複数選択可）"
 		d.RecipientOptions = d.InternalUnits
-	case model.CaseKindExternalOutgoing:
-		d.RecipientLabel = "外部の宛先（複数選択可）"
-		d.RecipientOptions = d.ExternalOrgs
 	default:
-		d.RecipientLabel = "組織内の宛先（複数選択可）"
+		d.RecipientLabel = "担当部署（組織内部署・複数選択可）"
 		for _, o := range d.InternalUnits {
 			if o.ID != user.OrgID {
 				d.RecipientOptions = append(d.RecipientOptions, o)

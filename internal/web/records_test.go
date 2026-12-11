@@ -132,7 +132,7 @@ func TestFormVersionsScopesAndLinkPolicy(t *testing.T) {
 	}
 
 	// External form proxy: received facts required and recorded.
-	extID, _ := f.store.CreateCase(store.NewCase{Kind: "external_outgoing", Title: "市調査", SenderOrgID: f.org["a"],
+	extID, _ := insertLegacyOutgoingCase(f.store, store.NewCase{Kind: "external_outgoing", Title: "市調査", SenderOrgID: f.org["a"],
 		OwnerOrgID: f.org["a"], OwnerUserID: f.user["a"], Status: "sent", ResponseMethod: "form",
 		RecipientOrg: []int64{f.org["x"]}, Questions: []model.Question{{Label: "件数", Type: "number", Required: true}}})
 	erec := f.recs(t, extID)

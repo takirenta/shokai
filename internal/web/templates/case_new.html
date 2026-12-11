@@ -1,17 +1,17 @@
 {{define "content"}}
 {{$f := .Data.Form}}
 <h1>案件を作成</h1>
-<p class="muted">年間の照会一覧のような表が既にある場合は、<a href="/bulk-cases">表から下書きをまとめて作成</a>できます（組織内照会と外部への発照会、ファイル提出のみ。発出はしません）。</p>
+<p class="muted">年間の照会一覧のような表が既にある場合は、<a href="/bulk-cases">表から下書きをまとめて作成</a>できます（起点：組織内のみ、ファイル提出のみ。発出はしません）。</p>
 {{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
 <form data-primary-form method="post" action="/cases" enctype="multipart/form-data">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <div class="card">
-    <p style="font-weight:bold; margin:14px 0 4px; font-size:14px">案件の種類</p>
-    <p><a class="btn sub small" href="/cases/new?kind=internal">組織内照会</a> <a class="btn sub small" href="/cases/new?kind=external_incoming">外部からの受照会</a> <a class="btn sub small" href="/cases/new?kind=external_outgoing">外部への発照会（記録）</a></p>
+    <p style="font-weight:bold; margin:14px 0 4px; font-size:14px">起点</p>
+    <p class="muted">案件は組織内の取りまとめです。違うのは起点だけで、担当先は組織内部署だけです。ログインするのは自組織の職員だけです。</p>
+    <p><a class="btn sub small" href="/cases/new?kind=internal">起点：組織内</a> <a class="btn sub small" href="/cases/new?kind=external_incoming">起点：外部</a></p>
     <input type="hidden" name="kind" value="{{.Data.Kind}}">
-    {{if eq .Data.Kind "internal"}}<p><strong>組織内照会</strong>：自組織の部署（部門・課・チーム・支店・拠点など）へ出し、担当部署の担当者がShokaiで回答します。</p>{{end}}
-    {{if eq .Data.Kind "external_incoming"}}<p><strong>外部からの受照会</strong>：外部組織からの照会を登録し、複数の部署（部門・課・チーム・支店・拠点など）で分担します。あなたの部署が取りまとめます。</p>{{end}}
-    {{if eq .Data.Kind "external_outgoing"}}<p><strong>外部への発照会（記録）</strong>：外部組織はログインしません。発出・催促・受領を記録し、返ってきた回答は担当者が代理入力できます。</p>{{end}}
+    {{if eq .Data.Kind "internal"}}<p><strong>起点：組織内</strong>：自組織の中で始まる照会です。組織内部署（部門・課・チーム・支店・拠点など）が担当し、あなたの部署が取りまとめます。</p>{{end}}
+    {{if eq .Data.Kind "external_incoming"}}<p><strong>起点：外部</strong>：外部組織から届いた照会を取りまとめ部署が登録し、組織内部署（部門・課・チーム・支店・拠点など）で分担します。あなたの部署が取りまとめ、外部への最終提出は既存の経路で行って記録します。</p>{{end}}
 
     <p style="font-weight:bold; margin:14px 0 4px; font-size:14px">回答方法</p>
     <label style="font-weight:normal"><input type="radio" name="response_method" value="file"{{if ne ($f.Get "response_method") "form"}} checked{{end}}> 既存様式のファイル提出（標準）</label>
@@ -43,7 +43,7 @@
         <span class="muted" data-recipient-count aria-live="polite"></span>
       </div>
       <div class="recipient-list" data-recipient-list>
-      {{range .Data.RecipientOptions}}<div data-recipient-item data-search-text="{{.DisplayName}} {{.Code}}"><label><input type="checkbox" name="recipient_org_id" value="{{.ID}}"{{if $f.Has "recipient_org_id" (printf "%d" .ID)}} checked{{end}}> {{.DisplayName}} <span class="muted">{{.Code}}</span></label></div>{{else}}<p class="muted">選べる宛先がありません。管理者に部署・外部組織の登録を依頼してください。</p>{{end}}
+      {{range .Data.RecipientOptions}}<div data-recipient-item data-search-text="{{.DisplayName}} {{.Code}}"><label><input type="checkbox" name="recipient_org_id" value="{{.ID}}"{{if $f.Has "recipient_org_id" (printf "%d" .ID)}} checked{{end}}> {{.DisplayName}} <span class="muted">{{.Code}}</span></label></div>{{else}}<p class="muted">選べる担当部署がありません。管理者に組織内部署の登録を依頼してください。</p>{{end}}
       </div>
     </fieldset>
 
@@ -114,7 +114,7 @@
       <label for="case-doc-number">文書・依頼番号（任意）</label>
       <input id="case-doc-number" type="text" name="doc_number" value="{{$f.Get "doc_number"}}">
 
-      <label for="case-sent-date">発出日（受照会の場合は発出元の発出日。発照会で未入力のまま発出する場合は当日が記録されます）</label>
+      <label for="case-sent-date">発出日（起点：外部の場合は発出元の発出日。起点：組織内で未入力のまま発出する場合は当日が記録されます）</label>
       <input id="case-sent-date" type="date" name="sent_date" value="{{$f.Get "sent_date"}}">
 
       <label for="case-owner">担当者</label>
@@ -143,9 +143,9 @@
     <p class="muted">登録すると、担当部署に見える受付済みの案件になります。外部への連絡は既存の経路で行ってください。</p>
     <p><button class="btn" data-primary-submit type="submit">登録する</button></p>
     {{else}}
-    <p class="muted">下書きは担当先に見えません。{{if eq .Data.Kind "internal"}}発出すると担当部署に見えるようになり、組織内の担当者に通知します。{{else}}外部組織はログインしないので、発出は記録だけです。相手への連絡は既存のメール・文書で行ってください。{{end}}</p>
+    <p class="muted">下書きは担当先に見えません。発出すると担当部署に見えるようになり、組織内の担当者に通知します。</p>
     <p><button class="btn sub" type="submit" name="as_draft" value="1">下書きとして作成する</button>
-    <button class="btn" data-primary-submit type="submit">{{if eq .Data.Kind "internal"}}作成して発出する（担当部署に通知します）{{else}}作成して発出済みとして記録する{{end}}</button></p>
+    <button class="btn" data-primary-submit type="submit">作成して発出する（担当部署に通知します）</button></p>
     {{end}}
   </div>
 </form>

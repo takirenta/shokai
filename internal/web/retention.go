@@ -47,7 +47,11 @@ func (srv *Server) archivedReadOnly(next http.Handler) http.Handler {
 					user := currentUser(r)
 					if user.ID > 0 {
 						if c, err := srv.store.GetCaseVisible(id, user.OrgID, user.ID); err == nil && c.IsArchived() {
-							fail(w, http.StatusConflict, "アーカイブ済みの案件は読み取り専用です。変更するには、取りまとめ部署が先にアーカイブを解除してください（複写はそのままできます）")
+							msg := "アーカイブ済みの案件は読み取り専用です。変更するには、取りまとめ部署が先にアーカイブを解除してください（複写はそのままできます）"
+							if c.Kind == model.CaseKindExternalOutgoing {
+								msg = "アーカイブ済みの旧記録は読み取り専用です。変更するには、取りまとめ部署が先にアーカイブを解除してください"
+							}
+							fail(w, http.StatusConflict, msg)
 							return
 						}
 					}

@@ -20,3 +20,15 @@ func TestCaseUID(t *testing.T) {
 		}
 	}
 }
+
+func TestCaseKindLabelsAreOriginsPlusLegacy(t *testing.T) {
+	for kind, want := range map[string]string{
+		CaseKindInternal:         "起点：組織内",
+		CaseKindExternalIncoming: "起点：外部",
+		CaseKindExternalOutgoing: "旧・外部への発照会（記録）",
+	} {
+		if got := CaseKindLabel(kind); got != want {
+			t.Errorf("CaseKindLabel(%q) = %q, want %q", kind, got, want)
+		}
+	}
+}

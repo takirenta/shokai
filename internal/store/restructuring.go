@@ -476,7 +476,7 @@ func previewRestructuringQ(q querier, unitID int64, opts RestructuringOptions) (
 // keep-or-remove decision every unit change requires; transferred
 // users' sessions are invalidated, as on any unit change.
 //
-// Sender: for internal and external-outgoing cases the shape is
+// Sender: for internal and legacy external-outgoing cases the shape is
 // sender = consolidating unit, so both move; an external incoming
 // case keeps its external sender forever.
 func (s *Store) ApplyRestructuring(actorID, unitID int64, opts RestructuringOptions) (RestructuringPreview, error) {

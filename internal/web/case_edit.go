@@ -145,7 +145,13 @@ func (srv *Server) buildEditCaseData(c model.Case, recipients []model.Recipient,
 	//                       included (it usually has its own share
 	//                       to answer; the sender is external, so
 	//                       it never appears here);
-	//   external_outgoing — external organizations.
+	//   external_outgoing (legacy record only) — external
+	//                       organizations, so an existing draft can
+	//                       still be edited and finished. The kind
+	//                       itself is never editable: the handler
+	//                       always validates against c.Kind, so no
+	//                       case converts to or from the legacy
+	//                       shape.
 	// Incoming used to offer external organizations while
 	// validation demanded internal units, which made departments
 	// unaddable and the title and internal deadline uneditable.

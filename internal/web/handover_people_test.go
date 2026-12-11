@@ -81,7 +81,13 @@ func newHOWeb(t *testing.T) hoWeb {
 	f.c1 = hoWebUser(t, st, f.c, "丙 一郎", "c1@example.jp", model.RoleStaff)
 
 	mk := func(nc store.NewCase) int64 {
-		id, err := st.CreateCase(nc)
+		// A legacy external-outgoing fixture is pre-existing data,
+		// inserted directly; production creation refuses it.
+		create := st.CreateCase
+		if nc.Kind == model.CaseKindExternalOutgoing {
+			create = func(nc store.NewCase) (int64, error) { return insertLegacyOutgoingCase(st, nc) }
+		}
+		id, err := create(nc)
 		if err != nil {
 			t.Fatalf("CreateCase(%s): %v", nc.Title, err)
 		}

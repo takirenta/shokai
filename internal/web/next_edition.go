@@ -42,6 +42,10 @@ func (srv *Server) loadNextEdition(w http.ResponseWriter, r *http.Request) (mode
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return none, plan, false
 	}
+	if c.Kind == model.CaseKindExternalOutgoing {
+		fail(w, http.StatusBadRequest, "旧・外部への発照会（記録）の次回分は作成できません。"+legacyOutgoingRefused)
+		return none, plan, false
+	}
 	plan, err = srv.store.PlanNextEdition(id, user.ID)
 	if errors.Is(err, store.ErrNextEditionExists) {
 		fail(w, http.StatusBadRequest, "既に次回分が登録されています")

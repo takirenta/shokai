@@ -98,7 +98,7 @@ func (srv *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	sent, sentTotal, err := srv.store.ListSentProgress(user.OrgID)
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "発照会進捗の取得に失敗しました")
+		fail(w, http.StatusInternalServerError, "取りまとめ案件の進捗の取得に失敗しました")
 		return
 	}
 
@@ -118,6 +118,12 @@ func (srv *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		SentURL:     caseListURL(store.CaseFilter{Consolidating: true}),
 	}
 	for _, d := range due {
+		// A legacy external-outgoing series gets no next edition,
+		// so it is not prompted here; the case itself stays in the
+		// list, board and progress sections.
+		if d.Case.Kind == model.CaseKindExternalOutgoing {
+			continue
+		}
 		data.Periodic = append(data.Periodic, periodicItem{d, duplicable(user, d.Case, recipientOf, false)})
 	}
 	deadlineItems := func(cases []model.Case) []deadlineItem {

@@ -81,9 +81,10 @@ func seedReference(route, doc, location, name, body string) model.ExternalFileRe
 }
 
 // seedGovernment inserts one prefectural office: an internal
-// 部門・課・チーム tree, external counterparty records, and the three
-// Phase 1 case kinds. Municipalities never log in; staff record and
-// proxy-enter replies.
+// 部門・課・チーム tree, the external origin of its external-origin
+// cases, and internal-consolidation cases of both origins. Nobody
+// outside logs in or is an assignee; the external master exists
+// only to name where an external-origin case came from.
 func (s *Store) seedGovernment() (bool, error) {
 	ids := map[string]int64{}
 	addOrg := func(code, name, kind, parent string, order int) error {
@@ -99,8 +100,7 @@ func (s *Store) seedGovernment() (bool, error) {
 		{"env-planning", "企画係", "internal", "env-policy", 10}, {"waste", "廃棄物対策課", "internal", "env", 20},
 		{"general", "総務部", "internal", "", 20}, {"personnel", "人事課", "internal", "general", 10},
 		{"agri", "農林水産部", "internal", "", 30}, {"food", "食の安全・地産地消課", "internal", "agri", 10},
-		{"moe", "環境省", "external", "", 10}, {"aozora-city", "さくら市", "external", "", 20},
-		{"kitakyushu-city", "北九州市", "external", "", 30}, {"midori-city", "みどり市", "external", "", 40},
+		{"moe", "環境省", "external", "", 10},
 	} {
 		if err := addOrg(o.code, o.name, o.kind, o.parent, o.order); err != nil {
 			return false, err
@@ -159,18 +159,23 @@ func (s *Store) seedGovernment() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	case3, err := s.CreateCase(NewCase{Kind: model.CaseKindExternalOutgoing, Title: "令和8年度 市町村食品ロス削減取組状況調査（記録）",
-		Description: "市町村へ文書・メールで照会。相手はログインせず、返ってきたメールの文書番号・ハッシュ等を担当者が代理記録します。",
-		SenderOrgID: owner, OwnerOrgID: owner, OwnerUserID: yamada, Deadline: seedDate(21), Status: model.CaseSent, ResponseMethod: model.ResponseFile, Cadence: model.CadenceAnnual,
-		RecipientOrg: []int64{ids["aozora-city"], ids["kitakyushu-city"], ids["midori-city"]}})
+	// External origin, file method: the ministry's inquiry is
+	// registered by the consolidating unit, internal units submit
+	// their shares over existing routes, and the final submission
+	// back to the ministry will be recorded here when it is sent.
+	case3, err := s.CreateCase(NewCase{Kind: model.CaseKindExternalIncoming, Title: "環境省 食品ロス削減取組状況調査（県内取りまとめ）",
+		Description: "環境省からの照会を企画係が登録し、関係部署で分担します。各部署の提出は決裁システム等の既存経路で受け渡して参照を記録し、環境省への最終提出も既存経路で送ってここに記録します。",
+		SenderOrgID: ids["moe"], OwnerOrgID: owner, OwnerUserID: yamada, Deadline: seedDate(21), InternalDeadline: seedDate(14),
+		Status: model.CaseInProgress, ResponseMethod: model.ResponseFile, Cadence: model.CadenceAnnual,
+		RecipientOrg: []int64{owner, ids["waste"], ids["food"]}})
 	if err != nil {
 		return false, err
 	}
 	if recs3, _ := s.ListRecipients(case3); true {
 		for _, rec := range recs3 {
-			if rec.OrgID == ids["aozora-city"] {
-				ref := seedReference(model.ReferenceEmail, "デモメール-さくら市-1", "", "さくら市_回答.xlsx", "demo city answer")
-				_, _ = s.CreateSubmissionRecord(rec.ID, yamada, "メールで受領（デモ）", true, time.Now().Add(-26*time.Hour), model.ReceivedByMail, nil, []model.SubmissionLink{{ExternalFileReference: ref}})
+			if rec.OrgID == ids["waste"] {
+				ref := seedReference(model.ReferenceApprovalSystem, "デモ決裁-食品ロス県内-1", "", "廃棄物対策課_回答.xlsx", "demo waste consolidation answer")
+				_, _ = s.CreateSubmission(rec.ID, users["suzuki@aozora-city.example.com"], "決裁システムで提出済み（デモ）", false, nil, []model.SubmissionLink{{ExternalFileReference: ref}})
 			}
 		}
 	}
@@ -179,20 +184,21 @@ func (s *Store) seedGovernment() (bool, error) {
 		OwnerUserID: yamada, Deadline: seedDate(30), Status: model.CaseDraft,
 		Questions:    []model.Question{{Label: "会議資料の電子化率", Type: model.QuestionNumber, Unit: "％", DecimalPlaces: 1, MinValue: "0", MaxValue: "100"}},
 		RecipientOrg: []int64{ids["waste"], ids["personnel"]}})
-	_ = s.Audit(yamada, "case.create", "case", case1, "組織内照会を作成（シードデータ）")
-	_ = s.Audit(yamada, "case.create", "case", case2, "外部からの受照会を登録（シードデータ）")
-	_ = s.Audit(yamada, "recipient.answer", "case", case3, "取りまとめ部署の担当者が「さくら市」から受け取った提出を代理記録（第1版）")
+	_ = s.Audit(yamada, "case.create", "case", case1, "起点：組織内の案件を作成（シードデータ）")
+	_ = s.Audit(yamada, "case.create", "case", case2, "起点：外部の案件を登録（シードデータ）")
+	_ = s.Audit(yamada, "case.create", "case", case3, "起点：外部の案件を登録（シードデータ）")
 	return true, nil
 }
 
 // seedCompany inserts one clearly fictional company, デモ製造株式会社:
 // a head office with departments, two branches and a factory, plus
-// external counterparty records (auditor, customer, subsidiary,
-// supplier) that never log in. Every case is owned by 本社 経営企画部 so
-// the demo administrator there can see and manage all of them, while
+// external origin records (auditor, customer) that never log in and
+// are never assignees. Every case is owned by 本社 経営企画部 so the
+// demo administrator there can see and manage all of them, while
 // branch and factory users still have cases of their own to submit.
-// The same three Phase 1 case kinds as the government demo — the
-// product is one inquiry/submission ledger, only the names differ.
+// The same internal consolidation of both origins as the government
+// demo — the product is one inquiry/submission ledger, only the
+// names differ.
 func (s *Store) seedCompany() (bool, error) {
 	ids := map[string]int64{}
 	addOrg := func(code, name, kind, parent string, order int) error {
@@ -214,8 +220,6 @@ func (s *Store) seedCompany() (bool, error) {
 		{"factory", "北関東工場", "internal", "demo-company", 40},
 		{"auditor", "デモ監査法人", "external", "", 10},
 		{"customer", "デモ取引先株式会社", "external", "", 20},
-		{"subsidiary", "デモ子会社株式会社", "external", "", 30},
-		{"supplier", "デモ仕入先株式会社", "external", "", 40},
 	} {
 		if err := addOrg(o.code, o.name, o.kind, o.parent, o.order); err != nil {
 			return false, err
@@ -411,18 +415,23 @@ func (s *Store) seedCompany() (bool, error) {
 		return false, err
 	}
 
-	// (c) External bodies never log in: the survey goes out by the
-	// usual mail, and what comes back is proxy-registered here.
-	external, err := s.CreateCase(NewCase{Kind: model.CaseKindExternalOutgoing,
-		Title:       fmt.Sprintf("%d年度 子会社・仕入先 連絡先・体制確認調査（記録）", year),
-		Description: "子会社・仕入先へメールで照会。相手はログインせず、返ってきたメールの参照を担当者が代理記録します。実在しないデモ案件です。",
-		SenderOrgID: owner, OwnerOrgID: owner, OwnerUserID: aoki, Deadline: seedDate(21),
-		Status: model.CaseSent, ResponseMethod: model.ResponseFile, Cadence: model.CadenceAnnual,
-		RecipientOrg: []int64{ids["subsidiary"], ids["supplier"]}})
+	// (c) External origin from a customer: its survey is registered
+	// by 経営企画部, the sites submit their shares over existing
+	// routes, and the final submission back to the customer will be
+	// recorded here when it is sent. The customer never logs in.
+	customer, err := s.CreateCase(NewCase{Kind: model.CaseKindExternalIncoming,
+		Title:       fmt.Sprintf("%d年度 デモ取引先 サステナビリティ調査（社内取りまとめ）", year),
+		Description: "取引先から届いた調査を経営企画部が登録し、支店・工場で分担します。各拠点の提出は既存経路で受け渡して参照を記録し、取引先への最終提出も既存経路で送ってここに記録します。実在しないデモ案件です。",
+		SenderOrgID: ids["customer"], OwnerOrgID: owner, OwnerUserID: aoki, Deadline: seedDate(21), InternalDeadline: seedDate(14),
+		Status: model.CaseInProgress, ResponseMethod: model.ResponseFile, Cadence: model.CadenceAnnual,
+		RecipientOrg: sites})
 	if err != nil {
-		return false, fmt.Errorf("seed company external: %w", err)
+		return false, fmt.Errorf("seed company customer: %w", err)
 	}
-	if err := submitReference(external, "subsidiary", aoki, "メールで受領（デモ）", true, seedReference(model.ReferenceEmail, "デモメール-子会社-1", "", "デモ子会社_回答.xlsx", "demo subsidiary answer")); err != nil {
+	if err := assignSiteUsers(customer); err != nil {
+		return false, err
+	}
+	if err := submitReference(customer, "east", users["east"], "承認システムで提出済み（デモ）", false, seedReference(model.ReferenceApprovalSystem, "デモ承認-取引先調査-東-1", "", "東日本支店_回答.xlsx", "demo east customer answer")); err != nil {
 		return false, err
 	}
 
@@ -460,9 +469,9 @@ func (s *Store) seedCompany() (bool, error) {
 		}
 	}
 
-	_ = s.Audit(aoki, "case.create", "case", security, "組織内照会を作成（会社デモ）")
-	_ = s.Audit(aoki, "case.create", "case", audit, "外部からの受照会を登録（会社デモ）")
-	_ = s.Audit(aoki, "recipient.answer", "case", external, "取りまとめ部署の担当者が「デモ子会社株式会社」から受け取った提出を代理記録（第1版）")
+	_ = s.Audit(aoki, "case.create", "case", security, "起点：組織内の案件を作成（会社デモ）")
+	_ = s.Audit(aoki, "case.create", "case", audit, "起点：外部の案件を登録（会社デモ）")
+	_ = s.Audit(aoki, "case.create", "case", customer, "起点：外部の案件を登録（会社デモ）")
 	return true, nil
 }
 

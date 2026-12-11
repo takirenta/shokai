@@ -15,7 +15,7 @@
 </select>
 <fieldset><legend>後継部署へ移すもの</legend>
 <label style="font-weight:normal"><input type="checkbox" name="transfer_users" value="1" {{if $o.TransferUsers}}checked{{end}}> 有効な利用者（{{$p.EnabledUsers}}件。無効化済み{{$p.DisabledUsers}}件は履歴として旧部署に残ります。移した利用者は再ログインが必要です）</label>
-<label style="font-weight:normal"><input type="checkbox" name="transfer_owned" value="1" {{if $o.TransferOwned}}checked{{end}}> 開いている取りまとめ案件（{{$p.OpenOwned}}件。下書きを含みます。外部からの受照会の発出元は変えません）</label>
+<label style="font-weight:normal"><input type="checkbox" name="transfer_owned" value="1" {{if $o.TransferOwned}}checked{{end}}> 開いている取りまとめ案件（{{$p.OpenOwned}}件。下書きを含みます。起点：外部の発出元は変えません）</label>
 <label style="font-weight:normal"><input type="checkbox" name="transfer_recipients" value="1" {{if $o.TransferRecipients}}checked{{end}}> 開いている案件の未完了の担当先（{{$p.OpenRecipients}}件）</label>
 </fieldset>
 {{if $p.WatcherCount}}

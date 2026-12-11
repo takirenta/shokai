@@ -20,13 +20,17 @@ import (
 // The decisions that keep the drafts usable and the ledger honest:
 //
 //   - Drafts only, never issued, never notified. That limits the
-//     table to the kinds that have a draft: internal and external
-//     outgoing. An external incoming case has no draft state —
-//     creating one is 受付, immediately visible to the responsible
-//     units — so incoming registration stays on the individual
-//     screen, where the sender, the internal deadline and the
-//     original document are in front of the person. The row error
-//     says so rather than silently receiving work.
+//     table to internal-origin cases, the only new cases with a
+//     draft. An external-origin case has no draft state — creating
+//     one is 受付, immediately visible to the responsible units —
+//     so its registration stays on the individual screen, where
+//     the origin, the internal deadline and the original document
+//     are in front of the person. The row error says so rather
+//     than silently receiving work. The kind column stays for
+//     compatibility with tables people already keep: internal,
+//     起点：組織内 and the former 組織内照会 are accepted, and a legacy
+//     external-outgoing value or label gets a clear row error
+//     instead of a new case.
 //   - File cases only (reference by default, upload as the stated
 //     exception). A direct-form case without its questions is an
 //     unusable draft, and a question definition does not fit a
@@ -35,10 +39,9 @@ import (
 //     unit, as on the individual screen, so there is no sender
 //     column to get wrong. The owner is the actor unless a login ID
 //     names an enabled worker of the same unit. Recipients are
-//     exact codes — active internal units for an internal case
-//     (never the actor's own), active external counterparties for
-//     an external one. Nothing is guessed and no master row is
-//     created from here.
+//     exact codes of active internal units, never the actor's own
+//     and never an external organization. Nothing is guessed and
+//     no master row is created from here.
 //   - Duplicate titles are not necessarily duplicates (the same
 //     survey to different recipients is ordinary), so an exact
 //     duplicate row in the table and an identical kind/title/
@@ -219,19 +222,22 @@ func planBulkCases(q querier, data []byte, actor model.User) (BulkCasePlan, erro
 		bad := func(msg string) { row.Errors = append(row.Errors, msg) }
 
 		switch kind := t.get(rec, "kind"); kind {
-		case model.CaseKindInternal, model.CaseKindLabel(model.CaseKindInternal):
+		// "組織内照会" is the label before the origin wording; tables
+		// people already keep must not break over a rename.
+		case model.CaseKindInternal, model.CaseKindLabel(model.CaseKindInternal), "組織内照会":
 			row.Kind = model.CaseKindInternal
-		case model.CaseKindExternalOutgoing, model.CaseKindLabel(model.CaseKindExternalOutgoing):
-			row.Kind = model.CaseKindExternalOutgoing
-		case model.CaseKindExternalIncoming, model.CaseKindLabel(model.CaseKindExternalIncoming):
+		case model.CaseKindExternalOutgoing, model.CaseKindLabel(model.CaseKindExternalOutgoing), "外部への発照会（記録）":
 			row.Kind = kind
-			bad("外部からの受照会は表では作れません。受照会に下書きはなく、登録した時点で受付になって担当部署に見えるため、案件作成画面で1件ずつ登録してください")
+			bad("旧・外部への発照会（記録）は新規に作成できません。表で作れるのは起点：組織内の下書きだけです（既存の旧案件はそのまま閲覧・完了できます）")
+		case model.CaseKindExternalIncoming, model.CaseKindLabel(model.CaseKindExternalIncoming), "外部からの受照会":
+			row.Kind = kind
+			bad("起点：外部の案件は表では作れません。下書きはなく、登録した時点で受付になって担当部署に見えるため、案件作成画面で1件ずつ登録してください")
 		case model.ResponseForm, "画面入力":
 			row.Kind = kind
 			bad("画面入力の案件は表では作れません。調査項目のない下書きは使えないため、案件作成画面で1件ずつ作ってください")
 		default:
 			row.Kind = kind
-			bad("kind は internal（組織内照会）か external_outgoing（外部への発照会（記録））にしてください")
+			bad("kind は internal（起点：組織内）にしてください")
 		}
 		switch {
 		case row.Title == "":
@@ -282,7 +288,7 @@ func planBulkCases(q querier, data []byte, actor model.User) (BulkCasePlan, erro
 		// separator neither CSV nor TSV claims.
 		rawCodes := t.get(rec, "recipient_codes")
 		if rawCodes == "" {
-			bad("recipient_codes が空です。宛先の部署・外部組織コードを ; 区切りで1つ以上入れてください")
+			bad("recipient_codes が空です。担当先の部署コードを ; 区切りで1つ以上入れてください")
 		}
 		seenCode := map[string]bool{}
 		codes := strings.Split(rawCodes, ";")
@@ -309,10 +315,8 @@ func planBulkCases(q querier, data []byte, actor model.User) (BulkCasePlan, erro
 				bad(fmt.Sprintf("部署・組織コード %q がありません（コードは完全一致です。マスタはここでは作りません）", code))
 			case !org.Active:
 				bad(fmt.Sprintf("%s（%s）は廃止・無効になっています", org.DisplayName(), code))
-			case row.Kind == model.CaseKindInternal && org.Kind != model.OrgKindInternal:
-				bad(fmt.Sprintf("%s（%s）は外部組織です。組織内照会の宛先にはできません", org.DisplayName(), code))
-			case row.Kind == model.CaseKindExternalOutgoing && org.Kind != model.OrgKindExternal:
-				bad(fmt.Sprintf("%s（%s）は組織内部署です。外部への発照会の宛先にはできません", org.DisplayName(), code))
+			case org.Kind != model.OrgKindInternal:
+				bad(fmt.Sprintf("%s（%s）は外部組織です。担当先は組織内の部署だけです", org.DisplayName(), code))
 			case org.ID == actor.OrgID:
 				bad("自分の部署は宛先にできません")
 			default:

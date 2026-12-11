@@ -108,7 +108,9 @@ func bulkTable(t *testing.T, comma rune, rows ...[]string) []byte {
 func TestBulkReferencesCompleteSetsExternalAndIdempotency(t *testing.T) {
 	w := newBulkWorld(t)
 	id := w.caseTo(t, "売上実績", "b", "c")
-	ext := w.mk(t, NewCase{Kind: model.CaseKindExternalOutgoing, Title: "取引先調査",
+	// A legacy external-outgoing record, inserted directly: bulk
+	// reference recording must still finish existing records.
+	ext := insertLegacyExternalOutgoing(t, w.st, NewCase{Title: "取引先調査",
 		SenderOrgID: w.org["a"], OwnerOrgID: w.org["a"], OwnerUserID: w.user["a"],
 		Status: model.CaseSent, ResponseMethod: model.ResponseFile,
 		RecipientOrg: []int64{w.org["x"]}})
