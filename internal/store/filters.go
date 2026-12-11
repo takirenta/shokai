@@ -434,8 +434,8 @@ func keywordTermCondition(term string, orgID, userID int64) (string, []any) {
 // (visibility.go); every condition after it only narrows.
 func caseFilterWhere(f CaseFilter, orgID, userID int64) (string, []any) {
 	var q strings.Builder
-	q.WriteString(visibleCaseCondition)
-	args := []any{orgID, orgID, userID}
+	q.WriteString(visibleCaseSetCondition)
+	args := []any{orgID, orgID, orgID, userID}
 	switch f.Archived {
 	case "only":
 		q.WriteString(` AND c.archived_at IS NOT NULL`)

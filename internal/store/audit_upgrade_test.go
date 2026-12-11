@@ -85,7 +85,8 @@ func TestAuditFailureRollsBackKeyWrites(t *testing.T) {
 	}
 
 	drop = failAudit(t, st, "recipient.status")
-	if err := st.SetRecipientStatusWithReasonAudited(f.recipientRowID, model.RecipientReviewing, "", f.senderUser,
+	states, _ := st.CaseRecipientStates(f.caseID)
+	if err := st.SetRecipientStatusWithReasonAudited(f.recipientRowID, states[f.recipientRowID], model.RecipientReviewing, "", f.senderUser,
 		AuditRecord{ActorID: f.senderUser, Action: "recipient.status", EntityType: "case", EntityID: f.caseID, Detail: "確認中"}); err == nil {
 		t.Fatal("recipient status succeeded without its audit row")
 	}
@@ -175,7 +176,7 @@ func TestUpgradeFrom0011WithPreMigrationSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, err := st.MigrationState()
-	if err != nil || len(state.Pending) != 0 || state.LatestApplied() != "0026_retention_archive.sql" {
+	if err != nil || len(state.Pending) != 0 || state.LatestApplied() != "0027_concurrency_guards.sql" {
 		t.Fatalf("migration state %+v %v", state, err)
 	}
 	c, err := st.GetCase(1)

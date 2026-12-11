@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -174,11 +176,21 @@ func syncDir(dir string) error {
 
 var argon2Sem = make(chan struct{}, 4)
 
-func acquireArgon2() (func(), bool) {
+// argon2Wait is how long a login queues for a hashing slot before
+// being told to retry. A deadline-morning sign-in burst is dozens of
+// correct passwords at once; refusing them instantly (and, worse,
+// counting the refusal as a failure) locked correct users out.
+var argon2Wait = 10 * time.Second
+
+func acquireArgon2(ctx context.Context) (func(), bool) {
+	timer := time.NewTimer(argon2Wait)
+	defer timer.Stop()
 	select {
 	case argon2Sem <- struct{}{}:
 		return func() { <-argon2Sem }, true
-	default:
+	case <-timer.C:
+		return func() {}, false
+	case <-ctx.Done():
 		return func() {}, false
 	}
 }

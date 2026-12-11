@@ -150,11 +150,17 @@ func (srv *Server) updateRecipientStatus(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	reason := strings.TrimSpace(r.FormValue("reason"))
-	hasResponse, err := srv.store.RecipientHasResponse(rid)
+	states, err := srv.store.CaseRecipientStates(caseID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "提出状況の取得に失敗しました")
 		return
 	}
+	shown, err := store.ParseRecipientState(r.FormValue("expected_state"))
+	if err != nil || shown != states[rid] {
+		fail(w, http.StatusConflict, "この画面を開いたあとに、提出・回答・ステータスのどれかが変わっています。何も変更していません。画面を再読み込みして、最新の版を確認してから操作してください")
+		return
+	}
+	hasResponse := states[rid].HasResponse
 	if problem := recipientTransitionProblem(rec, status, reason, hasResponse); problem != "" {
 		fail(w, http.StatusBadRequest, problem)
 		return
@@ -167,8 +173,12 @@ func (srv *Server) updateRecipientStatus(w http.ResponseWriter, r *http.Request)
 	if reason != "" {
 		detail += "（理由：" + reason + "）"
 	}
-	if err := srv.store.SetRecipientStatusWithReasonAudited(rid, status, reason, user.ID,
+	if err := srv.store.SetRecipientStatusWithReasonAudited(rid, shown, status, reason, user.ID,
 		store.AuditRecord{ActorID: user.ID, Action: "recipient.status", EntityType: "case", EntityID: caseID, Detail: detail}); err != nil {
+		if errors.Is(err, store.ErrStaleState) || errors.Is(err, store.ErrRecipientNotEditable) || errors.Is(err, store.ErrCaseArchived) {
+			fail(w, http.StatusConflict, "提出・回答・ステータスが変わっています。何も変更していません。画面を再読み込みしてください")
+			return
+		}
 		fail(w, http.StatusInternalServerError, "ステータスの更新に失敗しました")
 		return
 	}

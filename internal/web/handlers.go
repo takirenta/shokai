@@ -42,22 +42,20 @@ type caseView struct {
 // duplicable (nor next-editioned, which shares this flag): Phase 1
 // creates only internal-consolidation cases, internal- or
 // external-origin, so legacy data may be finished but not spawned.
-// recipientOf is the set of case IDs the user's organization
-// receives (store.RecipientCaseIDs); isRecipient overrides it for
-// single-case callers that already know.
-func duplicable(user model.User, c model.Case, recipientOf map[int64]bool, isRecipient bool) bool {
+// Ownership decides it alone: the list and dashboard once loaded
+// every case the unit receives to answer this, thousands of rows
+// for a flag that never read them (load test).
+func duplicable(user model.User, c model.Case) bool {
 	if !hasRole(user, model.RoleAdmin, model.RoleStaff) || c.Kind == model.CaseKindExternalOutgoing {
 		return false
 	}
-	_ = recipientOf
-	_ = isRecipient
 	return caseOwnedByOrg(c, nil, user.OrgID)
 }
 
-func caseViews(user model.User, cases []model.Case, recipientOf map[int64]bool) []caseView {
+func caseViews(user model.User, cases []model.Case) []caseView {
 	out := make([]caseView, len(cases))
 	for i, c := range cases {
-		out[i] = caseView{Case: c, Duplicable: duplicable(user, c, recipientOf, false)}
+		out[i] = caseView{Case: c, Duplicable: duplicable(user, c)}
 	}
 	return out
 }
@@ -126,18 +124,13 @@ func (srv *Server) listCases(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "保存済みフィルタの取得に失敗しました")
 		return
 	}
-	recipientOf, err := srv.store.RecipientCaseIDs(user.OrgID)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "宛先情報の取得に失敗しました")
-		return
-	}
 	orgs, err := srv.store.ListOrganizations()
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "組織一覧の取得に失敗しました")
 		return
 	}
 	data := caseListData{
-		Cases:            caseViews(user, found.Cases, recipientOf),
+		Cases:            caseViews(user, found.Cases),
 		Direction:        f.Direction,
 		Filter:           f,
 		OutgoingStatuses: statusOptions(model.DirectionOutgoing),
@@ -241,11 +234,8 @@ func (srv *Server) board(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusInternalServerError, "案件一覧の取得に失敗しました")
 			return
 		}
-		// duplicable needs no recipient set (ownership decides), so
-		// the board no longer loads every case the unit receives
-		// either.
 		cols[i] = boardColumn{Status: st, Label: model.CaseStatusLabel(dir, st),
-			Cases: caseViews(user, found.Cases, nil), Total: found.Total, ListURL: caseListURL(f)}
+			Cases: caseViews(user, found.Cases), Total: found.Total, ListURL: caseListURL(f)}
 	}
 	srv.render(w, r, "board.html", "状態別ボード", boardData{Direction: dir, Kind: kind, Columns: cols})
 }
@@ -270,6 +260,7 @@ type newCaseData struct {
 	RecipientLabel   string
 	Error            string
 	Form             formValues
+	CreationToken    string // one-time token against a double submit
 }
 
 const legacyOutgoingRefused = "旧・外部への発照会（記録）は新規作成できません。案件は「起点：組織内」か「起点：外部」で作成してください（担当先は組織内部署だけです）。既存の旧記録はそのまま閲覧・完結・アーカイブできます"
@@ -347,6 +338,9 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 			msg += "。選んでいたファイルはブラウザの仕様で選択を戻せないため、選び直してください"
 		}
 		data := makeNewCaseData(orgs, users, user, kind, msg)
+		if tok := r.FormValue("creation_token"); tok != "" {
+			data.CreationToken = tok // the same request, corrected
+		}
 		data.Form = postedForm(r)
 		srv.renderStatus(w, r, status, "case_new.html", "案件を作成", data)
 	}
@@ -508,7 +502,12 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	caseID, err := srv.store.CreateCaseAudited(store.NewCase{
+	creationToken := r.FormValue("creation_token")
+	if len(creationToken) > 128 {
+		fail(w, http.StatusBadRequest, "作成フォームが不正です")
+		return
+	}
+	caseID, created, err := srv.store.CreateCaseAuditedOnce(store.NewCase{
 		Direction: direction, Kind: kind, OwnerOrgID: user.OrgID,
 		Title:       title,
 		Description: strings.TrimSpace(r.FormValue("description")),
@@ -526,9 +525,16 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		SentDate:       sentDate,
 		ApproverUserID: approverID,
 		Cadence:        r.FormValue("cadence"), ResponseMethod: responseMethod,
-	}, user.ID, fmt.Sprintf("%s案件「%s」を作成", model.CaseKindLabel(kind), title))
+	}, user.ID, fmt.Sprintf("%s案件「%s」を作成", model.CaseKindLabel(kind), title), creationToken)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "案件の作成に失敗しました")
+		return
+	}
+	if !created {
+		// A double click or a retried POST of the same form: the
+		// first request made the case, attached its files and sent
+		// its notices. Land on that case, do none of it again.
+		http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
 		return
 	}
 	if err := srv.attachCreatedCaseReferences(caseID, user.ID, createdAttachmentKind(r), attachmentRefs); err != nil {
@@ -729,23 +735,26 @@ type caseDetailData struct {
 	EditionsAll       bool
 	LinkCandidates    []model.Case
 	CanManagePeriodic bool
-	// InternalUsers are the enabled workers who may be named as a
-	// recipient row's assignee from this page: every internal unit's
-	// for the consolidating unit, only the viewer's own unit's for a
-	// recipient setting its own row. OwnerCandidates are the
+	// AssigneeCandidates are the enabled workers who may be named
+	// as a recipient row's assignee from this page, grouped by unit:
+	// every internal unit's for the consolidating unit, only the
+	// viewer's own unit's for a recipient setting its own row.
+	// Grouped here because the template otherwise walks every
+	// worker for every row — 180 rows by 600 people on the page a
+	// manager reloads all deadline day (load test). OwnerCandidates are the
 	// consolidating unit's enabled workers. OwnerInvalid /
 	// AssigneeInvalid mark a current holder who is no longer an
 	// eligible candidate (disabled, moved away, viewer), so the
 	// forms can show them as 要確認 instead of silently defaulting
 	// to 未指定 (see handover_people.go).
-	InternalUsers     []model.User
-	OwnerCandidates   []model.User
-	OwnerInvalid      bool
-	AssigneeInvalid   map[int64]bool
-	CanWork           bool
-	CanManageCase     bool
-	Submissions       map[int64][]model.Submission
-	LatestSubmissions map[int64]*model.Submission
+	AssigneeCandidates map[int64][]model.User
+	OwnerCandidates    []model.User
+	OwnerInvalid       bool
+	AssigneeInvalid    map[int64]bool
+	CanWork            bool
+	CanManageCase      bool
+	Submissions        map[int64][]model.Submission
+	LatestSubmissions  map[int64]*model.Submission
 	// Handoff holds the copy-ready announcement/reminder texts,
 	// set only for case managers (see handoff.go).
 	Handoff *handoffTexts
@@ -765,6 +774,8 @@ type caseDetailData struct {
 	// (consolidating + submitting unit only — correction reasons
 	// are not case-public).
 	FinalSubmissions []finalSubmissionView
+	FinalVersion     int              // latest final-submission version shown
+	RecipientStates  map[int64]string // review state token per row shown
 	FormSubmissions  map[int64][]model.FormSubmission
 	NowLocal         string
 	// CanManageRetention is staff/admin of the consolidating unit
@@ -833,6 +844,14 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	data.CanManageCase = hasRole(user, model.RoleAdmin, model.RoleStaff) && caseOwnedByOrg(c, nil, user.OrgID)
 	data.CanWork = hasRole(user, model.RoleAdmin, model.RoleStaff)
+	var recipientStates map[int64]store.RecipientState
+	if data.CanWork && c.IsOpenForWork() {
+		recipientStates, _ = srv.store.CaseRecipientStates(id)
+		data.RecipientStates = map[int64]string{}
+		for rid, st := range recipientStates {
+			data.RecipientStates[rid] = st.Token()
+		}
+	}
 	if data.CanManageCase {
 		// No copy-ready text for a legacy external-outgoing record:
 		// an announcement would be addressed outside and must never
@@ -844,7 +863,7 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		data.RecipientCandidates = srv.recipientCandidates(c, recipients)
 		if c.IsOpenForWork() {
-			data.BulkReview, data.BulkComplete, data.BulkRemind = srv.bulkViews(recipients)
+			data.BulkReview, data.BulkComplete, data.BulkRemind = srv.bulkViews(recipients, recipientStates)
 		}
 	}
 	// Assignee and owner candidates (handover_people.go). The
@@ -853,9 +872,10 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 	// its own people. Disabled accounts are never candidates.
 	if data.CanWork && (data.CanManageCase || data.MyRecipient != nil) {
 		workers, _ := srv.store.ListEnabledWorkers()
+		data.AssigneeCandidates = map[int64][]model.User{}
 		for _, u := range workers {
 			if data.CanManageCase || u.OrgID == user.OrgID {
-				data.InternalUsers = append(data.InternalUsers, u)
+				data.AssigneeCandidates[u.OrgID] = append(data.AssigneeCandidates[u.OrgID], u)
 			}
 			if data.CanManageCase && u.OrgID == user.OrgID {
 				data.OwnerCandidates = append(data.OwnerCandidates, u)
@@ -893,12 +913,15 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 	if c.Kind == model.CaseKindExternalIncoming {
 		all, _ := srv.store.ListFinalSubmissions(id)
 		data.FinalSubmissions = finalViews(c, all, user)
+		if len(all) > 0 {
+			data.FinalVersion = all[len(all)-1].Version
+		}
 	}
 	if c.IsForm() {
 		all, _ := srv.store.ListFormSubmissionsForCase(id)
 		data.FormSubmissions = visibleFormSubmissions(c, recipients, all, user)
 	}
-	data.CanDuplicate = duplicable(user, c, nil, data.MyRecipient != nil)
+	data.CanDuplicate = duplicable(user, c)
 	data.Previous, _ = srv.store.PreviousVisible(c, user.OrgID, user.ID)
 	data.Next, _ = srv.store.NextVisible(c, user.OrgID, user.ID)
 	// The periodic table is the latest year of a monthly report by
@@ -1358,6 +1381,7 @@ type answerData struct {
 	CorrectionReason string
 	ReceivedAt       string
 	ReceivedMethod   string
+	AnswerToken      string // store.AnswerToken of the state shown
 }
 
 // submissionEditable is model.SubmissionEditable: the one window
@@ -1447,6 +1471,7 @@ func (srv *Server) loadAnswerContext(w http.ResponseWriter, r *http.Request) (an
 	data.Previous, data.PreviousAnswers, _ = srv.store.PreviousSubmittedAnswersFor(c, user.OrgID, rec.OrgID, user.ID)
 	if c.IsForm() {
 		data.Versions, _ = srv.store.ListFormSubmissionsForRecipient(rid)
+		data.AnswerToken, _ = srv.store.AnswerToken(rid)
 	}
 	data.NowLocal = time.Now().In(jst).Format("2006-01-02T15:04")
 	for _, a := range rows {
@@ -1543,27 +1568,31 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 		data.FormError = msg
 		srv.renderStatus(w, r, status, "answer.html", "回答入力", data)
 	}
+	// The token of the state the screen showed, not the one just
+	// re-read: a validation error keeps it, and only a conflict —
+	// after saying so — re-bases the kept values on the new state.
+	postedToken := r.FormValue("answer_token")
+	data.AnswerToken = postedToken
+	conflict := func() {
+		data.AnswerToken, _ = srv.store.AnswerToken(data.Recipient.ID)
+		again(http.StatusConflict, "この画面を開いたあとに、下書き・提出・ステータスのどれかが変わっています。何も保存していません。入力した内容はこの画面に残してあります。別のタブで現在を確認し、必要な部分だけ直してから、もう一度保存してください")
+	}
+	if postedToken == "" {
+		conflict()
+		return
+	}
 
 	if r.FormValue("action") == "draft" {
-		if err := srv.store.SaveDraftAnswers(data.Recipient.ID, values); err != nil {
+		audit := store.AuditRecord{ActorID: user.ID, Action: "recipient.answer_draft",
+			EntityType: "case", EntityID: data.Case.ID, Detail: answerAuditText(data, "下書き保存")}
+		if err := srv.store.SaveDraftAnswersGuarded(data.Recipient.ID, values, postedToken, data.Proxy, &audit); err != nil {
+			if errors.Is(err, store.ErrStaleState) || errors.Is(err, store.ErrRecipientNotEditable) || errors.Is(err, store.ErrCaseArchived) {
+				conflict()
+				return
+			}
 			fail(w, http.StatusInternalServerError, "下書きの保存に失敗しました")
 			return
 		}
-		// A draft beside a submitted version does not un-submit it.
-		if data.Recipient.Status != model.RecipientDrafting &&
-			data.Recipient.Status != model.RecipientAnswered && data.Recipient.Status != model.RecipientReviewing {
-			if err := srv.store.UpdateRecipientStatus(data.Recipient.ID, model.RecipientDrafting); err != nil {
-				fail(w, http.StatusInternalServerError, "ステータスの更新に失敗しました")
-				return
-			}
-		}
-		// For incoming cases, a first draft moves the case itself
-		// from 未着手 to 作成中.
-		if data.Case.Direction == model.DirectionIncoming && data.Case.Status == model.CaseNotStarted {
-			_ = srv.store.UpdateCaseStatus(data.Case.ID, model.CaseInProgress)
-		}
-		_ = srv.store.Audit(user.ID, "recipient.answer_draft", "case", data.Case.ID,
-			answerAuditText(data, "下書き保存"))
 		http.Redirect(w, r, fmt.Sprintf("/cases/%d", data.Case.ID), http.StatusSeeOther)
 		return
 	}
@@ -1580,7 +1609,7 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	meta := store.FormSubmissionMeta{ActorID: user.ID, Proxy: data.Proxy,
+	meta := store.FormSubmissionMeta{ActorID: user.ID, Proxy: data.Proxy, ExpectedToken: postedToken,
 		CorrectionReason: strings.TrimSpace(r.FormValue("correction_reason"))}
 	if data.Proxy {
 		receivedAt, err := parseReceivedAt(r.FormValue("received_at"))
@@ -1598,6 +1627,10 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 		return store.AuditRecord{ActorID: user.ID, Action: "recipient.answer", EntityType: "case", EntityID: data.Case.ID,
 			Detail: answerAuditText(data, fmt.Sprintf("提出（第%d版）", v.Version))}
 	})
+	if errors.Is(err, store.ErrStaleState) || errors.Is(err, store.ErrRecipientNotEditable) || errors.Is(err, store.ErrCaseArchived) {
+		conflict()
+		return
+	}
 	if errors.Is(err, store.ErrCorrectionReasonRequired) {
 		again(http.StatusBadRequest, "2回目以降の提出には訂正理由が必要です（何を、なぜ直したか。版と一緒に残ります）")
 		return
@@ -1851,6 +1884,7 @@ func makeNewCaseData(orgs []model.Organization, users []model.User, user model.U
 		kind = model.CaseKindInternal
 	}
 	d := newCaseData{Organizations: orgs, OrgUsers: orgUsersOf(users, user.OrgID), Kind: kind, CurrentOrgID: user.OrgID, Error: errMsg}
+	d.CreationToken, _ = store.RandomToken()
 	for _, o := range orgs {
 		if !o.Active {
 			continue

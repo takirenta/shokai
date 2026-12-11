@@ -25,6 +25,10 @@ type FormSubmissionMeta struct {
 	ReceivedAt       time.Time
 	ReceivedMethod   string
 	CorrectionReason string
+	// ExpectedToken, when set, is the AnswerToken the screen showed;
+	// it is re-read inside the submission transaction. The web flow
+	// always sets it and refuses a form without one.
+	ExpectedToken string
 }
 
 // SubmitFormAnswers fixes one immutable form version and, in the
@@ -46,14 +50,19 @@ func (s *Store) SubmitFormAnswersAudited(recipientID int64, values map[int64]str
 	return s.submitFormAnswers(recipientID, values, m, audit)
 }
 func (s *Store) submitFormAnswers(recipientID int64, values map[int64]string, m FormSubmissionMeta, audit func(model.FormSubmission) AuditRecord) (model.FormSubmission, error) {
-	if err := s.ensureRecipientWritable(recipientID); err != nil {
-		return model.FormSubmission{}, err
-	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return model.FormSubmission{}, err
 	}
 	defer tx.Rollback()
+	if err := recipientEditableQ(tx, recipientID, m.Proxy); err != nil {
+		return model.FormSubmission{}, err
+	}
+	if m.ExpectedToken != "" {
+		if err := checkAnswerTokenQ(tx, recipientID, m.ExpectedToken); err != nil {
+			return model.FormSubmission{}, err
+		}
+	}
 	var version, prior int
 	if err := tx.QueryRow(`SELECT COALESCE(MAX(version),0)+1,
 		(SELECT COUNT(*) FROM form_submissions WHERE case_recipient_id=?) +
@@ -199,20 +208,33 @@ func (s *Store) LatestFormValues(recipientID int64) (map[int64]string, error) {
 // with recipient submissions; on error the caller removes them.
 func (s *Store) CreateFinalSubmission(caseID, recordedBy int64, submittedAt time.Time, method, docNumber, note string,
 	files []model.FinalSubmissionFile, links []model.FinalSubmissionLink) (model.FinalSubmission, error) {
-	return s.createFinalSubmission(caseID, recordedBy, submittedAt, method, docNumber, note, files, links, nil)
+	return s.createFinalSubmission(caseID, recordedBy, submittedAt, method, docNumber, note, files, links, nil, nil)
 }
 
 // CreateFinalSubmissionAudited inserts the audit row audit composes
 // from the fixed version in the same transaction.
 func (s *Store) CreateFinalSubmissionAudited(caseID, recordedBy int64, submittedAt time.Time, method, docNumber, note string,
 	files []model.FinalSubmissionFile, links []model.FinalSubmissionLink, audit func(model.FinalSubmission) AuditRecord) (model.FinalSubmission, error) {
-	return s.createFinalSubmission(caseID, recordedBy, submittedAt, method, docNumber, note, files, links, audit)
+	return s.createFinalSubmission(caseID, recordedBy, submittedAt, method, docNumber, note, files, links, nil, audit)
+}
+
+// CreateFinalSubmissionGuardedAudited also requires the latest
+// final-submission version to still be expectedVersion, read in the
+// transaction: a double click, or a colleague's record landing
+// first, is a conflict instead of a duplicate version.
+func (s *Store) CreateFinalSubmissionGuardedAudited(caseID, recordedBy int64, submittedAt time.Time, method, docNumber, note string,
+	files []model.FinalSubmissionFile, links []model.FinalSubmissionLink, expectedVersion int, audit func(model.FinalSubmission) AuditRecord) (model.FinalSubmission, error) {
+	return s.createFinalSubmission(caseID, recordedBy, submittedAt, method, docNumber, note, files, links, &expectedVersion, audit)
+}
+
+// LatestFinalSubmissionVersion is 0 when nothing was recorded yet.
+func (s *Store) LatestFinalSubmissionVersion(caseID int64) (int, error) {
+	var v int
+	err := s.db.QueryRow(`SELECT COALESCE(MAX(version),0) FROM final_submissions WHERE case_id=?`, caseID).Scan(&v)
+	return v, err
 }
 func (s *Store) createFinalSubmission(caseID, recordedBy int64, submittedAt time.Time, method, docNumber, note string,
-	files []model.FinalSubmissionFile, links []model.FinalSubmissionLink, audit func(model.FinalSubmission) AuditRecord) (model.FinalSubmission, error) {
-	if err := s.ensureCaseWritable(caseID); err != nil {
-		return model.FinalSubmission{}, err
-	}
+	files []model.FinalSubmissionFile, links []model.FinalSubmissionLink, expected *int, audit func(model.FinalSubmission) AuditRecord) (model.FinalSubmission, error) {
 	if len(files) == 0 && len(links) == 0 {
 		return model.FinalSubmission{}, ErrEmptySubmission
 	}
@@ -239,9 +261,15 @@ func (s *Store) createFinalSubmission(caseID, recordedBy int64, submittedAt time
 		return model.FinalSubmission{}, err
 	}
 	defer tx.Rollback()
-	var kind, handoff string
-	if err := tx.QueryRow(`SELECT kind,file_handoff FROM cases WHERE id=?`, caseID).Scan(&kind, &handoff); err != nil {
+	if err := ensureCaseWritable(tx, caseID); err != nil {
 		return model.FinalSubmission{}, err
+	}
+	var kind, handoff, status string
+	if err := tx.QueryRow(`SELECT kind,file_handoff,status FROM cases WHERE id=?`, caseID).Scan(&kind, &handoff, &status); err != nil {
+		return model.FinalSubmission{}, err
+	}
+	if status == model.CaseCancelled {
+		return model.FinalSubmission{}, ErrRecipientNotEditable
 	}
 	if kind != model.CaseKindExternalIncoming {
 		return model.FinalSubmission{}, errors.New("final submission is for external incoming cases only")
@@ -252,6 +280,9 @@ func (s *Store) createFinalSubmission(caseID, recordedBy int64, submittedAt time
 	var version int
 	if err := tx.QueryRow(`SELECT COALESCE(MAX(version),0)+1 FROM final_submissions WHERE case_id=?`, caseID).Scan(&version); err != nil {
 		return model.FinalSubmission{}, err
+	}
+	if expected != nil && version-1 != *expected {
+		return model.FinalSubmission{}, ErrStaleState
 	}
 	var by any
 	if recordedBy > 0 {

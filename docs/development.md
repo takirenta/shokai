@@ -156,6 +156,14 @@ make vet     # go vet
 make clean   # バイナリと DB を削除
 ```
 
+## 締切日負荷試験
+
+通常のスイートには入りません（`loadtest` ビルドタグ）。200部署・600利用者・案件20,012件・担当先402,160行・提出参照389,380件の架空の台帳（約245MB）を作り、実HTTPで単独表示、60名の人の速度、180部署の同時提出参照、一括完了、稼働中の backup／check、考え時間なしの飽和を測って、要求ごとの p50／p95／p99・状態・ページの大きさ・RSS を出します。`TMPDIR` は大きな場所を指してください。クライアントとサーバが同じ機械なので、数値は同じ機械での前後比較用で、性能の保証ではありません。
+
+```sh
+TMPDIR=/somewhere/big go test -tags loadtest -run TestDeadlineDayLoad -v -timeout 30m ./internal/web/
+```
+
 ## マイグレーションの追加
 
 `internal/store/migrations/` に `0004_xxx.sql` のような連番ファイルを追加してください。起動時に未適用分が自動で適用され、`schema_migrations` テーブルに記録されます。適用済みファイルの内容は変更しないでください。

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -180,6 +181,11 @@ func (srv *Server) recordFinalSubmission(w http.ResponseWriter, r *http.Request)
 	}
 	_ = r.ParseMultipartForm(8 << 20)
 	_ = r.ParseForm()
+	expectedVersion, verr := strconv.Atoi(r.FormValue("expected_final_version"))
+	if verr != nil || expectedVersion < 0 {
+		fail(w, http.StatusConflict, "最終提出の状況が変わっています。画面を再読み込みしてください。何も記録していません")
+		return
+	}
 	submittedAt, err := parseReceivedAt(r.FormValue("submitted_at"))
 	if err != nil {
 		fail(w, http.StatusBadRequest, "実際に提出した日時を入力してください")
@@ -243,8 +249,8 @@ func (srv *Server) recordFinalSubmission(w http.ResponseWriter, r *http.Request)
 		fail(w, http.StatusBadRequest, "実際に提出したファイルの外部参照を記録してください（アップロード例外案件では実体でも可）")
 		return
 	}
-	_, err = srv.store.CreateFinalSubmissionAudited(id, user.ID, submittedAt, method,
-		strings.TrimSpace(r.FormValue("doc_number")), strings.TrimSpace(r.FormValue("note")), files, links,
+	_, err = srv.store.CreateFinalSubmissionGuardedAudited(id, user.ID, submittedAt, method,
+		strings.TrimSpace(r.FormValue("doc_number")), strings.TrimSpace(r.FormValue("note")), files, links, expectedVersion,
 		func(v model.FinalSubmission) store.AuditRecord {
 			// Generic about contents, like every case-history entry: the
 			// history is readable by watchers and recipient units.
@@ -255,6 +261,10 @@ func (srv *Server) recordFinalSubmission(w http.ResponseWriter, r *http.Request)
 		})
 	if err != nil {
 		cleanup()
+		if errors.Is(err, store.ErrStaleState) || errors.Is(err, store.ErrRecipientNotEditable) || errors.Is(err, store.ErrCaseArchived) {
+			fail(w, http.StatusConflict, "最終提出が既に記録されているか、案件の状況が変わっています。二重には記録していません。画面を再読み込みして、最新の版を確認してください")
+			return
+		}
 		fail(w, http.StatusInternalServerError, "最終提出の記録に失敗しました")
 		return
 	}

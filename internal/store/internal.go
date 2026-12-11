@@ -74,14 +74,14 @@ func (s *Store) ValidateCaseParties(kind string, senderID, ownerID int64, recipi
 // sent in one transaction. Staff no longer flip recipients one by one.
 func (s *Store) IssueCase(caseID int64) error { return s.IssueCaseFrom(caseID, "") }
 func (s *Store) IssueCaseFrom(caseID int64, from string) error {
-	if err := s.ensureCaseWritable(caseID); err != nil {
-		return err
-	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := ensureCaseWritable(tx, caseID); err != nil {
+		return err
+	}
 	q := `UPDATE cases SET status='sent',updated_at=? WHERE id=?`
 	args := []any{Now(), caseID}
 	if from != "" {

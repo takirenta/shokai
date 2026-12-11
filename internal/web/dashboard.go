@@ -102,7 +102,6 @@ func (srv *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	recipientOf, _ := srv.store.RecipientCaseIDs(user.OrgID)
 	data := dashboardData{
 		Waiting: waiting, WaitingTotal: waitingTotal,
 		OverdueTotal: overdueTotal, UpcomingTotal: upcomingTotal,
@@ -124,7 +123,7 @@ func (srv *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		if d.Case.Kind == model.CaseKindExternalOutgoing {
 			continue
 		}
-		data.Periodic = append(data.Periodic, periodicItem{d, duplicable(user, d.Case, recipientOf, false)})
+		data.Periodic = append(data.Periodic, periodicItem{d, duplicable(user, d.Case)})
 	}
 	deadlineItems := func(cases []model.Case) []deadlineItem {
 		var out []deadlineItem

@@ -271,9 +271,10 @@ func AdvanceTitle(s, cadence string) string {
 	return s
 }
 
-func (s *Store) nextCaseID(id int64) (int64, error) {
+func (s *Store) nextCaseID(id int64) (int64, error) { return nextCaseIDQ(s.db, id) }
+func nextCaseIDQ(q querier, id int64) (int64, error) {
 	var n int64
-	err := s.db.QueryRow(`SELECT COALESCE((SELECT id FROM cases WHERE previous_case_id=?),0)`, id).Scan(&n)
+	err := q.QueryRow(`SELECT COALESCE((SELECT id FROM cases WHERE previous_case_id=?),0)`, id).Scan(&n)
 	return n, err
 }
 
@@ -474,6 +475,18 @@ func (s *Store) LinkPreviousEdition(currentID, previousID, orgID int64) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := ensureSeriesWritableQ(tx, cur); err != nil {
+		return err
+	}
+	if err := ensureSeriesWritableQ(tx, prev); err != nil {
+		return err
+	}
+	if n, err := nextCaseIDQ(tx, prev.ID); err != nil || n != 0 {
+		if err != nil {
+			return err
+		}
+		return ErrInvalidEditionLink
+	}
 	if _, err = tx.Exec(`UPDATE cases SET series_id=?,is_periodic=1,cadence=? WHERE series_id=? OR id=?`, series, cadence, series, prev.ID); err != nil {
 		return err
 	}
@@ -482,8 +495,12 @@ func (s *Store) LinkPreviousEdition(currentID, previousID, orgID int64) error {
 			return err
 		}
 	}
-	if _, err = tx.Exec(`UPDATE cases SET previous_case_id=?,series_id=?,is_periodic=1,cadence=?,updated_at=? WHERE id=? AND previous_case_id IS NULL`, prev.ID, series, cadence, Now(), cur.ID); err != nil {
+	res, err := tx.Exec(`UPDATE cases SET previous_case_id=?,series_id=?,is_periodic=1,cadence=?,updated_at=? WHERE id=? AND previous_case_id IS NULL`, prev.ID, series, cadence, Now(), cur.ID)
+	if err != nil {
 		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrInvalidEditionLink
 	}
 	return tx.Commit()
 }
@@ -494,12 +511,15 @@ func (s *Store) LinkPreviousEdition(currentID, previousID, orgID int64) error {
 // Changing the rhythm of a linked case is allowed and applies to
 // the whole series.
 func (s *Store) CheckCadenceChange(c model.Case, cadence string) error {
+	return checkCadenceChangeQ(s.db, c, cadence)
+}
+func checkCadenceChangeQ(q querier, c model.Case, cadence string) error {
 	if !model.ValidCadence(cadence) {
 		return ErrInvalidCadence
 	}
 	if c.SeriesID != 0 && cadence != c.EffectiveCadence() {
 		var n int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM cases WHERE series_id=? AND owner_org_id<>?`, c.SeriesID, c.OwnerOrgID).Scan(&n); err != nil {
+		if err := q.QueryRow(`SELECT COUNT(*) FROM cases WHERE series_id=? AND owner_org_id<>?`, c.SeriesID, c.OwnerOrgID).Scan(&n); err != nil {
 			return err
 		}
 		if n > 0 {
@@ -509,7 +529,7 @@ func (s *Store) CheckCadenceChange(c model.Case, cadence string) error {
 	if cadence != "" {
 		return nil
 	}
-	next, err := s.nextCaseID(c.ID)
+	next, err := nextCaseIDQ(q, c.ID)
 	if err != nil {
 		return err
 	}
@@ -524,6 +544,11 @@ func (s *Store) CheckCadenceChange(c model.Case, cadence string) error {
 func applyCadence(db interface {
 	Exec(string, ...any) (sql.Result, error)
 }, c model.Case, cadence string) error {
+	if cadence == c.EffectiveCadence() {
+		// No change: do not touch the rest of the series (an
+		// archived edition's updated_at is not this edit's to move).
+		return nil
+	}
 	periodic := 0
 	if cadence != "" {
 		periodic = 1
@@ -537,17 +562,25 @@ func applyCadence(db interface {
 }
 
 func (s *Store) SetCadence(id int64, cadence string) error {
-	c, err := s.GetCase(id)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	if err := s.ensureSeriesWritable(c); err != nil {
+	defer tx.Rollback()
+	c, err := scanCase(tx.QueryRow(caseSelect+` WHERE c.id = ?`, id))
+	if err != nil {
 		return err
 	}
-	if err := s.CheckCadenceChange(c, cadence); err != nil {
+	if err := ensureSeriesWritableQ(tx, c); err != nil {
 		return err
 	}
-	return applyCadence(s.db, c, cadence)
+	if err := checkCadenceChangeQ(tx, c, cadence); err != nil {
+		return err
+	}
+	if err := applyCadence(tx, c, cadence); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // MatchQuestions maps current question ID -> previous question.
@@ -709,8 +742,8 @@ func PeriodicDueWindow(c model.Case, today time.Time) (PeriodicDue, bool) {
 }
 func (s *Store) ListPeriodicDue(orgID int64, today time.Time) ([]PeriodicDue, error) {
 	// Involved organizations only: watcher-only users cannot act.
-	rows, err := s.db.Query(caseSelect+` WHERE `+involvedCaseCondition+` AND c.archived_at IS NULL AND c.is_periodic=1
-	 AND NOT EXISTS(SELECT 1 FROM cases n WHERE n.previous_case_id=c.id)`, orgID, orgID)
+	rows, err := s.db.Query(caseSelect+` WHERE `+involvedCaseSetCondition+` AND c.archived_at IS NULL AND c.is_periodic=1
+	 AND NOT EXISTS(SELECT 1 FROM cases n WHERE n.previous_case_id=c.id)`, orgID, orgID, orgID)
 	if err != nil {
 		return nil, err
 	}

@@ -1,7 +1,6 @@
 package store
 
 import (
-	"fmt"
 	"strings"
 
 	"shokai/internal/model"
@@ -56,18 +55,41 @@ type ActionItem struct {
 	Recipient model.Recipient
 }
 
-// queryDashboardCases runs one section: the total count of the
-// condition, then the limited rows in deadline order. where is a
+// inMarks is an IN list's placeholders and arguments, for the
+// bounded ID sets a page or a section already holds.
+func inMarks(ids []int64) (string, []any) {
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	return strings.TrimSuffix(strings.Repeat("?,", len(ids)), ","), args
+}
+
+// casesByID loads whole cases for a bounded ID set in one query.
+func (s *Store) casesByID(ids []int64) (map[int64]model.Case, error) {
+	marks, args := inMarks(ids)
+	found, err := s.queryCases(caseSelect+` WHERE c.id IN (`+marks+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	byID := map[int64]model.Case{}
+	for _, c := range found {
+		byID[c.ID] = c
+	}
+	return byID, nil
+}
+
+// queryDashboardCases runs one section: the matching IDs in
+// deadline order — their number is the total, the first
+// DashboardSectionLimit the rows shown — so a section's condition
+// runs once, not once to count and again to list. where is a
 // condition on cases c (without WHERE); args are its arguments.
 func (s *Store) queryDashboardCases(where string, args []any) ([]model.Case, int, error) {
 	where = `c.archived_at IS NULL AND (` + where + `)` // archived is out of daily work (0026)
-	var total int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM cases c WHERE `+where, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
 	// IDs first: sorting 16,000 open cases must not run caseSelect's
-	// progress subqueries for every one before LIMIT.
-	rows, err := s.db.Query(`SELECT c.id FROM cases c WHERE `+where+deadlineOrder+fmt.Sprintf(` LIMIT %d`, DashboardSectionLimit), args...)
+	// progress subqueries for every one, and 16,000 bare IDs are
+	// trivial (the case list pages the same way).
+	rows, err := s.db.Query(`SELECT c.id FROM cases c WHERE `+where+deadlineOrder, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -85,21 +107,16 @@ func (s *Store) queryDashboardCases(where string, args []any) ([]model.Case, int
 		return nil, 0, err
 	}
 	rows.Close()
+	total := len(ids)
+	if len(ids) > DashboardSectionLimit {
+		ids = ids[:DashboardSectionLimit]
+	}
 	if len(ids) == 0 {
 		return nil, total, nil
 	}
-	marks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-	idArgs := make([]any, len(ids))
-	for i, id := range ids {
-		idArgs[i] = id
-	}
-	found, err := s.queryCases(caseSelect+` WHERE c.id IN (`+marks+`)`, idArgs...)
+	byID, err := s.casesByID(ids)
 	if err != nil {
 		return nil, 0, err
-	}
-	byID := map[int64]model.Case{}
-	for _, c := range found {
-		byID[c.ID] = c
 	}
 	out := make([]model.Case, 0, len(ids))
 	for _, id := range ids {
@@ -123,12 +140,8 @@ func (s *Store) ListActionWaiting(orgID int64) ([]ActionItem, int, error) {
 	// case, so this matches the case-list waiting filter's set.
 	where := `c.archived_at IS NULL AND c.status NOT IN ` + terminalCaseStatuses + ` AND c.status <> 'draft'
 		AND r.org_id = ? AND r.status IN ('sent', 'drafting', 'returned')`
-	var total int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM cases c JOIN case_recipients r ON r.case_id = c.id WHERE `+where, orgID).Scan(&total); err != nil {
-		return nil, 0, err
-	}
 	rows, err := s.db.Query(`SELECT c.id, r.id FROM cases c JOIN case_recipients r ON r.case_id = c.id
-		WHERE `+where+` ORDER BY (`+recipientDeadlineExpr+` = '') ASC, `+recipientDeadlineExpr+` ASC, c.id DESC`+fmt.Sprintf(` LIMIT %d`, DashboardSectionLimit), orgID)
+		WHERE `+where+` ORDER BY (`+recipientDeadlineExpr+` = '') ASC, `+recipientDeadlineExpr+` ASC, c.id DESC`, orgID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -145,18 +158,49 @@ func (s *Store) ListActionWaiting(orgID int64) ([]ActionItem, int, error) {
 		rows.Close()
 		return nil, 0, err
 	}
-	rows.Close() // one SQLite connection: finish rows before the lookups
+	rows.Close()
+	total := len(ids)
+	if len(ids) > DashboardSectionLimit {
+		ids = ids[:DashboardSectionLimit]
+	}
+	if len(ids) == 0 {
+		return nil, total, nil
+	}
+	caseIDs := make([]int64, len(ids))
+	recIDs := make([]int64, len(ids))
+	for i, pair := range ids {
+		caseIDs[i], recIDs[i] = pair[0], pair[1]
+	}
+	cases, err := s.casesByID(caseIDs)
+	if err != nil {
+		return nil, 0, err
+	}
+	marks, args := inMarks(recIDs)
+	recRows, err := s.db.Query(recipientSelect+` WHERE r.id IN (`+marks+`)`, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	recs := map[int64]model.Recipient{}
+	for recRows.Next() {
+		rec, err := scanRecipient(recRows)
+		if err != nil {
+			recRows.Close()
+			return nil, 0, err
+		}
+		recs[rec.ID] = rec
+	}
+	if err := recRows.Err(); err != nil {
+		recRows.Close()
+		return nil, 0, err
+	}
+	recRows.Close()
 	out := make([]ActionItem, 0, len(ids))
 	for _, pair := range ids {
-		c, err := s.GetCase(pair[0])
-		if err != nil {
-			return nil, 0, err
+		if c, ok := cases[pair[0]]; ok {
+			if rec, ok := recs[pair[1]]; ok {
+				out = append(out, ActionItem{Case: c, Recipient: rec})
+			}
 		}
-		rec, err := s.GetRecipient(pair[1])
-		if err != nil {
-			return nil, 0, err
-		}
-		out = append(out, ActionItem{Case: c, Recipient: rec})
 	}
 	return out, total, nil
 }
@@ -165,8 +209,8 @@ func (s *Store) ListActionWaiting(orgID int64) ([]ActionItem, int, error) {
 // (myOpenCasesCondition): cases they own and cases whose recipient
 // row is assigned to them, terminal cases excluded.
 func (s *Store) ListMyCases(orgID, userID int64) ([]model.Case, int, error) {
-	return s.queryDashboardCases(visibleCaseCondition+` AND `+myOpenCasesCondition,
-		[]any{orgID, orgID, userID, userID, userID})
+	return s.queryDashboardCases(visibleCaseSetCondition+` AND `+myOpenCasesCondition,
+		[]any{orgID, orgID, orgID, userID, userID, userID})
 }
 
 // ListPendingApprovals returns the cases awaiting approval by the
@@ -175,18 +219,41 @@ func (s *Store) ListMyCases(orgID, userID int64) ([]model.Case, int, error) {
 // are excluded there, so a closed case's answered rows do not keep
 // it in 確認待ち.
 func (s *Store) ListPendingApprovals(orgID, userID int64) ([]PendingCase, int, error) {
-	cases, total, err := s.queryDashboardCases(visibleCaseCondition+` AND `+pendingApprovalCondition,
-		[]any{orgID, orgID, userID, orgID, orgID})
+	cases, total, err := s.queryDashboardCases(visibleCaseSetCondition+` AND `+pendingApprovalCondition,
+		[]any{orgID, orgID, orgID, userID, orgID, orgID})
 	if err != nil {
 		return nil, 0, err
 	}
-	out := make([]PendingCase, 0, len(cases))
-	for _, c := range cases {
-		item := PendingCase{Case: c}
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM case_recipients WHERE case_id=? AND status IN ('answered','reviewing')`, c.ID).Scan(&item.Pending); err != nil {
+	counts := map[int64]int{}
+	if len(cases) > 0 {
+		ids := make([]int64, len(cases))
+		for i, c := range cases {
+			ids[i] = c.ID
+		}
+		marks, args := inMarks(ids)
+		rows, err := s.db.Query(`SELECT case_id, COUNT(*) FROM case_recipients
+			WHERE case_id IN (`+marks+`) AND status IN ('answered','reviewing') GROUP BY case_id`, args...)
+		if err != nil {
 			return nil, 0, err
 		}
-		out = append(out, item)
+		for rows.Next() {
+			var id int64
+			var n int
+			if err := rows.Scan(&id, &n); err != nil {
+				rows.Close()
+				return nil, 0, err
+			}
+			counts[id] = n
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		rows.Close()
+	}
+	out := make([]PendingCase, 0, len(cases))
+	for _, c := range cases {
+		out = append(out, PendingCase{Case: c, Pending: counts[c.ID]})
 	}
 	return out, total, nil
 }
@@ -195,10 +262,10 @@ func (s *Store) ListPendingApprovals(orgID, userID int64) ([]PendingCase, int, e
 // effective deadline is before today (an ISO date). Overdue is a
 // derived display state, never a stored status (D-02).
 func (s *Store) ListOverdueCases(orgID, userID int64, today string) ([]model.Case, int, error) {
-	return s.queryDashboardCases(visibleCaseCondition+`
+	return s.queryDashboardCases(visibleCaseSetCondition+`
 		AND `+effectiveDeadlineExpr+` <> '' AND `+effectiveDeadlineExpr+` < ?
 		AND c.status NOT IN `+terminalCaseStatuses,
-		[]any{orgID, orgID, userID, today})
+		[]any{orgID, orgID, orgID, userID, today})
 }
 
 // ListUpcomingCases returns visible, still-open cases whose
@@ -208,10 +275,10 @@ func (s *Store) ListOverdueCases(orgID, userID int64, today string) ([]model.Cas
 // list where last month's misses bury next week's deadlines helps
 // nobody.
 func (s *Store) ListUpcomingCases(orgID, userID int64, today, limit string) ([]model.Case, int, error) {
-	return s.queryDashboardCases(visibleCaseCondition+`
+	return s.queryDashboardCases(visibleCaseSetCondition+`
 		AND `+effectiveDeadlineExpr+` <> '' AND `+effectiveDeadlineExpr+` >= ? AND `+effectiveDeadlineExpr+` <= ?
 		AND c.status NOT IN `+terminalCaseStatuses,
-		[]any{orgID, orgID, userID, today, limit})
+		[]any{orgID, orgID, orgID, userID, today, limit})
 }
 
 // ListSentProgress returns the still-open cases consolidated by the

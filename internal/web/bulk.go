@@ -31,6 +31,7 @@ import (
 type bulkRecipientView struct {
 	model.Recipient
 	HasResponse bool
+	StateToken  string // status and latest versions shown
 }
 
 // bulkViews splits a case's recipients into the three bulk lists
@@ -38,10 +39,9 @@ type bulkRecipientView struct {
 // only where the single-row rules would let it move (completion
 // with nothing submitted appears, marked, because it is allowed
 // with a reason — hiding it would send that work back to mail).
-func (srv *Server) bulkViews(recipients []model.Recipient) (review, complete, remind []bulkRecipientView) {
+func (srv *Server) bulkViews(recipients []model.Recipient, states map[int64]store.RecipientState) (review, complete, remind []bulkRecipientView) {
 	for _, rec := range recipients {
-		has, _ := srv.store.RecipientHasResponse(rec.ID)
-		v := bulkRecipientView{Recipient: rec, HasResponse: has}
+		v := bulkRecipientView{Recipient: rec, HasResponse: states[rec.ID].HasResponse, StateToken: states[rec.ID].Token()}
 		if rec.Status == model.RecipientAnswered {
 			review = append(review, v)
 		}
@@ -129,18 +129,38 @@ func (srv *Server) bulkRecipientStatus(w http.ResponseWriter, r *http.Request) {
 	// on the rows with nothing submitted; rows that did submit are
 	// completed on their submission, not on somebody else's reason.
 	reason := strings.TrimSpace(r.FormValue("reason"))
+	// The whole case in two queries, not two per selected row: a
+	// 180-unit completion is the ordinary end of a deadline day.
+	recipients, err := srv.store.ListRecipients(c.ID)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "提出状況の取得に失敗しました")
+		return
+	}
+	byID := map[int64]model.Recipient{}
+	for _, rec := range recipients {
+		byID[rec.ID] = rec
+	}
+	states, err := srv.store.CaseRecipientStates(c.ID)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "提出状況の取得に失敗しました")
+		return
+	}
 	var rows []store.BulkTransition
 	for _, id := range ids {
-		rec, err := srv.store.GetRecipient(id)
-		if err != nil || rec.CaseID != c.ID {
+		rec, ok := byID[id]
+		if !ok {
 			bulkConflict(w)
 			return
 		}
-		has, err := srv.store.RecipientHasResponse(id)
-		if err != nil {
-			fail(w, http.StatusInternalServerError, "提出状況の取得に失敗しました")
+		// The state the screen showed, not the one just re-read:
+		// eligibility is judged on current rows, but the store
+		// refuses the whole action when a version landed since.
+		shown, err := store.ParseRecipientState(r.FormValue(fmt.Sprintf("expected_%d", id)))
+		if err != nil || shown != states[id] {
+			bulkConflict(w)
 			return
 		}
+		has := states[id].HasResponse
 		if problem := recipientTransitionProblem(rec, status, reason, has); problem != "" {
 			fail(w, http.StatusBadRequest, fmt.Sprintf("%s（%s）：%s。何も変更していません",
 				rec.OrgName, model.RecipientStatusLabel(rec.Status), problem))
@@ -153,7 +173,7 @@ func (srv *Server) bulkRecipientStatus(w http.ResponseWriter, r *http.Request) {
 			rowReason = reason
 			detail += "（提出物・回答なし）（理由：" + reason + "）"
 		}
-		rows = append(rows, store.BulkTransition{Recipient: rec, HasResponse: has, Reason: rowReason, AuditDetail: detail})
+		rows = append(rows, store.BulkTransition{Recipient: rec, State: shown, Reason: rowReason, AuditDetail: detail})
 	}
 	if err := srv.store.ApplyBulkRecipientStatus(c.ID, status, user.ID, rows); err != nil {
 		if errors.Is(err, store.ErrBulkConflict) || errors.Is(err, store.ErrNoBulkTargets) {
@@ -164,9 +184,15 @@ func (srv *Server) bulkRecipientStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if status == model.RecipientDone {
-		for _, row := range rows {
-			srv.notifyRecipientReviewed(c, row.Recipient, status, row.Reason, user.ID)
+		// The same notice notifyRecipientReviewed sends one row,
+		// once for every unit completed: a transaction per unit
+		// made the manager wait out 180 fsyncs (load test).
+		orgIDs := make([]int64, len(rows))
+		for i, row := range rows {
+			orgIDs[i] = row.Recipient.OrgID
 		}
+		srv.notifyUsers(srv.unitsWorkers(orgIDs), c.ID, model.NotifyRecipientDone,
+			fmt.Sprintf("照会「%s」への回答の確認が完了しました", c.Title), user.ID)
 	}
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", c.ID), http.StatusSeeOther)
 }

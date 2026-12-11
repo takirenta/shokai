@@ -20,9 +20,10 @@ func TestBulkTransactionRollback(t *testing.T) {
 	id, _ := st.CreateCase(NewCase{Kind: "internal", Title: "照会", SenderOrgID: a, OwnerOrgID: a,
 		OwnerUserID: u, Status: "sent", RecipientOrg: []int64{b, c}})
 	recs, _ := st.ListRecipients(id)
+	states, _ := st.CaseRecipientStates(id)
 	rows := []BulkTransition{
-		{Recipient: recs[0], AuditDetail: "B 一括"},
-		{Recipient: recs[1], AuditDetail: "C 一括"},
+		{Recipient: recs[0], State: states[recs[0].ID], AuditDetail: "B 一括"},
+		{Recipient: recs[1], State: states[recs[1].ID], AuditDetail: "C 一括"},
 	}
 	// C submits between the check and the write: its status in the
 	// transaction is no longer the checked one.
@@ -40,7 +41,8 @@ func TestBulkTransactionRollback(t *testing.T) {
 	// on a sent row) also refuses: the no-submission reason the
 	// caller prepared is no longer the fact.
 	recs, _ = st.ListRecipients(id)
-	rows = []BulkTransition{{Recipient: recs[0], Reason: "提出なし", AuditDetail: "B"}}
+	states, _ = st.CaseRecipientStates(id)
+	rows = []BulkTransition{{Recipient: recs[0], State: states[recs[0].ID], Reason: "提出なし", AuditDetail: "B"}}
 	_, _ = st.CreateSubmission(recs[0].ID, u, "", false, nil, []model.SubmissionLink{{ExternalFileReference: model.ExternalFileReference{Location: "https://example.jp/x"}}})
 	_ = st.UpdateRecipientStatus(recs[0].ID, model.RecipientSent) // same status, different fact
 	if err := st.ApplyBulkRecipientStatus(id, model.RecipientDone, u, rows); !errors.Is(err, ErrBulkConflict) {

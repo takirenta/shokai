@@ -73,6 +73,7 @@ func TestFileSubmissionFlowsAndPrivacy(t *testing.T) {
 	}
 	post := func(cl *http.Client, path string, v url.Values) (int, string) {
 		v.Set("csrf_token", token(cl))
+		freshScreenTokens(st, path, v)
 		resp, err := cl.PostForm(ts.URL+path, v)
 		if err != nil {
 			t.Fatal(err)

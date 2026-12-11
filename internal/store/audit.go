@@ -46,6 +46,15 @@ func (s *Store) CreateCaseAudited(nc NewCase, actorID int64, detail string) (int
 	})
 }
 
+// CreateCaseAuditedOnce is CreateCaseAudited with the creation
+// form's one-time token; created is false when this request is a
+// repeat of one that already made the case.
+func (s *Store) CreateCaseAuditedOnce(nc NewCase, actorID int64, detail, token string) (int64, bool, error) {
+	return s.createCaseOnce(nc, func(id int64) *AuditRecord {
+		return &AuditRecord{ActorID: actorID, Action: "case.create", EntityType: "case", EntityID: id, Detail: detail}
+	}, actorID, token)
+}
+
 // CaseStatusChange is one web case-status transition: the guarded
 // from-status, an optional reason, issuance (recipients flip with
 // the case), an optional 発出日 stamp, and the audit detail the web
@@ -144,24 +153,39 @@ func startIncomingCaseTx(tx querier, recipientID int64) error {
 // SetRecipientStatusWithReasonAudited is SetRecipientStatusWithReason
 // with its audit row in the same transaction. The web layer's
 // follow-ups (a 差し戻し thread post, notifications) stay after it.
-func (s *Store) SetRecipientStatusWithReasonAudited(recipientID int64, status, reason string, actorID int64, audit AuditRecord) error {
+func (s *Store) SetRecipientStatusWithReasonAudited(recipientID int64, expected RecipientState, status, reason string, actorID int64, audit AuditRecord) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := ensureRecipientWritableQ(tx, recipientID); err != nil {
+	// Case still open, and the row still exactly what the screen
+	// showed — status and latest versions — read under the write
+	// lock. The web check alone left a closed case or an unseen
+	// version 2 completable.
+	caseID, current, err := recipientStateQ(tx, recipientID)
+	if err != nil {
 		return err
+	}
+	if err := caseOpenQ(tx, caseID); err != nil {
+		return err
+	}
+	if current != expected {
+		return ErrStaleState
 	}
 	var by any
 	if actorID > 0 {
 		by = actorID
 	}
 	now := Now()
-	if _, err := tx.Exec(`UPDATE case_recipients
+	res, err := tx.Exec(`UPDATE case_recipients
 		SET status = ?, status_reason = ?, status_set_by = ?, status_set_at = ?, updated_at = ?
-		WHERE id = ?`, status, reason, by, now, now, recipientID); err != nil {
+		WHERE id = ? AND status = ?`, status, reason, by, now, now, recipientID, expected.Status)
+	if err != nil {
 		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrStaleState
 	}
 	if err := s.writeAudit(tx, audit); err != nil {
 		return err

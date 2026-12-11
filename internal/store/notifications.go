@@ -176,6 +176,37 @@ func orgWorkerIDsQ(q querier, orgID int64) ([]int64, error) {
 	return out, rows.Err()
 }
 
+// OrgWorkerIDsFor is OrgWorkerIDs for many units at once: issuing
+// to 180 units, or completing them in bulk, resolved and notified
+// a unit at a time — 180 transactions, each fsynced, for one
+// event (load test). The caller hands the whole set to NotifyUsers
+// once. Duplicate and unknown unit IDs are harmless.
+func (s *Store) OrgWorkerIDsFor(orgIDs []int64) ([]int64, error) {
+	if len(orgIDs) == 0 {
+		return nil, nil
+	}
+	marks, args := inMarks(orgIDs)
+	rows, err := s.db.Query(`
+		SELECT id FROM users
+		WHERE org_id IN (`+marks+`) AND disabled = 0
+		  AND role IN ('admin','staff','sender','responder','member')
+		  AND EXISTS (SELECT 1 FROM organizations o WHERE o.id=users.org_id AND o.kind='internal')
+		ORDER BY id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // WatcherIDs returns the IDs of a case's watchers (C-09) who can
 // actually receive notifications — disabled accounts are excluded.
 func (s *Store) WatcherIDs(caseID int64) ([]int64, error) {

@@ -374,5 +374,9 @@ func (s *Store) SystemStatus() (SystemStatus, error) {
 // handle whose file has gone away underneath it does not answer ok.
 func (s *Store) Ping(ctx context.Context) error {
 	var migrations int
-	return s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations)
+	db := s.health
+	if db == nil {
+		db = s.db
+	}
+	return db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations)
 }

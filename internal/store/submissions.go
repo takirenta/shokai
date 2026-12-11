@@ -54,9 +54,6 @@ func (s *Store) CreateSubmissionRecordGuardedAudited(recipientID, submittedBy in
 	return s.createSubmissionRecord(recipientID, submittedBy, note, proxy, receivedAt, receivedMethod, files, links, &guard, audit)
 }
 func (s *Store) createSubmissionRecord(recipientID, submittedBy int64, note string, proxy bool, receivedAt time.Time, receivedMethod string, files []model.SubmissionFile, links []model.SubmissionLink, guard *SubmissionGuard, audit func(model.Submission) AuditRecord) (model.Submission, error) {
-	if err := s.ensureRecipientWritable(recipientID); err != nil {
-		return model.Submission{}, err
-	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return model.Submission{}, err
@@ -104,7 +101,7 @@ func (s *Store) createSubmissionRecord(recipientID, submittedBy int64, note stri
 // transaction, so bulk reference recording can fix many versions,
 // their audit rows and their notifications in one transaction.
 func createSubmissionTx(tx querier, recipientID, submittedBy int64, note string, proxy bool, receivedAt time.Time, receivedMethod string, files []model.SubmissionFile, links []model.SubmissionLink) (model.Submission, error) {
-	if err := ensureRecipientWritableQ(tx, recipientID); err != nil {
+	if err := recipientEditableQ(tx, recipientID, proxy); err != nil {
 		return model.Submission{}, err
 	}
 	if len(files) == 0 && len(links) == 0 {

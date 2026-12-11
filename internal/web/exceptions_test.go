@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -88,12 +90,56 @@ func (f *excFixture) token(t *testing.T, cl *http.Client) string {
 	return csrfFieldRe.FindStringSubmatch(body)[1]
 }
 
+// freshScreenTokens fills the state tokens a just-rendered screen
+// would carry, for tests that post straight at a handler. A test
+// that sets a token itself (the stale-screen regressions) keeps it.
+var (
+	tokenStatusPath = regexp.MustCompile(`^/cases/(\d+)/recipients/(\d+)/status$`)
+	tokenAnswerPath = regexp.MustCompile(`^/cases/(\d+)/recipients/(\d+)/answer(/copy-previous)?$`)
+	tokenCasePath   = regexp.MustCompile(`^/cases/(\d+)/(edit|final-submission|recipients/bulk-status)$`)
+)
+
+func freshScreenTokens(st *store.Store, path string, form url.Values) {
+	num := func(x string) int64 { n, _ := strconv.ParseInt(x, 10, 64); return n }
+	if m := tokenStatusPath.FindStringSubmatch(path); m != nil && form.Get("expected_state") == "" {
+		states, _ := st.CaseRecipientStates(num(m[1]))
+		form.Set("expected_state", states[num(m[2])].Token())
+	}
+	if m := tokenAnswerPath.FindStringSubmatch(path); m != nil && form.Get("answer_token") == "" {
+		if tok, err := st.AnswerToken(num(m[2])); err == nil {
+			form.Set("answer_token", tok)
+		}
+	}
+	if m := tokenCasePath.FindStringSubmatch(path); m != nil {
+		switch m[2] {
+		case "edit":
+			if form.Get("edit_token") == "" {
+				tok, _ := st.CaseEditToken(num(m[1]))
+				form.Set("edit_token", tok)
+			}
+		case "final-submission":
+			if form.Get("expected_final_version") == "" {
+				v, _ := st.LatestFinalSubmissionVersion(num(m[1]))
+				form.Set("expected_final_version", strconv.Itoa(v))
+			}
+		case "recipients/bulk-status":
+			states, _ := st.CaseRecipientStates(num(m[1]))
+			for _, x := range form["recipient_id"] {
+				if form.Get("expected_"+x) == "" {
+					form.Set("expected_"+x, states[num(x)].Token())
+				}
+			}
+		}
+	}
+}
+
 func (f *excFixture) post(t *testing.T, who, path string, v url.Values) (int, string) {
 	t.Helper()
 	if v == nil {
 		v = url.Values{}
 	}
 	v.Set("csrf_token", f.token(t, f.cl[who]))
+	freshScreenTokens(f.store, path, v)
 	resp, err := f.cl[who].PostForm(f.base+path, v)
 	if err != nil {
 		t.Fatal(err)
@@ -110,6 +156,10 @@ func (f *excFixture) upload(t *testing.T, who, path string, fields url.Values, f
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	_ = mw.WriteField("csrf_token", f.token(t, f.cl[who]))
+	if fields == nil {
+		fields = url.Values{}
+	}
+	freshScreenTokens(f.store, path, fields)
 	for k, vs := range fields {
 		for _, v := range vs {
 			_ = mw.WriteField(k, v)

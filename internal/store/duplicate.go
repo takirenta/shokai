@@ -75,23 +75,3 @@ func (s *Store) DuplicateCase(srcID, ownerUserID int64) (int64, error) {
 		ApproverUserID: src.ApproverUserID,
 	})
 }
-
-// RecipientCaseIDs returns the set of case IDs in which the given
-// organization is a recipient. The list/board handlers use it to
-// decide which cases the current user may duplicate (C-01).
-func (s *Store) RecipientCaseIDs(orgID int64) (map[int64]bool, error) {
-	rows, err := s.db.Query(`SELECT DISTINCT case_id FROM case_recipients WHERE org_id = ?`, orgID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[int64]bool{}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out[id] = true
-	}
-	return out, rows.Err()
-}

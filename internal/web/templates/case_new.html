@@ -5,6 +5,7 @@
 {{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
 <form data-primary-form method="post" action="/cases" enctype="multipart/form-data">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <input type="hidden" name="creation_token" value="{{.Data.CreationToken}}">
   <div class="card">
     <p style="font-weight:bold; margin:14px 0 4px; font-size:14px">起点</p>
     <p class="muted">案件は組織内の取りまとめです。違うのは起点だけで、担当先は組織内部署だけです。ログインするのは自組織の職員だけです。</p>

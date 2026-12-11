@@ -53,6 +53,46 @@ func recipientHasResponse(q querier, recipientID int64) (bool, error) {
 	return n > 0, err
 }
 
+// recipientResponsesQ is recipientHasResponse for every row of a
+// case at once: the detail page's bulk lists and a 180-unit bulk
+// completion asked it row by row, some hundreds of statements
+// where two indexed ones answer (load test).
+func recipientResponsesQ(q querier, caseID int64) (map[int64]bool, error) {
+	out := map[int64]bool{}
+	for _, query := range []string{
+		`SELECT r.id FROM case_recipients r WHERE r.case_id = ?
+		 AND EXISTS (SELECT 1 FROM submissions s WHERE s.case_recipient_id = r.id)`,
+		`SELECT r.id FROM case_recipients r WHERE r.case_id = ?
+		 AND EXISTS (SELECT 1 FROM answers a WHERE a.case_recipient_id = r.id AND a.value <> '')`,
+	} {
+		rows, err := q.Query(query, caseID)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return out, nil
+}
+
+// CaseRecipientResponses returns which of a case's recipient rows
+// have anything submitted, by recipient ID (RecipientHasResponse
+// for the whole case).
+func (s *Store) CaseRecipientResponses(caseID int64) (map[int64]bool, error) {
+	return recipientResponsesQ(s.db, caseID)
+}
+
 // BulkTransition is one checked recipient move: the row as the
 // caller read it, whether anything was submitted for it, the reason
 // to store on this row (already narrowed by the caller — a
@@ -60,19 +100,16 @@ func recipientHasResponse(q querier, recipientID int64) (bool, error) {
 // submit), and this row's own audit detail.
 type BulkTransition struct {
 	Recipient   model.Recipient
-	HasResponse bool
+	State       RecipientState // status and latest versions the screen showed
 	Reason      string
 	AuditDetail string
 }
 
 // ApplyBulkRecipientStatus moves every transition to status in one
 // transaction, one audit row per recipient. Each row must still be
-// in the status the caller checked, on this case, with the same
-// submitted-or-not fact; otherwise ErrBulkConflict and no writes.
+// exactly the state the screen showed (status and latest versions),
+// on this case; otherwise ErrBulkConflict and no writes.
 func (s *Store) ApplyBulkRecipientStatus(caseID int64, status string, actorID int64, rows []BulkTransition) error {
-	if err := s.ensureCaseWritable(caseID); err != nil {
-		return err
-	}
 	if len(rows) == 0 {
 		return ErrNoBulkTargets
 	}
@@ -81,7 +118,19 @@ func (s *Store) ApplyBulkRecipientStatus(caseID int64, status string, actorID in
 		return err
 	}
 	defer tx.Rollback()
+	if err := ensureCaseWritable(tx, caseID); err != nil {
+		return err
+	}
 	if err := caseOpenInTx(tx, caseID); err != nil {
+		return err
+	}
+	// Re-read the whole case inside the transaction, not a row at a
+	// time: the write lock is held throughout, and on a deadline
+	// afternoon every other submission queues behind it. The state
+	// carries the latest submission and form versions, so a version
+	// nobody on this screen saw refuses the whole action.
+	current, err := recipientStatesQ(tx, caseID)
+	if err != nil {
 		return err
 	}
 	seen := map[int64]bool{}
@@ -90,27 +139,20 @@ func (s *Store) ApplyBulkRecipientStatus(caseID int64, status string, actorID in
 			return ErrBulkConflict
 		}
 		seen[row.Recipient.ID] = true
-		var gotCase int64
-		var gotStatus string
-		if err := tx.QueryRow(`SELECT case_id, status FROM case_recipients WHERE id = ?`,
-			row.Recipient.ID).Scan(&gotCase, &gotStatus); err != nil ||
-			gotCase != caseID || gotStatus != row.Recipient.Status {
-			return ErrBulkConflict
-		}
-		has, err := recipientHasResponse(tx, row.Recipient.ID)
-		if err != nil {
-			return err
-		}
-		if has != row.HasResponse {
+		if st, ok := current[row.Recipient.ID]; !ok || st != row.State {
 			return ErrBulkConflict
 		}
 	}
 	now := Now()
 	for _, row := range rows {
-		if _, err := tx.Exec(`UPDATE case_recipients
+		res, err := tx.Exec(`UPDATE case_recipients
 			SET status = ?, status_reason = ?, status_set_by = ?, status_set_at = ?, updated_at = ?
-			WHERE id = ?`, status, row.Reason, actorID, now, now, row.Recipient.ID); err != nil {
+			WHERE id = ? AND status = ?`, status, row.Reason, actorID, now, now, row.Recipient.ID, row.State.Status)
+		if err != nil {
 			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return ErrBulkConflict
 		}
 		if err := s.importAudit(tx, actorID, "recipient.status", "case", caseID, row.AuditDetail); err != nil {
 			return err
@@ -132,14 +174,14 @@ const remindableInSQL = `r.status IN ('sent','drafting','returned')`
 // duplicated refuse the whole action. One reminder row and one audit
 // row per recipient; nothing is sent, here or anywhere.
 func (s *Store) RecordReminders(caseID int64, ids []int64, actorID int64, method, note string) ([]model.Recipient, error) {
-	if err := s.ensureCaseWritable(caseID); err != nil {
-		return nil, err
-	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := ensureCaseWritable(tx, caseID); err != nil {
+		return nil, err
+	}
 	if err := caseOpenInTx(tx, caseID); err != nil {
 		return nil, err
 	}

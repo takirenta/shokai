@@ -15,10 +15,12 @@
 {{if and $d.Previous $d.PreviousAnswers}}<div class="card"><p>前回分「<a href="/cases/{{$d.Previous.ID}}">{{$d.Previous.Title}}</a> <span class="uid">{{$d.Previous.UID}}</span>」で同じ担当先が提出した回答を各項目の下に表示しています。</p>
 {{if $d.Editable}}<form method="post" action="/cases/{{$d.Case.ID}}/recipients/{{$d.Recipient.ID}}/answer/copy-previous">
 <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+<input type="hidden" name="answer_token" value="{{$d.AnswerToken}}">
 {{if $d.Drafts}}<label style="font-weight:normal"><input type="checkbox" name="overwrite" value="1"> 対応する項目の既存の下書きを前回回答で上書きする</label>{{end}}
 <p><button class="btn sub" type="submit">前回回答を下書きにコピー</button></p></form>{{end}}</div>{{end}}
 <form data-primary-form method="post" action="/cases/{{$d.Case.ID}}/recipients/{{$d.Recipient.ID}}/answer">
   <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+<input type="hidden" name="answer_token" value="{{$d.AnswerToken}}">
   <div class="card">
     {{range $g := .Data.QuestionGroups}}
     {{if $g.Section}}<h3>{{$g.Section}}</h3>{{end}}

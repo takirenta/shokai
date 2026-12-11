@@ -358,7 +358,9 @@ func openReadOnly(path string) (*sql.DB, error) {
 	if resolved, err := resolvePath(path); err == nil {
 		path = resolved
 	}
-	dsn := sqliteDSN(path, "mode=ro&_pragma=busy_timeout(5000)")
+	// One connection walking the whole file (VACUUM INTO,
+	// integrity_check): a 64 MB page cache, not the 2 MB default.
+	dsn := sqliteDSN(path, "mode=ro&_pragma=busy_timeout(30000)&_pragma=cache_size(-65536)&_pragma=temp_store(2)")
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)

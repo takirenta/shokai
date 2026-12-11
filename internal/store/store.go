@@ -32,6 +32,12 @@ var migrationsFS embed.FS
 // Store wraps the database handle.
 type Store struct {
 	db *sql.DB
+	// health is a dedicated read-only connection for Ping: under a
+	// deadline burst every pooled connection can be a writer queued
+	// on the write lock, and a health check that queues behind them
+	// reports the office's busiest healthy moment as down. WAL
+	// readers do not wait for the writer.
+	health *sql.DB
 	// dir is the data directory (the directory containing the
 	// database file). Attachment files live under it
 	// (architecture doc §2.1: DB, attachments and logs in one place,
@@ -84,12 +90,26 @@ func Open(path string) (*Store, error) {
 	}
 	// No WAL pragma yet: a newer/unknown/gapped schema is refused
 	// before journal conversion writes anything.
-	db, err := sql.Open("sqlite", sqliteDSN(path, "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"))
+	// _txlock=immediate: every transaction here writes, so it takes
+	// the write lock at BEGIN and queues on busy_timeout instead of
+	// reading a snapshot first and failing with SQLITE_BUSY_SNAPSHOT
+	// when another writer committed meanwhile — the failure
+	// busy_timeout cannot retry. Thirty seconds covers the longest
+	// write the office makes (a restructuring, a bulk import) with
+	// room to spare; a writer that cannot get in by then is told so
+	// rather than hanging. cache_size is 4 MB a connection, not
+	// SQLite's 2 MB default: a five-year ledger is hundreds of
+	// megabytes, and the load test found the server re-reading its
+	// own pages from the operating system on every dashboard.
+	db, err := sql.Open("sqlite", sqliteDSN(path, "_txlock=immediate&_pragma=foreign_keys(1)&_pragma=busy_timeout(30000)&_pragma=cache_size(-4096)&_pragma=temp_store(2)"))
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	// SQLite handles one writer at a time; a single connection keeps
-	// the LAN-scale deployment free of "database is locked" noise.
+	// One connection while the schema is checked and migrated:
+	// applyMigration switches foreign_keys off on its connection
+	// before BEGIN, and that must be the connection the transaction
+	// runs on. The pool widens below, once nothing is per-connection
+	// any more.
 	db.SetMaxOpenConns(1)
 	if err := db.Ping(); err != nil {
 		db.Close()
@@ -130,6 +150,28 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// WAL lets readers run beside the one writer, but only on their
+	// own connections: on a single connection a dashboard's queries
+	// and a submission took turns one statement at a time, and sixty
+	// users at a human pace on a deadline afternoon waited seconds
+	// for pages that take a tenth of one alone (load test). Writers
+	// still serialize inside SQLite, on the write lock, as they must.
+	// The pool is wider than the cores on purpose: a writer queued
+	// on the write lock holds its connection while it waits, so a
+	// pool of eight under sixty simultaneous submissions is eight
+	// waiting writers and no connection left for a reader (load
+	// test). Twenty-four leaves readers connections beside a queue
+	// of writers; only eight stay idle, so the page caches
+	// of a burst are returned with it.
+	db.SetMaxOpenConns(24)
+	db.SetMaxIdleConns(8)
+	health, err := sql.Open("sqlite", sqliteDSN(path, "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)"))
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("open health connection: %w", err)
+	}
+	health.SetMaxOpenConns(1)
+	s.health = health
 	return s, nil
 }
 
@@ -172,7 +214,12 @@ func (s *Store) DBPath() string { return s.path }
 func (s *Store) DataDir() string { return s.dir }
 
 // Close closes the database.
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	if s.health != nil {
+		_ = s.health.Close()
+	}
+	return s.db.Close()
+}
 
 // migrate applies embedded migrations in filename order, recording
 // applied versions in schema_migrations.
@@ -214,9 +261,10 @@ func (s *Store) migrate() error {
 // pragma is a no-op inside a transaction, so it is set before
 // BEGIN — then foreign_key_check inside the transaction, and the
 // migration is rolled back whole if anything would be left
-// dangling. The store holds a single connection, so the pragma
-// cannot leak to another user of the database, and it is restored
-// on every path.
+// dangling. Open holds the pool to a single connection until
+// migration is done, so the pragma is set on the connection the
+// transaction runs on and cannot leak to another user of the
+// database, and it is restored on every path.
 func (s *Store) applyMigration(name, body string) (err error) {
 	if _, err := s.db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
 		return fmt.Errorf("migration %s: foreign_keys off: %w", name, err)

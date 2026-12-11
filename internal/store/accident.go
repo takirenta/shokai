@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -511,88 +512,106 @@ func (s *Store) PurgeHiddenItems() (PurgeReport, error) {
 		return rep, err
 	}
 
-	var purgeIDs []fileRow
-	var groupErrs []error
-	for _, g := range order {
-		// Re-check the hold at the last moment: one placed after the
-		// list was read must still stop the unlink.
-		var hold string
-		if err := s.db.QueryRow(`SELECT hold_kind FROM cases WHERE id = ?`, g.caseID).Scan(&hold); err != nil {
-			return rep, err
-		}
-		if hold != "" {
-			rep.SkippedHold += len(g.ids)
-			continue
-		}
-		if g.storage == "" { // nothing on disk to remove
-			purgeIDs = append(purgeIDs, g.ids...)
-			continue
-		}
-		if !safeStorageName(g.storage) {
-			groupErrs = append(groupErrs, fmt.Errorf("case %d: unsafe storage name", g.caseID))
-			continue
-		}
-		var live int
-		if err := s.db.QueryRow(`SELECT
-			(SELECT COUNT(*) FROM submission_files f
-				JOIN submissions s ON s.id = f.submission_id
-				JOIN case_recipients r ON r.id = s.case_recipient_id
-				WHERE r.case_id = ? AND f.storage_name = ? AND f.hidden_at IS NULL) +
-			(SELECT COUNT(*) FROM attachments WHERE case_id = ? AND storage_name = ?) +
-			(SELECT COUNT(*) FROM final_submission_files f JOIN final_submissions v ON v.id = f.final_submission_id
-				WHERE v.case_id = ? AND f.storage_name = ? AND f.hidden_at IS NULL)`,
-			g.caseID, g.storage, g.caseID, g.storage, g.caseID, g.storage).Scan(&live); err != nil {
-			return rep, err
-		}
-		if live > 0 {
-			rep.SkippedShared += len(g.ids)
-			continue
-		}
-		// Unlink before the DB update: a crash in between leaves a
-		// hidden row naming a missing file, which the next purge
-		// run finishes (MissingFiles), never live bytes under a
-		// row that claims to be purged.
-		path := s.AttachmentFilePath(g.caseID, g.storage)
-		if fi, e := os.Lstat(path); e == nil && !fi.Mode().IsRegular() {
-			groupErrs = append(groupErrs, fmt.Errorf("case %d: not a regular file", g.caseID))
-			continue
-		}
-		if fi, e := os.Lstat(filepath.Dir(path)); e == nil && (fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir()) {
-			groupErrs = append(groupErrs, fmt.Errorf("case %d: unsafe directory", g.caseID))
-			continue
-		}
-		err := os.Remove(path)
-		switch {
-		case err == nil:
-			rep.PhysicalFilesRemoved++
-		case errors.Is(err, os.ErrNotExist):
-			rep.MissingFiles++
-		default:
-			groupErrs = append(groupErrs, fmt.Errorf("remove hidden file of case %d: %w", g.caseID, err))
-			continue
-		}
-		purgeIDs = append(purgeIDs, g.ids...)
+	// secure_delete is per-connection, and the pool holds several:
+	// the purge, its checkpoint and its VACUUM run on one dedicated
+	// connection, or the pragma could be set on a connection that
+	// then does none of the deleting.
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return rep, err
 	}
-
-	_, _ = s.db.Exec(`PRAGMA secure_delete=ON`)
-	tx, err := s.db.Begin()
+	defer conn.Close()
+	_, _ = conn.ExecContext(ctx, `PRAGMA secure_delete=ON`)
+	var groupErrs []error
+	// One transaction per file group, held across the unlink: the
+	// hold and live-reference checks are read under the write lock,
+	// so a hold placed a moment later cannot find the bytes already
+	// gone, and writers queue behind one unlink, not the whole purge.
+	for _, g := range order {
+		err := func() error {
+			tx, err := conn.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			var hold string
+			if err := tx.QueryRow(`SELECT hold_kind FROM cases WHERE id = ?`, g.caseID).Scan(&hold); err != nil {
+				return err
+			}
+			if hold != "" {
+				rep.SkippedHold += len(g.ids)
+				return nil
+			}
+			if g.storage != "" {
+				if !safeStorageName(g.storage) {
+					groupErrs = append(groupErrs, fmt.Errorf("case %d: unsafe storage name", g.caseID))
+					return nil
+				}
+				var live int
+				if err := tx.QueryRow(`SELECT
+					(SELECT COUNT(*) FROM submission_files f
+						JOIN submissions s ON s.id = f.submission_id
+						JOIN case_recipients r ON r.id = s.case_recipient_id
+						WHERE r.case_id = ? AND f.storage_name = ? AND f.hidden_at IS NULL) +
+					(SELECT COUNT(*) FROM attachments WHERE case_id = ? AND storage_name = ?) +
+					(SELECT COUNT(*) FROM final_submission_files f JOIN final_submissions v ON v.id = f.final_submission_id
+						WHERE v.case_id = ? AND f.storage_name = ? AND f.hidden_at IS NULL)`,
+					g.caseID, g.storage, g.caseID, g.storage, g.caseID, g.storage).Scan(&live); err != nil {
+					return err
+				}
+				if live > 0 {
+					rep.SkippedShared += len(g.ids)
+					return nil
+				}
+				// Unlink before the DB update: a crash in between
+				// leaves a hidden row naming a missing file, which
+				// the next purge run finishes (MissingFiles), never
+				// live bytes under a row that claims to be purged.
+				path := s.AttachmentFilePath(g.caseID, g.storage)
+				if fi, e := os.Lstat(path); e == nil && !fi.Mode().IsRegular() {
+					groupErrs = append(groupErrs, fmt.Errorf("case %d: not a regular file", g.caseID))
+					return nil
+				}
+				if fi, e := os.Lstat(filepath.Dir(path)); e == nil && (fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir()) {
+					groupErrs = append(groupErrs, fmt.Errorf("case %d: unsafe directory", g.caseID))
+					return nil
+				}
+				switch err := os.Remove(path); {
+				case err == nil:
+					rep.PhysicalFilesRemoved++
+				case errors.Is(err, os.ErrNotExist):
+					rep.MissingFiles++
+				default:
+					groupErrs = append(groupErrs, fmt.Errorf("remove hidden file of case %d: %w", g.caseID, err))
+					return nil
+				}
+			}
+			now := Now()
+			for _, row := range g.ids {
+				// row.table is one of the two literals the query
+				// above produced, never caller input.
+				res, err := tx.Exec(`UPDATE `+row.table+`
+					SET file_name = '', content_type = '', size = 0, storage_name = '', sha256 = '', purged_at = ?
+					WHERE id = ? AND hidden_at IS NOT NULL AND purged_at IS NULL`, now, row.id)
+				if err != nil {
+					return err
+				}
+				n, _ := res.RowsAffected()
+				rep.FileRowsPurged += int(n)
+			}
+			return tx.Commit()
+		}()
+		if err != nil {
+			return rep, err
+		}
+	}
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return rep, err
 	}
 	defer tx.Rollback()
 	now := Now()
-	for _, row := range purgeIDs {
-		// row.table is one of the two literals the query above
-		// produced, never caller input.
-		res, err := tx.Exec(`UPDATE `+row.table+`
-			SET file_name = '', content_type = '', size = 0, storage_name = '', sha256 = '', purged_at = ?
-			WHERE id = ? AND hidden_at IS NOT NULL AND purged_at IS NULL`, now, row.id)
-		if err != nil {
-			return rep, err
-		}
-		n, _ := res.RowsAffected()
-		rep.FileRowsPurged += int(n)
-	}
 	for _, l := range []struct{ table, held string }{
 		{"submission_links", heldRow(heldSubmissionRow, "submission_links")},
 		{"final_submission_links", heldRow(heldFinalRow, "final_submission_links")},
@@ -625,10 +644,10 @@ func (s *Store) PurgeHiddenItems() (PurgeReport, error) {
 	}
 	// Best-effort physical scrub of freed pages/WAL; a busy live DB may
 	// refuse VACUUM, which is reported rather than hidden.
-	if _, err := s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+	if _, err := conn.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
 		groupErrs = append(groupErrs, err)
 	}
-	if _, err := s.db.Exec(`VACUUM`); err != nil {
+	if _, err := conn.ExecContext(ctx, `VACUUM`); err != nil {
 		groupErrs = append(groupErrs, fmt.Errorf("VACUUM: %w", err))
 	}
 	return rep, errors.Join(groupErrs...)

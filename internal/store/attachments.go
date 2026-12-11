@@ -124,14 +124,14 @@ var ErrTemplateNotCurrent = errors.New("replaced attachment is not a live curren
 // one transaction — the case never shows both as current, and never
 // neither. The old row is re-read inside the transaction.
 func (s *Store) CreateTemplateReplacement(a model.Attachment, replacesID int64, reason string) (int64, model.Attachment, error) {
-	if err := s.ensureCaseWritable(a.CaseID); err != nil {
-		return 0, model.Attachment{}, err
-	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, model.Attachment{}, err
 	}
 	defer tx.Rollback()
+	if err := ensureCaseWritable(tx, a.CaseID); err != nil {
+		return 0, model.Attachment{}, err
+	}
 	old, err := scanAttachment(tx.QueryRow(attachmentSelect+` WHERE a.id = ?`, replacesID))
 	if err != nil || old.CaseID != a.CaseID || !old.IsCurrentTemplate() {
 		return 0, model.Attachment{}, ErrTemplateNotCurrent
@@ -285,16 +285,16 @@ func (s *Store) DeleteAttachment(id int64) error {
 
 // CreateAttachments registers a set in one transaction: all rows or none.
 func (s *Store) CreateAttachments(atts []model.Attachment) ([]int64, error) {
-	for _, a := range atts {
-		if err := s.ensureCaseWritable(a.CaseID); err != nil {
-			return nil, err
-		}
-	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	for _, a := range atts {
+		if err := ensureCaseWritable(tx, a.CaseID); err != nil {
+			return nil, err
+		}
+	}
 	var ids []int64
 	for _, a := range atts {
 		id, err := insertAttachment(tx, a)

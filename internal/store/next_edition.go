@@ -404,18 +404,57 @@ func uniqueIDs(ids []int64) bool {
 
 // CreateNextEditionWithChoices re-plans inside the transaction,
 // refuses a stale preview, and creates the edition with exactly
-// the chosen carry-over. Template bytes are copied before commit;
-// any failure removes the copies and rolls the case back, so a
+// the chosen carry-over. Template bytes are copied and hashed into
+// a staging directory before the transaction opens — copying and
+// fsyncing forms under the write lock would queue every submission
+// in the office behind them — and only renamed into place inside
+// it. Any failure removes the copies and rolls the case back, so a
 // half-made edition never blocks the series.
 func (s *Store) CreateNextEditionWithChoices(srcID, creatorID int64, c NextEditionChoices) (int64, error) {
-	if err := s.ensureCaseWritable(srcID); err != nil {
+	pre, err := s.planNextEditionQ(s.db, srcID, creatorID)
+	if err != nil {
 		return 0, err
+	}
+	if c.ExpectedPrint != "" && pre.Fingerprint() != c.ExpectedPrint {
+		return 0, ErrNextEditionStale
+	}
+	type staged struct{ storage, sum, path string }
+	stagedByID := map[int64]staged{}
+	stageName, err := NewStorageName()
+	if err != nil {
+		return 0, err
+	}
+	stageDir := filepath.Join(s.dir, "attachments", ".next-edition-"+stageName)
+	defer os.RemoveAll(stageDir)
+	preTemplates := map[int64]NextEditionTemplate{}
+	for _, t := range pre.Templates {
+		preTemplates[t.Attachment.ID] = t
+	}
+	for _, id := range c.TemplateIDs {
+		t, ok := preTemplates[id]
+		if !ok || t.Missing || t.Attachment.IsExternal() {
+			continue // the transaction's validation names a bad choice
+		}
+		a := t.Attachment
+		storage, err := NewStorageName()
+		if err != nil {
+			return 0, err
+		}
+		dst := filepath.Join(stageDir, storage)
+		sum, err := copyFileExclusive(s.AttachmentFilePath(srcID, a.StorageName), dst, a.Size, a.SHA256)
+		if err != nil {
+			return 0, fmt.Errorf("copy current template %q: %w", a.FileName, err)
+		}
+		stagedByID[id] = staged{storage, sum, dst}
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	if err := ensureCaseWritable(tx, srcID); err != nil {
+		return 0, err
+	}
 	var next int64
 	if err := tx.QueryRow(`SELECT COALESCE((SELECT id FROM cases WHERE previous_case_id=?),0)`, srcID).Scan(&next); err != nil {
 		return 0, err
@@ -427,7 +466,8 @@ func (s *Store) CreateNextEditionWithChoices(srcID, creatorID int64, c NextEditi
 	if err != nil {
 		return 0, err
 	}
-	if c.ExpectedPrint != "" && p.Fingerprint() != c.ExpectedPrint {
+	if p.Fingerprint() != pre.Fingerprint() ||
+		(c.ExpectedPrint != "" && p.Fingerprint() != c.ExpectedPrint) {
 		return 0, ErrNextEditionStale
 	}
 	src := p.Source
@@ -597,18 +637,20 @@ func (s *Store) CreateNextEditionWithChoices(srcID, creatorID int64, c NextEditi
 			}
 			continue
 		}
-		storage, err := NewStorageName()
-		if err != nil {
+		// The bytes were copied, hashed and verified against the
+		// recorded hash before the transaction (above); the plan
+		// fingerprint just proved the source row is still the one
+		// that was copied. Only the rename is left under the lock.
+		st, ok := stagedByID[id]
+		if !ok {
+			return fail(ErrNextEditionStale)
+		}
+		storage, sum := st.storage, st.sum
+		dst := s.AttachmentFilePath(newID, storage)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 			return fail(err)
 		}
-		dst := s.AttachmentFilePath(newID, storage)
-		// The new row records the hash of the bytes actually copied
-		// now (0023) — even when the source predates recorded hashes,
-		// whose own row stays unhashed. A source that did record one
-		// is verified against it, so damaged bytes are not carried
-		// into a fresh edition under a fresh, matching hash.
-		sum, err := copyFileExclusive(s.AttachmentFilePath(srcID, a.StorageName), dst, a.Size, a.SHA256)
-		if err != nil {
+		if err := os.Rename(st.path, dst); err != nil {
 			return fail(fmt.Errorf("copy current template %q: %w", a.FileName, err))
 		}
 		copied = append(copied, dst)

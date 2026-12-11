@@ -147,6 +147,7 @@ func TestCaseEditRecipientCandidatesAllKinds(t *testing.T) {
 	post := func(id int64, form url.Values) int {
 		form.Set("csrf_token", csrfFrom(t, editPage(id)))
 		form.Set("response_method", "file")
+		freshScreenTokens(st, "/cases/"+itoa(id)+"/edit", form)
 		resp, err := client.PostForm(f.base+"/cases/"+itoa(id)+"/edit", form)
 		if err != nil {
 			t.Fatal(err)

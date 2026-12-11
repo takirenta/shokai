@@ -1,9 +1,11 @@
 package web
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"shokai/internal/model"
+	"shokai/internal/store"
 	"strconv"
 )
 
@@ -83,11 +85,20 @@ func (srv *Server) copyPreviousAnswer(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "既存の下書きがあります。上書きする場合だけ確認欄にチェックしてください")
 		return
 	}
-	if err := srv.store.SaveDraftAnswers(data.Recipient.ID, data.PreviousAnswers); err != nil {
+	token := r.FormValue("answer_token")
+	if token == "" {
+		fail(w, 409, "回答の状況が変わっています。画面を再読み込みしてください。何も保存していません")
+		return
+	}
+	audit := store.AuditRecord{ActorID: currentUser(r).ID, Action: "recipient.answer_draft",
+		EntityType: "case", EntityID: data.Case.ID, Detail: "前回回答を下書きにコピー"}
+	if err := srv.store.SaveDraftAnswersGuarded(data.Recipient.ID, data.PreviousAnswers, token, data.Proxy, &audit); err != nil {
+		if errors.Is(err, store.ErrStaleState) || errors.Is(err, store.ErrRecipientNotEditable) {
+			fail(w, 409, "この画面を開いたあとに下書き・提出・ステータスが変わっています。何も保存していません。画面を再読み込みしてください")
+			return
+		}
 		fail(w, 500, "下書きの保存に失敗しました")
 		return
 	}
-	_ = srv.store.UpdateRecipientStatus(data.Recipient.ID, model.RecipientDrafting)
-	_ = srv.store.Audit(currentUser(r).ID, "recipient.answer_draft", "case", data.Case.ID, "前回回答を下書きにコピー")
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d/recipients/%d/answer", data.Case.ID, data.Recipient.ID), 303)
 }

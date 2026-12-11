@@ -372,7 +372,13 @@ func (srv *Server) render(w http.ResponseWriter, r *http.Request, page, title st
 // re-rendered after a validation error: the status the plain error
 // used to carry stays, the typing stays too.
 func (srv *Server) renderStatus(w http.ResponseWriter, r *http.Request, status int, page, title string, data any) {
-	users, _ := srv.store.ListUsers()
+	// .Users is read by the dev user switcher and the case list's
+	// owner filter, nowhere else; loading every account for every
+	// page was a query and hundreds of rows a render (load test).
+	var users []model.User
+	if srv.devAuth || page == "cases.html" {
+		users, _ = srv.store.ListUsers()
+	}
 	user := currentUser(r)
 	unread := 0
 	if user.ID > 0 {

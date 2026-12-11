@@ -75,6 +75,19 @@ func (srv *Server) orgWorkers(orgID int64) []int64 {
 	return ids
 }
 
+// unitsWorkers resolves many units' workers in one query, for the
+// events that address a whole case at once (issuance, a bulk
+// completion): one NotifyUsers transaction for the event, not one
+// fsynced transaction per unit.
+func (srv *Server) unitsWorkers(orgIDs []int64) []int64 {
+	ids, err := srv.store.OrgWorkerIDsFor(orgIDs)
+	if err != nil {
+		srv.logError(nil, "notification_error", fmt.Sprintf("units workers: %v", err))
+		return nil
+	}
+	return ids
+}
+
 // notifyCaseSent fans out 照会の発出： one notification per
 // recipient organization, addressed to that organization's workers.
 func (srv *Server) notifyCaseSent(c model.Case, actorID int64) {
@@ -84,9 +97,11 @@ func (srv *Server) notifyCaseSent(c model.Case, actorID int64) {
 		return
 	}
 	body := fmt.Sprintf("照会「%s」が%sから発出されました", c.Title, c.SenderOrgName)
-	for _, rec := range recipients {
-		srv.notifyUsers(srv.orgWorkers(rec.OrgID), c.ID, model.NotifyCaseSent, body, actorID)
+	orgIDs := make([]int64, len(recipients))
+	for i, rec := range recipients {
+		orgIDs[i] = rec.OrgID
 	}
+	srv.notifyUsers(srv.unitsWorkers(orgIDs), c.ID, model.NotifyCaseSent, body, actorID)
 }
 
 // notifyAnswerSubmitted fans out 回答の提出： the sender

@@ -73,6 +73,40 @@ const visibleCaseCondition = `(
 	)
 )`
 
+// The set forms of the two fragments above, for queries that
+// return many cases (the case list and board, the dashboard
+// sections, periodic prompts). The per-case form asks every case
+// in the ledger whether this unit is on it, so at 20,000 cases a
+// dashboard ran that scan once per section and a deadline
+// afternoon of sixty users queued behind it (the load test in
+// internal/web/load_deadline_test.go). These start from the
+// unit's own rows instead — sender, consolidating unit,
+// recipients, watchers, each an indexed leg — and the set is
+// exactly the per-case fragment's, drafts included: a recipient
+// leg joins back only to keep a draft's recipients out. A query
+// already narrowed to one case or one series keeps the per-case
+// form, which is two index lookups there and would only be slowed
+// by building the whole set.
+// Arguments: orgID, orgID, orgID.
+const involvedCaseSetCondition = `(c.id IN (
+	SELECT id FROM cases WHERE sender_org_id = ?
+	UNION SELECT id FROM cases WHERE owner_org_id = ?
+	UNION SELECT vr.case_id FROM case_recipients vr
+		JOIN cases vc ON vc.id = vr.case_id
+		WHERE vr.org_id = ? AND vc.status <> 'draft'
+))`
+
+// visibleCaseSetCondition is involvedCaseSetCondition plus the
+// cases the user watches. Arguments: orgID, orgID, orgID, userID.
+const visibleCaseSetCondition = `(c.id IN (
+	SELECT id FROM cases WHERE sender_org_id = ?
+	UNION SELECT id FROM cases WHERE owner_org_id = ?
+	UNION SELECT vr.case_id FROM case_recipients vr
+		JOIN cases vc ON vc.id = vr.case_id
+		WHERE vr.org_id = ? AND vc.status <> 'draft'
+	UNION SELECT case_id FROM case_watchers WHERE user_id = ?
+))`
+
 // CaseVisibleTo reports whether the case exists and is visible to
 // the given user (organization involvement or watcher, C-09).
 func (s *Store) CaseVisibleTo(caseID, orgID, userID int64) (bool, error) {

@@ -7,6 +7,7 @@
 <p class="muted">編集できるのは発出前の案件のみです。発出後は調査項目・宛先を変更できません。回答期限の変更は理由が必須で、変更履歴に残ります。</p>
 <form data-primary-form method="post" action="/cases/{{$c.ID}}/edit">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <input type="hidden" name="edit_token" value="{{.Data.EditToken}}">
   <div class="card">
     <p style="font-weight:bold; margin:14px 0 4px; font-size:14px">回答方法</p>
     <label style="font-weight:normal"><input type="radio" name="response_method" value="file" {{if not $c.IsForm}}checked{{end}}> 既存様式のファイル提出（標準）</label>

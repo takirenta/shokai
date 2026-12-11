@@ -3,6 +3,8 @@ package web
 import (
 	"context"
 	"crypto/subtle"
+	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -310,8 +312,10 @@ func loginKey(loginID string, r *http.Request) string {
 	return strings.ToLower(loginID) + "|" + host
 }
 
-// reserve counts an attempt before Argon2, under lock, so parallel
-// guesses cannot all pass a check-then-fail window. False = locked/full.
+// reserve counts an attempt under lock, so parallel guesses cannot
+// all pass a check-then-fail window. Callers take a hashing slot
+// first: a congestion refusal must never be counted here, or five
+// busy retries lock a correct password out. False = locked.
 func (l *loginLimiter) reserve(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -327,7 +331,30 @@ func (l *loginLimiter) reserve(key string) bool {
 	}
 	if !ok {
 		if len(l.attempts) >= 10000 {
-			return false
+			// Full of other keys is not this person's failure:
+			// evict the oldest entry (an unlocked one when there
+			// is one) rather than refusing every new account
+			// until the map drains. Under a flood large enough to
+			// fill it, the oldest lock is worth less than letting
+			// the office sign in.
+			victim := ""
+			var oldest time.Time
+			for k, x := range l.attempts {
+				if now.Before(x.lockedUntil) {
+					continue
+				}
+				if victim == "" || x.firstFailed.Before(oldest) {
+					victim, oldest = k, x.firstFailed
+				}
+			}
+			if victim == "" {
+				for k, x := range l.attempts {
+					if victim == "" || x.lockedUntil.Before(oldest) {
+						victim, oldest = k, x.lockedUntil
+					}
+				}
+			}
+			delete(l.attempts, victim)
 		}
 		a = &loginAttempt{firstFailed: now}
 		l.attempts[key] = a
@@ -357,6 +384,23 @@ func (l *loginLimiter) fail(key string) {
 	a.failures++
 	if a.failures >= loginMaxFailures {
 		a.lockedUntil = now.Add(loginLockDuration)
+	}
+}
+
+// refund gives back a reservation that never reached a password
+// check (a database error), so infrastructure trouble is not a
+// failed attempt either.
+func (l *loginLimiter) refund(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if a, ok := l.attempts[key]; ok {
+		a.failures--
+		if a.failures < loginMaxFailures {
+			a.lockedUntil = time.Time{}
+		}
+		if a.failures <= 0 {
+			delete(l.attempts, key)
+		}
 	}
 }
 
@@ -448,19 +492,24 @@ func (srv *Server) login(w http.ResponseWriter, r *http.Request) {
 		failLogin("ログインIDまたはパスワードが正しくありません")
 		return
 	}
-	if !srv.limiter.reserve(key) {
-		w.Header().Set("Retry-After", "600")
-		failLogin("ログイン試行が続いたため、一時的にロックされています。しばらく待ってから再度お試しください")
-		return
-	}
-	releaseArgon, ok := acquireArgon2()
+	releaseArgon, ok := acquireArgon2(r.Context())
 	if !ok {
 		fail(w, http.StatusTooManyRequests, "ログイン処理が混み合っています。少し待ってから再度お試しください")
 		return
 	}
 	defer releaseArgon()
+	if !srv.limiter.reserve(key) {
+		w.Header().Set("Retry-After", "600")
+		failLogin("ログイン試行が続いたため、一時的にロックされています。しばらく待ってから再度お試しください")
+		return
+	}
 
 	user, err := srv.store.GetUserByLoginID(loginID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		srv.limiter.refund(key)
+		fail(w, http.StatusInternalServerError, "ログイン処理に失敗しました。少し待ってから再度お試しください")
+		return
+	}
 	verified := false
 	if err == nil && !user.Disabled && user.PasswordHash != "" {
 		verified, _ = auth.VerifyPassword(password, user.PasswordHash)
@@ -538,18 +587,19 @@ func (srv *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pwKey := fmt.Sprintf("pwchange-%d|local", user.ID)
-	if !srv.limiter.reserve(pwKey) {
-		fail(w, http.StatusTooManyRequests, "試行が続いたため一時的にロックされています")
-		return
-	}
-	releaseArgon, ok := acquireArgon2()
+	releaseArgon, ok := acquireArgon2(r.Context())
 	if !ok {
 		fail(w, http.StatusTooManyRequests, "処理が混み合っています")
 		return
 	}
 	defer releaseArgon()
+	if !srv.limiter.reserve(pwKey) {
+		fail(w, http.StatusTooManyRequests, "試行が続いたため一時的にロックされています")
+		return
+	}
 	fresh, err := srv.store.GetUserAuth(user.ID)
 	if err != nil {
+		srv.limiter.refund(pwKey)
 		fail(w, http.StatusInternalServerError, "ユーザー情報の取得に失敗しました")
 		return
 	}

@@ -51,7 +51,7 @@ func (s *Store) SetCaseStatusWithReason(caseID int64, status, reason string, act
 	now := Now()
 	_, err := s.db.Exec(`UPDATE cases
 		SET status = ?, status_reason = ?, status_set_by = ?, status_set_at = ?, updated_at = ?
-		WHERE id = ?`, status, reason, by, now, now, caseID)
+		WHERE id = ? AND COALESCE(archived_at,'') = ''`, status, reason, by, now, now, caseID)
 	return err
 }
 
@@ -74,9 +74,6 @@ func (s *Store) RecipientHasResponse(recipientID int64) (bool, error) {
 // remove: a row with history leaves through 対象外 with a reason,
 // never by disappearing.
 func (s *Store) AddRecipients(caseID int64, orgIDs []int64) ([]model.Recipient, error) {
-	if err := s.ensureCaseWritable(caseID); err != nil {
-		return nil, err
-	}
 	if len(orgIDs) == 0 {
 		return nil, ErrInvalidCaseParties
 	}
@@ -85,6 +82,12 @@ func (s *Store) AddRecipients(caseID int64, orgIDs []int64) ([]model.Recipient, 
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := ensureCaseWritable(tx, caseID); err != nil {
+		return nil, err
+	}
+	if err := caseOpenQ(tx, caseID); err != nil {
+		return nil, err
+	}
 	seen := map[int64]bool{}
 	var ids []int64
 	for _, orgID := range orgIDs {
@@ -133,7 +136,7 @@ func (s *Store) SetCaseStatusWithReasonFrom(caseID int64, from, status, reason s
 		by = actorID
 	}
 	now := Now()
-	res, err := s.db.Exec(`UPDATE cases SET status=?,status_reason=?,status_set_by=?,status_set_at=?,updated_at=? WHERE id=? AND status=?`, status, reason, by, now, now, caseID, from)
+	res, err := s.db.Exec(`UPDATE cases SET status=?,status_reason=?,status_set_by=?,status_set_at=?,updated_at=? WHERE id=? AND status=? AND COALESCE(archived_at,'')=''`, status, reason, by, now, now, caseID, from)
 	if err != nil {
 		return err
 	}
@@ -147,7 +150,7 @@ func (s *Store) UpdateCaseStatusFrom(caseID int64, from, status string) error {
 	if err := s.ensureCaseWritable(caseID); err != nil {
 		return err
 	}
-	res, err := s.db.Exec(`UPDATE cases SET status=?,status_reason='',status_set_by=NULL,status_set_at=NULL,updated_at=? WHERE id=? AND status=?`, status, Now(), caseID, from)
+	res, err := s.db.Exec(`UPDATE cases SET status=?,status_reason='',status_set_by=NULL,status_set_at=NULL,updated_at=? WHERE id=? AND status=? AND COALESCE(archived_at,'')=''`, status, Now(), caseID, from)
 	if err != nil {
 		return err
 	}

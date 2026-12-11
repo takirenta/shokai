@@ -365,7 +365,7 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 		})
 	if err != nil {
 		cleanup()
-		if err == store.ErrSubmissionStale {
+		if err == store.ErrSubmissionStale || err == store.ErrRecipientNotEditable || err == store.ErrCaseArchived {
 			fail(w, http.StatusConflict, "提出状況が変わっています。画面を再読み込みしてください。何も記録していません")
 		} else if err == store.ErrFileBytesNotAllowed {
 			fail(w, http.StatusBadRequest, "この案件は既存経路で受け渡し、Shokaiには参照だけを記録します")

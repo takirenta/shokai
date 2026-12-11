@@ -77,7 +77,19 @@ type CaseBasics struct {
 
 // UpdateCaseBasics overwrites a case's scalar fields.
 func (s *Store) UpdateCaseBasics(caseID int64, b CaseBasics) error {
-	if err := s.ensureCaseWritable(caseID); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := updateCaseBasicsQ(tx, caseID, b); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func updateCaseBasicsQ(q querier, caseID int64, b CaseBasics) error {
+	if err := ensureCaseWritable(q, caseID); err != nil {
 		return err
 	}
 	var sentDate, owner, approver, internalDeadline any
@@ -93,7 +105,7 @@ func (s *Store) UpdateCaseBasics(caseID int64, b CaseBasics) error {
 	if b.ApproverUserID > 0 {
 		approver = b.ApproverUserID
 	}
-	c, err := s.GetCase(caseID)
+	c, err := scanCase(q.QueryRow(caseSelect+` WHERE c.id = ?`, caseID))
 	if err != nil {
 		return err
 	}
@@ -101,7 +113,7 @@ func (s *Store) UpdateCaseBasics(caseID int64, b CaseBasics) error {
 	if err != nil {
 		return err
 	}
-	if err := s.CheckCadenceChange(c, cadence); err != nil {
+	if err := checkCadenceChangeQ(q, c, cadence); err != nil {
 		return err
 	}
 	// A person moving the internal deadline resets its anchor; an
@@ -125,23 +137,31 @@ func (s *Store) UpdateCaseBasics(caseID int64, b CaseBasics) error {
 	if !model.ValidFileHandoff(handoff) {
 		return errors.New("invalid file handoff")
 	}
-	if err := s.CheckFileHandoffChange(c, handoff); err != nil {
+	if err := checkFileHandoffChangeQ(q, c, handoff); err != nil {
 		return err
 	}
-	if _, err := s.db.Exec(`UPDATE cases SET title = ?, description = ?, basis = ?, doc_number = ?,
+	if c.SeriesID != 0 && cadence != c.EffectiveCadence() {
+		if err := ensureSeriesWritableQ(q, c); err != nil {
+			return err
+		}
+	}
+	if _, err := q.Exec(`UPDATE cases SET title = ?, description = ?, basis = ?, doc_number = ?,
 			sent_date = ?, internal_deadline = ?, internal_deadline_anchor_day = ?, owner_user_id = ?, approver_user_id = ?, response_method = ?,
 			internal_deadline_time = ?, links_allowed = ?, file_handoff = ?, updated_at = ?
 		WHERE id = ?`,
 		b.Title, b.Description, b.Basis, b.DocNumber, sentDate, internalDeadline, anchor, owner, approver, b.ResponseMethod, internalTime, links, handoff, Now(), caseID); err != nil {
 		return err
 	}
-	return applyCadence(s.db, c, cadence)
+	return applyCadence(q, c, cadence)
 }
 
 // CheckFileHandoffChange refuses stranding stored submission or
 // final bytes. Exported so the edit handler can check before it
 // applies question or recipient changes.
 func (s *Store) CheckFileHandoffChange(c model.Case, handoff string) error {
+	return checkFileHandoffChangeQ(s.db, c, handoff)
+}
+func checkFileHandoffChangeQ(q querier, c model.Case, handoff string) error {
 	if handoff == "" {
 		handoff = c.FileHandoff
 	}
@@ -152,7 +172,7 @@ func (s *Store) CheckFileHandoffChange(c model.Case, handoff string) error {
 		return nil
 	}
 	var n int
-	if err := s.db.QueryRow(`SELECT
+	if err := q.QueryRow(`SELECT
 		(SELECT COUNT(*) FROM submission_files f JOIN submissions v ON v.id=f.submission_id
 		 JOIN case_recipients r ON r.id=v.case_recipient_id
 		 WHERE r.case_id=? AND f.storage_name<>'') +
@@ -174,7 +194,7 @@ func (s *Store) StampSentDate(caseID int64, date string) error {
 		return err
 	}
 	_, err := s.db.Exec(`UPDATE cases SET sent_date = ?
-		WHERE id = ? AND COALESCE(sent_date, '') = ''`, date, caseID)
+		WHERE id = ? AND COALESCE(sent_date, '') = '' AND COALESCE(archived_at,'') = ''`, date, caseID)
 	return err
 }
 
@@ -193,24 +213,38 @@ type QuestionEdit struct {
 // carries no answers at all (drafts included); otherwise
 // ErrQuestionHasAnswers is returned and nothing changes.
 func (s *Store) ReplaceQuestions(caseID int64, edits []QuestionEdit) error {
-	if err := s.ensureCaseWritable(caseID); err != nil {
-		return err
-	}
-	existing, err := s.ListQuestions(caseID)
-	if err != nil {
-		return err
-	}
-	keep := map[int64]bool{}
-	for _, e := range edits {
-		if e.ID > 0 {
-			keep[e.ID] = true
-		}
-	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := replaceQuestionsQ(tx, caseID, edits); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func replaceQuestionsQ(tx querier, caseID int64, edits []QuestionEdit) error {
+	if err := ensureCaseWritable(tx, caseID); err != nil {
+		return err
+	}
+	existing, err := listQuestionsQ(tx, caseID)
+	if err != nil {
+		return err
+	}
+	have := map[int64]bool{}
+	for _, old := range existing {
+		have[old.ID] = true
+	}
+	keep := map[int64]bool{}
+	for _, e := range edits {
+		if e.ID > 0 {
+			if !have[e.ID] || keep[e.ID] {
+				return ErrStaleState
+			}
+			keep[e.ID] = true
+		}
+	}
 	for _, old := range existing {
 		if keep[old.ID] {
 			continue
@@ -256,7 +290,7 @@ func (s *Store) ReplaceQuestions(caseID int64, edits []QuestionEdit) error {
 			}
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // ReplaceRecipients replaces a case's recipient organization set.
@@ -266,10 +300,22 @@ func (s *Store) ReplaceQuestions(caseID int64, edits []QuestionEdit) error {
 // editable only before 発出， R-06). New organizations are inserted
 // as not_sent.
 func (s *Store) ReplaceRecipients(caseID int64, orgIDs []int64) error {
-	if err := s.ensureCaseWritable(caseID); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
 		return err
 	}
-	caseRow, err := s.GetCase(caseID)
+	defer tx.Rollback()
+	if err := replaceRecipientsQ(tx, caseID, orgIDs); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func replaceRecipientsQ(tx querier, caseID int64, orgIDs []int64) error {
+	if err := ensureCaseWritable(tx, caseID); err != nil {
+		return err
+	}
+	caseRow, err := scanCase(tx.QueryRow(caseSelect+` WHERE c.id = ?`, caseID))
 	if err != nil {
 		return err
 	}
@@ -277,7 +323,7 @@ func (s *Store) ReplaceRecipients(caseID int64, orgIDs []int64) error {
 	if caseRow.Status == model.CaseDraft {
 		initial = model.RecipientNotSent
 	}
-	current, err := s.ListRecipients(caseID)
+	current, err := listRecipientsQ(tx, caseID)
 	if err != nil {
 		return err
 	}
@@ -292,11 +338,6 @@ func (s *Store) ReplaceRecipients(caseID int64, orgIDs []int64) error {
 			return ErrRecipientLocked
 		}
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	for _, r := range current {
 		if !want[r.OrgID] {
 			if _, err := tx.Exec(`DELETE FROM case_recipients WHERE id = ?`, r.ID); err != nil {
@@ -312,7 +353,7 @@ func (s *Store) ReplaceRecipients(caseID int64, orgIDs []int64) error {
 			}
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // --- Deadline changes (D-05) ------------------------------------------
@@ -375,14 +416,14 @@ func (s *Store) ChangeDeadline(caseID int64, newDeadline string, changedBy int64
 // ChangeDeadlineWithTime is ChangeDeadline including the stated
 // time; a time-only change is a real change with a history row.
 func (s *Store) ChangeDeadlineWithTime(caseID int64, newDeadline, newTime string, changedBy int64, reason string) (string, error) {
-	if err := s.ensureCaseWritable(caseID); err != nil {
-		return "", err
-	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
+	if err := ensureCaseWritable(tx, caseID); err != nil {
+		return "", err
+	}
 	var current, currentTime string
 	if err := tx.QueryRow(`SELECT COALESCE(deadline, ''), deadline_time FROM cases WHERE id = ?`, caseID).Scan(&current, &currentTime); err != nil {
 		return "", err
@@ -439,11 +480,24 @@ func (s *Store) ListDeadlineChanges(caseID int64) ([]model.DeadlineChange, error
 // to extend the case's deadline. At most one undecided request may
 // exist per assignment (ErrExtensionPending otherwise).
 func (s *Store) CreateExtensionRequest(caseID, recipientID, requestedBy int64, requestedDeadline, reason string) (int64, error) {
-	if err := s.ensureCaseWritable(caseID); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
 		return 0, err
 	}
+	defer tx.Rollback()
+	if err := ensureCaseWritable(tx, caseID); err != nil {
+		return 0, err
+	}
+	var belongs int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM case_recipients WHERE id=? AND case_id=?`,
+		recipientID, caseID).Scan(&belongs); err != nil {
+		return 0, err
+	}
+	if belongs != 1 {
+		return 0, ErrStaleState
+	}
 	var pending int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM extension_requests
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM extension_requests
 		WHERE case_recipient_id = ? AND status = 'requested'`, recipientID).Scan(&pending); err != nil {
 		return 0, err
 	}
@@ -454,13 +508,23 @@ func (s *Store) CreateExtensionRequest(caseID, recipientID, requestedBy int64, r
 	if requestedBy > 0 {
 		by = requestedBy
 	}
-	res, err := s.db.Exec(`INSERT INTO extension_requests
+	// The partial unique index (0027) is the guarantee; the count
+	// above, under the same write lock, is what turns it into the
+	// named error instead of a constraint message.
+	res, err := tx.Exec(`INSERT INTO extension_requests
 			(case_id, case_recipient_id, requested_by, requested_deadline, reason)
 		VALUES (?, ?, ?, ?, ?)`, caseID, recipientID, by, requestedDeadline, reason)
 	if err != nil {
 		return 0, err
 	}
-	return res.LastInsertId()
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 const extensionRequestSelect = `
@@ -519,14 +583,14 @@ func (s *Store) ListExtensionRequests(caseID int64) ([]model.ExtensionRequest, e
 // the same transaction. A request that is no longer pending returns
 // ErrExtensionDecided.
 func (s *Store) DecideExtensionRequest(id int64, approve bool, decidedBy int64, note string) (model.ExtensionRequest, error) {
-	if err := s.ensureExtensionWritable(id); err != nil {
-		return model.ExtensionRequest{}, err
-	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return model.ExtensionRequest{}, err
 	}
 	defer tx.Rollback()
+	if err := ensureRowCaseWritableQ(tx, `SELECT case_id FROM extension_requests WHERE id = ?`, id); err != nil {
+		return model.ExtensionRequest{}, err
+	}
 	var req model.ExtensionRequest
 	var decidedAt, created string
 	err = tx.QueryRow(extensionRequestSelect+` WHERE e.id = ?`, id).Scan(

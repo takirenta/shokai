@@ -116,10 +116,15 @@ type editCaseData struct {
 	OrgUsers        []model.User
 	Error           string
 	DeadlineReason  string
+	EditToken       string // store.CaseEditToken of the state shown
 }
 
 func (srv *Server) buildEditCaseData(c model.Case, recipients []model.Recipient, errMsg string) (editCaseData, error) {
 	questions, err := srv.store.ListQuestions(c.ID)
+	if err != nil {
+		return editCaseData{}, err
+	}
+	token, err := srv.store.CaseEditToken(c.ID)
 	if err != nil {
 		return editCaseData{}, err
 	}
@@ -134,6 +139,7 @@ func (srv *Server) buildEditCaseData(c model.Case, recipients []model.Recipient,
 		RecipientOrgIDs: map[int64]bool{},
 		Organizations:   orgs,
 		Error:           errMsg,
+		EditToken:       token,
 	}
 	for _, rec := range recipients {
 		data.RecipientOrgIDs[rec.OrgID] = true
@@ -226,6 +232,13 @@ func (srv *Server) editAgain(w http.ResponseWriter, r *http.Request, c model.Cas
 	users, _ := srv.store.ListUsers()
 	data.OrgUsers = orgUsersOf(users, user.OrgID)
 	data.DeadlineReason = r.FormValue("deadline_reason")
+	if _, ok := r.Form["edit_token"]; ok {
+		// Keep the token the screen was shown with: a validation
+		// error must not quietly re-base a stale screen onto
+		// somebody else's edit. The conflict path sets a fresh
+		// token explicitly, after telling the person.
+		data.EditToken = r.FormValue("edit_token")
+	}
 	v := &data.Case
 	v.Title, v.Description = r.FormValue("title"), r.FormValue("description")
 	v.Basis, v.DocNumber, v.SentDate = r.FormValue("basis"), r.FormValue("doc_number"), r.FormValue("sent_date")
@@ -419,36 +432,13 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// --- apply ---------------------------------------------------
+	// --- apply, all of it in one transaction ---------------------
+	// Questions, recipients, scalar fields, the deadline history
+	// and the audit rows commit together or not at all, against the
+	// token of the state this screen showed: another editor's save
+	// in between is a 409 with the typed values kept, never a
+	// silent overwrite or a half-applied edit.
 	oldQuestions, _ := srv.store.ListQuestions(c.ID)
-	if err := srv.store.ReplaceQuestions(c.ID, edits); err != nil {
-		if errors.Is(err, store.ErrQuestionHasAnswers) {
-			fail(w, http.StatusBadRequest, "回答（下書きを含む）が既にある調査項目は削除できません")
-			return
-		}
-		fail(w, http.StatusInternalServerError, "調査項目の保存に失敗しました")
-		return
-	}
-	{
-		if err := srv.store.ReplaceRecipients(c.ID, recipientOrgs); err != nil {
-			if errors.Is(err, store.ErrRecipientLocked) {
-				fail(w, http.StatusBadRequest, "送付済みの宛先は除外できません")
-				return
-			}
-			fail(w, http.StatusInternalServerError, "宛先の保存に失敗しました")
-			return
-		}
-	}
-	if err := srv.store.UpdateCaseBasics(c.ID, basics); err != nil {
-		if errors.Is(err, store.ErrStoredFileBytes) {
-			fail(w, http.StatusBadRequest, "提出・最終提出の実体が既にShokaiにあるため、参照標準へ戻せません（実体は削除していません）")
-		} else {
-			fail(w, http.StatusInternalServerError, "案件の保存に失敗しました")
-		}
-		return
-	}
-
-	// Audit with a before/after summary of what actually changed.
 	changes := caseBasicsDiff(srv, c, basics)
 	if questionsEdited(oldQuestions, edits) {
 		changes = append(changes, fmt.Sprintf("調査項目を更新（%d件→%d件）", len(oldQuestions), len(edits)))
@@ -456,26 +446,45 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 	if recipientsChanged(recipients, recipientOrgs) {
 		changes = append(changes, fmt.Sprintf("宛先を更新（%d件→%d件）", len(recipients), len(recipientOrgs)))
 	}
-	if len(changes) > 0 {
-		_ = srv.store.Audit(user.ID, "case.update", "case", c.ID,
-			"案件を編集："+strings.Join(changes, "；"))
+	edit := store.CaseEdit{
+		ExpectedToken: r.FormValue("edit_token"), Basics: basics, Questions: edits,
+		RecipientOrgIDs: recipientOrgs, Deadline: newDeadline, DeadlineTime: newDeadlineTime,
+		DeadlineReason: deadlineReason, ActorID: user.ID,
 	}
-
-	// A deadline change rides the D-05 path even from the edit
-	// screen: reason recorded, history row written.
+	if len(changes) > 0 {
+		edit.Audits = append(edit.Audits, store.AuditRecord{ActorID: user.ID, Action: "case.update",
+			EntityType: "case", EntityID: c.ID, Detail: "案件を編集：" + strings.Join(changes, "；")})
+	}
 	if deadlineChanged {
-		old, err := srv.store.ChangeDeadlineWithTime(c.ID, newDeadline, newDeadlineTime, user.ID, deadlineReason)
-		if err != nil && !errors.Is(err, store.ErrDeadlineUnchanged) {
-			fail(w, http.StatusInternalServerError, "期限の変更に失敗しました")
-			return
+		edit.DeadlineAudit = &store.AuditRecord{ActorID: user.ID, Action: "case.deadline_change",
+			EntityType: "case", EntityID: c.ID,
+			Detail: fmt.Sprintf("回答期限を変更：%s → %s（理由：%s）",
+				deadlineOrNone(model.DeadlineText(c.Deadline, c.DeadlineTime)),
+				deadlineOrNone(model.DeadlineText(newDeadline, newDeadlineTime)), deadlineReason)}
+	}
+	moved, err := srv.store.ApplyCaseEdit(c.ID, edit)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrStaleState):
+			if fresh, e := srv.store.CaseEditToken(c.ID); e == nil {
+				r.Form.Set("edit_token", fresh)
+			}
+			srv.editAgain(w, r, c, recipients, user, http.StatusConflict,
+				"この画面を開いたあとに、案件が変更されています。何も保存していません。入力した内容はこの画面に残してあります。別のタブで案件の現在を確認し、必要な部分だけ直してから、もう一度保存してください")
+		case errors.Is(err, store.ErrQuestionHasAnswers):
+			srv.editAgain(w, r, c, recipients, user, http.StatusBadRequest, "回答（下書きを含む）が既にある調査項目は削除できません。何も保存していません")
+		case errors.Is(err, store.ErrRecipientLocked):
+			srv.editAgain(w, r, c, recipients, user, http.StatusBadRequest, "送付済みの宛先は除外できません。何も保存していません")
+		case errors.Is(err, store.ErrStoredFileBytes):
+			srv.editAgain(w, r, c, recipients, user, http.StatusBadRequest, "提出・最終提出の実体が既にShokaiにあるため、参照標準へ戻せません（実体は削除していません）。何も保存していません")
+		default:
+			fail(w, http.StatusInternalServerError, "案件の保存に失敗しました。何も保存していません")
 		}
-		if err == nil {
-			_ = srv.store.Audit(user.ID, "case.deadline_change", "case", c.ID,
-				fmt.Sprintf("回答期限を変更：%s → %s（理由：%s）",
-					deadlineOrNone(model.DeadlineText(old, c.DeadlineTime)), deadlineOrNone(model.DeadlineText(newDeadline, newDeadlineTime)), deadlineReason))
-			updated, _ := srv.store.GetCase(c.ID)
-			srv.notifyDeadlineChanged(updated, newDeadline, deadlineReason, user.ID)
-		}
+		return
+	}
+	if moved {
+		updated, _ := srv.store.GetCase(c.ID)
+		srv.notifyDeadlineChanged(updated, newDeadline, deadlineReason, user.ID)
 	}
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", c.ID), http.StatusSeeOther)
 }

@@ -1176,6 +1176,14 @@ func (srv *Server) exportCasePackageJSON(w http.ResponseWriter, r *http.Request)
 // --- Case list CSV -----------------------------------------------------------
 
 func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
+	// A whole-ledger list plus a second visible set, built in
+	// memory: it belongs behind the same semaphore as the other
+	// large exports, not beside them unlimited.
+	release, ok := acquireHeavyExport(w)
+	if !ok {
+		return
+	}
+	defer release()
 	dir := r.URL.Query().Get("direction")
 	if dir != model.DirectionOutgoing && dir != model.DirectionIncoming {
 		dir = ""

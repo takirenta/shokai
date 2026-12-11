@@ -1,8 +1,12 @@
 package store
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"time"
 
 	"shokai/internal/model"
 )
@@ -179,28 +183,65 @@ type NewCase struct {
 func (s *Store) CreateCase(nc NewCase) (int64, error) { return s.createCase(nc, nil) }
 
 func (s *Store) createCase(nc NewCase, audit func(int64) *AuditRecord) (int64, error) {
+	id, _, err := s.createCaseOnce(nc, audit, 0, "")
+	return id, err
+}
+
+// createCaseOnce is createCase with an optional one-time creation
+// token (0027). The token row and the case commit together, so a
+// double click or a retried POST — even one that queued on the write
+// lock while the first request ran — finds the first case instead
+// of making a second. created says which request this was, so the
+// caller does not attach the files or send the notices twice.
+func (s *Store) createCaseOnce(nc NewCase, audit func(int64) *AuditRecord, actorID int64, token string) (int64, bool, error) {
 	nc, err := normalizeNewCase(nc)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer tx.Rollback()
+	hash := ""
+	if token != "" && actorID > 0 {
+		sum := sha256.Sum256([]byte(token))
+		hash = hex.EncodeToString(sum[:])
+		var existing int64
+		err := tx.QueryRow(`SELECT case_id FROM case_creation_requests WHERE user_id=? AND token_hash=?`,
+			actorID, hash).Scan(&existing)
+		if err == nil {
+			return existing, false, tx.Commit()
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return 0, false, err
+		}
+		// Request bookkeeping, not history: a form left open for a
+		// month is not a retry anybody is still making.
+		if _, err := tx.Exec(`DELETE FROM case_creation_requests WHERE created_at < ?`,
+			time.Now().UTC().AddDate(0, 0, -30).Format(time.RFC3339)); err != nil {
+			return 0, false, err
+		}
+	}
 	id, err := insertCaseQ(tx, nc)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if audit != nil {
 		if err := s.writeAudit(tx, *audit(id)); err != nil {
-			return 0, err
+			return 0, false, err
+		}
+	}
+	if hash != "" {
+		if _, err := tx.Exec(`INSERT INTO case_creation_requests (user_id, token_hash, case_id) VALUES (?,?,?)`,
+			actorID, hash, id); err != nil {
+			return 0, false, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return id, nil
+	return id, true, nil
 }
 
 func normalizeNewCase(nc NewCase) (NewCase, error) {
@@ -360,7 +401,7 @@ func (s *Store) UpdateCaseStatus(caseID int64, status string) error {
 	if err := s.ensureCaseWritable(caseID); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`UPDATE cases SET status = ?, status_reason = '', status_set_by = NULL, status_set_at = NULL, updated_at = ? WHERE id = ?`, status, Now(), caseID)
+	_, err := s.db.Exec(`UPDATE cases SET status = ?, status_reason = '', status_set_by = NULL, status_set_at = NULL, updated_at = ? WHERE id = ? AND COALESCE(archived_at,'') = ''`, status, Now(), caseID)
 	return err
 }
 
@@ -514,14 +555,14 @@ func (s *Store) AnswerRowsByRecipient(recipientID int64) ([]model.Answer, error)
 // seed data; the web answer flow goes through SaveDraftAnswers /
 // SubmitAnswers instead.
 func (s *Store) SaveAnswers(recipientID int64, values map[int64]string) error {
-	if err := s.ensureRecipientWritable(recipientID); err != nil {
-		return err
-	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := ensureRecipientWritableQ(tx, recipientID); err != nil {
+		return err
+	}
 	for qid, v := range values {
 		if _, err := tx.Exec(`INSERT INTO answers (case_recipient_id, question_id, value, updated_at)
 			VALUES (?, ?, ?, ?)
@@ -539,14 +580,30 @@ func (s *Store) SaveAnswers(recipientID int64, values map[int64]string) error {
 // recipient submits, the rest of the world keeps seeing the
 // previously submitted values (or nothing).
 func (s *Store) SaveDraftAnswers(recipientID int64, values map[int64]string) error {
-	if err := s.ensureRecipientWritable(recipientID); err != nil {
-		return err
-	}
+	return s.SaveDraftAnswersGuarded(recipientID, values, "", false, nil)
+}
+
+// SaveDraftAnswersGuarded is the web draft save: the row must still
+// be editable and, when token is set, still exactly the state the
+// screen showed (AnswerToken) — both read inside the transaction,
+// so a colleague's draft is a conflict, not a lost update. The
+// status move is conditional in the same transaction (only a sent
+// or returned row becomes 作成中; a submitted row stays submitted),
+// an incoming case leaves 未着手, and the audit row rides along.
+func (s *Store) SaveDraftAnswersGuarded(recipientID int64, values map[int64]string, token string, proxy bool, audit *AuditRecord) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := recipientEditableQ(tx, recipientID, proxy); err != nil {
+		return err
+	}
+	if token != "" {
+		if err := checkAnswerTokenQ(tx, recipientID, token); err != nil {
+			return err
+		}
+	}
 	for qid, v := range values {
 		if _, err := tx.Exec(`INSERT INTO answers (case_recipient_id, question_id, value, draft_value, updated_at)
 			VALUES (?, ?, '', ?, ?)
@@ -554,6 +611,19 @@ func (s *Store) SaveDraftAnswers(recipientID int64, values map[int64]string) err
 			DO UPDATE SET draft_value = excluded.draft_value, updated_at = excluded.updated_at`,
 			recipientID, qid, v, Now()); err != nil {
 			return fmt.Errorf("save draft answer: %w", err)
+		}
+	}
+	if _, err := tx.Exec(`UPDATE case_recipients SET status=?,status_reason='',status_set_by=NULL,status_set_at=NULL,updated_at=?
+		WHERE id=? AND status IN (?,?)`, model.RecipientDrafting, Now(), recipientID,
+		model.RecipientSent, model.RecipientReturned); err != nil {
+		return err
+	}
+	if err := startIncomingCaseTx(tx, recipientID); err != nil {
+		return err
+	}
+	if audit != nil {
+		if err := s.writeAudit(tx, *audit); err != nil {
+			return err
 		}
 	}
 	return tx.Commit()

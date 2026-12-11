@@ -128,7 +128,7 @@ func (s *Store) SetCaseOwner(caseID, userID int64) error {
 		}
 		v = userID
 	}
-	_, err = s.db.Exec(`UPDATE cases SET owner_user_id = ?, updated_at = ? WHERE id = ?`,
+	_, err = s.db.Exec(`UPDATE cases SET owner_user_id = ?, updated_at = ? WHERE id = ? AND COALESCE(archived_at,'') = ''`,
 		v, Now(), caseID)
 	return err
 }

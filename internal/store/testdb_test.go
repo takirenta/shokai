@@ -87,10 +87,12 @@ func newTestStore(t *testing.T) *Store {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	// The store holds a single connection, so the pragma applies to
-	// every statement this store runs. WAL is kept on purpose:
+	// The pool is held to a single connection here, so the pragma
+	// applies to every statement this store runs; a test that wants
+	// the production pool uses Open. WAL is kept on purpose:
 	// journal_mode=MEMORY would change checkpoint and concurrent
 	// reader behaviour that ordinary tests may rely on.
+	st.db.SetMaxOpenConns(1)
 	if _, err := st.db.Exec(`PRAGMA synchronous=OFF`); err != nil {
 		t.Fatal(err)
 	}

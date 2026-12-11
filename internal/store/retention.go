@@ -90,15 +90,19 @@ func (s *Store) ensureCaseWritable(caseID int64) error {
 // ensureExtensionWritable resolve the row's case first. A missing
 // row is again the caller's own error to make.
 func (s *Store) ensureRowCaseWritable(query string, id int64) error {
+	return ensureRowCaseWritableQ(s.db, query, id)
+}
+
+func ensureRowCaseWritableQ(q querier, query string, id int64) error {
 	var caseID int64
-	err := s.db.QueryRow(query, id).Scan(&caseID)
+	err := q.QueryRow(query, id).Scan(&caseID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return s.ensureCaseWritable(caseID)
+	return ensureCaseWritable(q, caseID)
 }
 
 func ensureRecipientWritableQ(q querier, recipientID int64) error {
@@ -129,15 +133,17 @@ func (s *Store) ensureExtensionWritable(extensionID int64) error {
 // series (cadence, edition linking) when any edition of it is
 // archived: the archived edition must not change, and quietly
 // leaving it on the old cadence would make the series lie.
-func (s *Store) ensureSeriesWritable(c model.Case) error {
-	if c.IsArchived() {
-		return ErrCaseArchived
+func (s *Store) ensureSeriesWritable(c model.Case) error { return ensureSeriesWritableQ(s.db, c) }
+
+func ensureSeriesWritableQ(q querier, c model.Case) error {
+	if err := ensureCaseWritable(q, c.ID); err != nil {
+		return err
 	}
 	if c.SeriesID == 0 {
 		return nil
 	}
 	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM cases WHERE series_id = ? AND archived_at IS NOT NULL`,
+	if err := q.QueryRow(`SELECT COUNT(*) FROM cases WHERE series_id = ? AND archived_at IS NOT NULL`,
 		c.SeriesID).Scan(&n); err != nil {
 		return err
 	}
