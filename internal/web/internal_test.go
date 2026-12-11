@@ -57,7 +57,7 @@ func TestInternalDemoFlows(t *testing.T) {
 	// The seed holds only the two origins. A legacy
 	// external-outgoing record is pre-existing data, inserted
 	// directly, and must stay visible and finishable.
-	ownerOrg, _ := st.GetOrganizationByCode("env-planning")
+	ownerOrg, _ := st.GetOrganizationByCode("general-affairs")
 	cityOrg, err := st.CreateOrganizationFull(model.Organization{Name: "みどり市", Code: "midori-city", Kind: "external", Active: true})
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +69,7 @@ func TestInternalDemoFlows(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, body := get(t, y, ts.URL+"/cases/new?kind=internal")
-	if !strings.Contains(body, "環境部／廃棄物対策課") || strings.Contains(body, "環境省</label>") {
+	if !strings.Contains(body, "総務部／財政課") || strings.Contains(body, "あおぞら県</label>") {
 		t.Fatal("internal choices")
 	}
 	_, body = get(t, y, ts.URL+"/cases/new?kind=external_incoming")
@@ -101,7 +101,7 @@ func TestInternalDemoFlows(t *testing.T) {
 	}
 	var waste model.Recipient
 	for _, r := range recs {
-		if strings.Contains(r.OrgName, "廃棄物") {
+		if strings.Contains(r.OrgName, "財政") {
 			waste = r
 		}
 	}
@@ -156,7 +156,7 @@ func TestInternalDemoFlows(t *testing.T) {
 	if code, _ := post(v, fmt.Sprintf("/cases/%d/status", ext.ID), url.Values{"status": {"closed"}}); code != 403 {
 		t.Fatalf("viewer %d", code)
 	}
-	moe, _ := st.GetOrganizationByCode("moe")
+	moe, _ := st.GetOrganizationByCode("prefecture")
 	_, body = post(y, "/admin/users", url.Values{"org_id": {itoa(moe.ID)}, "name": {"外部"}, "email": {"ext@x.jp"}, "role": {"staff"}})
 	if !strings.Contains(body, "所属部署を選択") && !strings.Contains(body, "所属組織を選択") {
 		t.Fatal("external account accepted")

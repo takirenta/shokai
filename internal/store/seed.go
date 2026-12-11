@@ -80,7 +80,7 @@ func seedReference(route, doc, location, name, body string) model.ExternalFileRe
 		FileName: name, Size: int64(len(body)), SHA256: hex.EncodeToString(sum[:])}
 }
 
-// seedGovernment inserts one prefectural office: an internal
+// seedGovernment inserts one fictional city hall, あおぞら市役所: an internal
 // 部門・課・チーム tree, the external origin of its external-origin
 // cases, and internal-consolidation cases of both origins. Nobody
 // outside logs in or is an assignee; the external master exists
@@ -96,11 +96,11 @@ func (s *Store) seedGovernment() (bool, error) {
 		code, name, kind, parent string
 		order                    int
 	}{
-		{"env", "環境部", "internal", "", 10}, {"env-policy", "環境政策課", "internal", "env", 10},
-		{"env-planning", "企画係", "internal", "env-policy", 10}, {"waste", "廃棄物対策課", "internal", "env", 20},
-		{"general", "総務部", "internal", "", 20}, {"personnel", "人事課", "internal", "general", 10},
-		{"agri", "農林水産部", "internal", "", 30}, {"food", "食の安全・地産地消課", "internal", "agri", 10},
-		{"moe", "環境省", "external", "", 10},
+		{"city", "あおぞら市役所", "internal", "", 10}, {"general-dept", "総務部", "internal", "city", 10},
+		{"general-affairs", "総務課", "internal", "general-dept", 10}, {"finance", "財政課", "internal", "general-dept", 20},
+		{"personnel", "人事課", "internal", "general-dept", 30}, {"planning-dept", "企画部", "internal", "city", 20},
+		{"info-policy", "情報政策課", "internal", "planning-dept", 10}, {"citizen-dept", "市民部", "internal", "city", 30},
+		{"prefecture", "あおぞら県", "external", "", 10},
 	} {
 		if err := addOrg(o.code, o.name, o.kind, o.parent, o.order); err != nil {
 			return false, err
@@ -112,10 +112,10 @@ func (s *Store) seedGovernment() (bool, error) {
 	}
 	users := map[string]int64{}
 	for _, u := range []struct{ org, name, mail, role string }{
-		{"env-planning", "山田 太郎", "yamada@aozora-city.example.com", model.RoleAdmin},
-		{"env-planning", "佐藤 花子", "sato@aozora-city.example.com", model.RoleStaff},
-		{"waste", "鈴木 一郎", "suzuki@aozora-city.example.com", model.RoleStaff},
-		{"food", "高橋 美咲", "takahashi@aozora-city.example.com", model.RoleStaff},
+		{"general-affairs", "山田 太郎", "yamada@aozora-city.example.com", model.RoleAdmin},
+		{"general-affairs", "佐藤 花子", "sato@aozora-city.example.com", model.RoleStaff},
+		{"finance", "鈴木 一郎", "suzuki@aozora-city.example.com", model.RoleStaff},
+		{"info-policy", "高橋 美咲", "takahashi@aozora-city.example.com", model.RoleStaff},
 		{"personnel", "田中 健", "tanaka@aozora-city.example.com", model.RoleStaff},
 	} {
 		id, err := s.CreateUser(ids[u.org], u.name, u.mail, u.role, hash, false)
@@ -124,57 +124,57 @@ func (s *Store) seedGovernment() (bool, error) {
 		}
 		users[u.mail] = id
 	}
-	owner := ids["env-planning"]
+	owner := ids["general-affairs"]
 	yamada := users["yamada@aozora-city.example.com"]
-	case1, err := s.CreateCase(NewCase{Kind: model.CaseKindInternal, Title: "令和8年度 組織内食品ロス削減取組状況調査",
-		Description: "既存の様式で関係部署の昨年度実績と今年度計画を回収します。ファイルは決裁システム等で受け渡し、Shokaiには文書番号・ハッシュ等の参照を記録します。", SenderOrgID: owner, OwnerOrgID: owner,
+	case1, err := s.CreateCase(NewCase{Kind: model.CaseKindInternal, Title: "令和8年度 庁内業務量調査",
+		Description: "架空のあおぞら市役所で、既存の様式により関係部署の昨年度実績と今年度計画を回収します。ファイルは決裁システム等で受け渡し、Shokaiには文書番号・ハッシュ等の参照を記録します。", SenderOrgID: owner, OwnerOrgID: owner,
 		OwnerUserID: yamada, Deadline: seedDate(14), Status: model.CaseSent, ResponseMethod: model.ResponseFile, Cadence: model.CadenceAnnual,
-		RecipientOrg: []int64{ids["waste"], ids["food"], ids["personnel"]}})
+		RecipientOrg: []int64{ids["finance"], ids["info-policy"], ids["personnel"]}})
 	if err != nil {
 		return false, fmt.Errorf("seed internal: %w", err)
 	}
 	recs, _ := s.ListRecipients(case1)
 	for _, r := range recs {
-		if r.OrgID == ids["waste"] {
+		if r.OrgID == ids["finance"] {
 			_ = s.AssignRecipientUser(r.ID, users["suzuki@aozora-city.example.com"])
 		}
 	}
-	tmplRef := seedReference(model.ReferenceSharedFolder, "", `\\fileserver\環境部\食品ロス調査\様式.xlsx`, "食品ロス削減取組状況調査_様式.xlsx", "demo template")
+	tmplRef := seedReference(model.ReferenceSharedFolder, "", `\\fileserver\総務部\庁内業務量調査\様式.xlsx`, "庁内業務量調査_様式.xlsx", "demo template")
 	_, _ = s.CreateAttachment(model.Attachment{CaseID: case1, FileName: tmplRef.FileName, Size: tmplRef.Size, SHA256: tmplRef.SHA256, UploadedBy: yamada, Kind: model.AttachmentTemplate, TemplateState: model.TemplateCurrent, Route: tmplRef.Route, Location: tmplRef.Location})
 	for _, rec := range recs {
 		switch rec.OrgID {
-		case ids["waste"]:
-			ref := seedReference(model.ReferenceApprovalSystem, "デモ決裁-食品ロス-1", "", "廃棄物対策課_回答.xlsx", "demo waste answer")
+		case ids["finance"]:
+			ref := seedReference(model.ReferenceApprovalSystem, "デモ決裁-業務量-1", "", "財政課_回答.xlsx", "demo finance answer")
 			_, _ = s.CreateSubmission(rec.ID, users["suzuki@aozora-city.example.com"], "決裁システムで提出済み（デモ）", false, nil, []model.SubmissionLink{{ExternalFileReference: ref}})
-		case ids["food"]:
-			ref := seedReference(model.ReferenceSharedFolder, "", `\\fileserver\環境部\食品ロス調査\食の安全・地産地消課.xlsx`, "食の安全・地産地消課.xlsx", "demo food answer")
+		case ids["info-policy"]:
+			ref := seedReference(model.ReferenceSharedFolder, "", `\\fileserver\総務部\庁内業務量調査\情報政策課.xlsx`, "情報政策課.xlsx", "demo info answer")
 			_, _ = s.CreateSubmission(rec.ID, users["takahashi@aozora-city.example.com"], "共有フォルダで提出済み（デモ）", false, nil, []model.SubmissionLink{{ExternalFileReference: ref}})
 		}
 	}
-	case2, err := s.CreateCase(NewCase{Kind: model.CaseKindExternalIncoming, Title: "地域循環共生圏の取組状況について（照会）",
-		Description: "環境省からの照会。原本の所在を記録し、関係部署で分担して企画係が取りまとめます。",
-		SenderOrgID: ids["moe"], OwnerOrgID: owner, OwnerUserID: yamada, Deadline: seedDate(10), InternalDeadline: seedDate(5),
-		Status: model.CaseInProgress, Questions: []model.Question{{Label: "担当分野の取組件数", Type: model.QuestionNumber, Required: true, DecimalPlaces: 0}, {Label: "代表的な取組の概要", Type: model.QuestionFree}},
-		RecipientOrg: []int64{owner, ids["waste"], ids["food"]}})
+	case2, err := s.CreateCase(NewCase{Kind: model.CaseKindExternalIncoming, Title: "自治体DX推進状況について（照会）",
+		Description: "あおぞら県からの照会。原本の所在を記録し、関係部署で分担して総務課が取りまとめます。",
+		SenderOrgID: ids["prefecture"], OwnerOrgID: owner, OwnerUserID: yamada, Deadline: seedDate(10), InternalDeadline: seedDate(5),
+		Status: model.CaseInProgress, Questions: []model.Question{{Label: "オンライン手続の件数", Type: model.QuestionNumber, Required: true, DecimalPlaces: 0}, {Label: "代表的な取組の概要", Type: model.QuestionFree}},
+		RecipientOrg: []int64{owner, ids["finance"], ids["info-policy"]}})
 	if err != nil {
 		return false, err
 	}
-	// External origin, file method: the ministry's inquiry is
+	// External origin, file method: the prefecture's inquiry is
 	// registered by the consolidating unit, internal units submit
 	// their shares over existing routes, and the final submission
-	// back to the ministry will be recorded here when it is sent.
-	case3, err := s.CreateCase(NewCase{Kind: model.CaseKindExternalIncoming, Title: "環境省 食品ロス削減取組状況調査（県内取りまとめ）",
-		Description: "環境省からの照会を企画係が登録し、関係部署で分担します。各部署の提出は決裁システム等の既存経路で受け渡して参照を記録し、環境省への最終提出も既存経路で送ってここに記録します。",
-		SenderOrgID: ids["moe"], OwnerOrgID: owner, OwnerUserID: yamada, Deadline: seedDate(21), InternalDeadline: seedDate(14),
+	// back to the prefecture will be recorded here when it is sent.
+	case3, err := s.CreateCase(NewCase{Kind: model.CaseKindExternalIncoming, Title: "あおぞら県 行政手続オンライン化状況調査（庁内取りまとめ）",
+		Description: "あおぞら県からの照会を総務課が登録し、関係部署で分担します。各部署の提出は決裁システム等の既存経路で受け渡して参照を記録し、あおぞら県への最終提出も既存経路で送ってここに記録します。",
+		SenderOrgID: ids["prefecture"], OwnerOrgID: owner, OwnerUserID: yamada, Deadline: seedDate(21), InternalDeadline: seedDate(14),
 		Status: model.CaseInProgress, ResponseMethod: model.ResponseFile, Cadence: model.CadenceAnnual,
-		RecipientOrg: []int64{owner, ids["waste"], ids["food"]}})
+		RecipientOrg: []int64{owner, ids["finance"], ids["info-policy"]}})
 	if err != nil {
 		return false, err
 	}
 	if recs3, _ := s.ListRecipients(case3); true {
 		for _, rec := range recs3 {
-			if rec.OrgID == ids["waste"] {
-				ref := seedReference(model.ReferenceApprovalSystem, "デモ決裁-食品ロス県内-1", "", "廃棄物対策課_回答.xlsx", "demo waste consolidation answer")
+			if rec.OrgID == ids["finance"] {
+				ref := seedReference(model.ReferenceApprovalSystem, "デモ決裁-オンライン化-1", "", "財政課_回答.xlsx", "demo finance consolidation answer")
 				_, _ = s.CreateSubmission(rec.ID, users["suzuki@aozora-city.example.com"], "決裁システムで提出済み（デモ）", false, nil, []model.SubmissionLink{{ExternalFileReference: ref}})
 			}
 		}
@@ -183,7 +183,7 @@ func (s *Store) seedGovernment() (bool, error) {
 		Description: "項目が少ない定型数値のため画面入力を使う例。下書き。", SenderOrgID: owner, OwnerOrgID: owner,
 		OwnerUserID: yamada, Deadline: seedDate(30), Status: model.CaseDraft,
 		Questions:    []model.Question{{Label: "会議資料の電子化率", Type: model.QuestionNumber, Unit: "％", DecimalPlaces: 1, MinValue: "0", MaxValue: "100"}},
-		RecipientOrg: []int64{ids["waste"], ids["personnel"]}})
+		RecipientOrg: []int64{ids["finance"], ids["personnel"]}})
 	_ = s.Audit(yamada, "case.create", "case", case1, "起点：組織内の案件を作成（シードデータ）")
 	_ = s.Audit(yamada, "case.create", "case", case2, "起点：外部の案件を登録（シードデータ）")
 	_ = s.Audit(yamada, "case.create", "case", case3, "起点：外部の案件を登録（シードデータ）")

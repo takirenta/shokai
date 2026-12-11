@@ -163,7 +163,7 @@ type Organization struct {
 	ParentID  int64
 	SortOrder int
 	Active    bool
-	Path      string // e.g. 環境部／環境政策課／企画係
+	Path      string // e.g. 総務部／総務課
 	CreatedAt time.Time
 
 	// One recorded contact set (migration 0017), external

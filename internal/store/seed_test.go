@@ -252,8 +252,8 @@ func TestSeedGovernmentStaysTheDefault(t *testing.T) {
 	if len(cases) != 4 {
 		t.Fatalf("government demo cases = %d, want 4", len(cases))
 	}
-	seedCaseByTitle(t, cases, "組織内食品ロス削減取組状況調査")
-	seedCaseByTitle(t, cases, "環境省 食品ロス削減取組状況調査（県内取りまとめ）")
+	seedCaseByTitle(t, cases, "庁内業務量調査")
+	seedCaseByTitle(t, cases, "あおぞら県 行政手続オンライン化状況調査（庁内取りまとめ）")
 	if inserted, err := st.SeedDemo(DemoCompany); err != nil || inserted {
 		t.Errorf("company seed over government data = %v, %v", inserted, err)
 	}
