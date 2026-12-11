@@ -54,6 +54,12 @@
   <input type="date" name="to" value="{{.Data.Filter.DeadlineTo}}"> まで
   <label><input type="checkbox" name="undated" value="1" {{if .Data.Filter.IncludeUndated}}checked{{end}}> 期間を指定したとき、期限のない案件も含む</label>
   <label><input type="checkbox" name="open" value="1" {{if .Data.Filter.OpenOnly}}checked{{end}}> 終了していない案件だけ（下書きを含み、締切・完了／提出済／中止・無効を除く）</label>
+  <label>アーカイブ</label>
+  <select name="archived">
+    <option value="" {{if eq .Data.Filter.Archived ""}}selected{{end}}>通常（アーカイブ済みを除く）</option>
+    <option value="only" {{if eq .Data.Filter.Archived "only"}}selected{{end}}>アーカイブ済みだけ</option>
+    <option value="all" {{if eq .Data.Filter.Archived "all"}}selected{{end}}>すべて（アーカイブ済みを含む）</option>
+  </select>
   <label><input type="checkbox" name="review" value="1" {{if .Data.Filter.Review}}checked{{end}}> 確認待ち・承認手続き中のみ</label>
   {{if .Data.Filter.Direction}}<input type="hidden" name="direction" value="{{.Data.Filter.Direction}}">{{end}}
   {{if .Data.Filter.Waiting}}<input type="hidden" name="waiting" value="1">{{end}}
@@ -94,6 +100,7 @@
     <input type="hidden" name="status" value="{{.Data.Filter.Status}}">
     <input type="hidden" name="owner" value="{{if .Data.Filter.OwnerUserID}}{{.Data.Filter.OwnerUserID}}{{end}}">
     <input type="hidden" name="deadline" value="{{.Data.Filter.Deadline}}">
+    <input type="hidden" name="archived" value="{{.Data.Filter.Archived}}">
     {{if .Data.Filter.Review}}<input type="hidden" name="review" value="1">{{end}}
     {{if .Data.Filter.Direction}}<input type="hidden" name="direction" value="{{.Data.Filter.Direction}}">{{end}}
     {{if .Data.Filter.OpenOnly}}<input type="hidden" name="open" value="1">{{end}}
@@ -129,7 +136,7 @@
   <tr>
     <td><span class="badge">{{.KindLabel}}</span> <span class="badge">{{.ResponseMethodLabel}}</span></td>
     <td><span class="uid">{{.UID}}</span></td>
-    <td><a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a>{{if .IsPeriodic}} <span class="badge">定期・{{.CadenceLabel}}</span>{{end}}</td>
+    <td><a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a>{{if .IsPeriodic}} <span class="badge">定期・{{.CadenceLabel}}</span>{{end}}{{if .IsArchived}} <span class="badge">アーカイブ済み</span>{{end}}{{if .HasHold}} <span class="badge returned">{{.HoldLabel}}</span>{{end}}</td>
     <td>{{if .DocNumber}}{{.DocNumber}}{{else}}－{{end}}</td>
     <td>{{.SenderOrgName}}<br><span class="muted">取りまとめ：{{.OwnerOrgName}}</span></td>
     <td>{{if .InternalDeadline}}組織内 {{.InternalDeadlineText}}<br>{{end}}{{if .Deadline}}{{.DeadlineText}}{{else}}－{{end}}</td>

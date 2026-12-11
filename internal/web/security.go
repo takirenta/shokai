@@ -44,6 +44,8 @@ func (w safeCSVWriter) Flush()                   { w.w.Flush() }
 
 // sanitizeAuditEntry is the common-audience view. Private extension
 // reasons/memos live only in the extension record for consolidator
+// (a hold's reason likewise stays in the raw row and the
+// consolidating unit's case page, never common history);
 // and requesting unit; linked-case IDs/titles and deleted-file
 // names (including legacy audit text) never ride common history.
 func sanitizeAuditEntry(e model.AuditEntry, deletedNames []string) model.AuditEntry {
@@ -62,6 +64,12 @@ func sanitizeAuditEntry(e model.AuditEntry, deletedNames []string) model.AuditEn
 		return e
 	case "case.periodic_link":
 		e.Detail = "前回分と結び付けられました"
+		return e
+	case "case.hold_place":
+		e.Detail = "法務・事務ホールドが設定されました"
+		return e
+	case "case.hold_release":
+		e.Detail = "法務・事務ホールドが解除されました"
 		return e
 	case "attachment.delete":
 		e.Detail = "添付ファイルが削除されました"

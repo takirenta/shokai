@@ -1,7 +1,6 @@
 package store
 
 import (
-	"database/sql"
 	"fmt"
 )
 
@@ -100,7 +99,7 @@ func searchIndexCounts(db rowQuerier) ([]SearchIndexCount, error) {
 // the query re-checks every candidate against the ledger and the
 // viewer's visibility, so a wrong index loses results, it does not
 // invent or expose them.
-func checkSearchIndex(db *sql.DB, report *CheckReport) {
+func checkSearchIndex(db querier, report *CheckReport) {
 	applied := false
 	for _, v := range report.Migrations.Applied {
 		applied = applied || v == searchIndexMigration

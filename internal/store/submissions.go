@@ -39,12 +39,24 @@ func (s *Store) CreateSubmission(recipientID, submittedBy int64, note string, pr
 // files arrive here with the previous version's storage name and
 // hash, so no bytes are written for them at all.
 func (s *Store) CreateSubmissionRecord(recipientID, submittedBy int64, note string, proxy bool, receivedAt time.Time, receivedMethod string, files []model.SubmissionFile, links []model.SubmissionLink) (model.Submission, error) {
-	return s.createSubmissionRecord(recipientID, submittedBy, note, proxy, receivedAt, receivedMethod, files, links, nil)
+	return s.createSubmissionRecord(recipientID, submittedBy, note, proxy, receivedAt, receivedMethod, files, links, nil, nil)
 }
 func (s *Store) CreateSubmissionRecordGuarded(recipientID, submittedBy int64, note string, proxy bool, receivedAt time.Time, receivedMethod string, files []model.SubmissionFile, links []model.SubmissionLink, guard SubmissionGuard) (model.Submission, error) {
-	return s.createSubmissionRecord(recipientID, submittedBy, note, proxy, receivedAt, receivedMethod, files, links, &guard)
+	return s.createSubmissionRecord(recipientID, submittedBy, note, proxy, receivedAt, receivedMethod, files, links, &guard, nil)
 }
-func (s *Store) createSubmissionRecord(recipientID, submittedBy int64, note string, proxy bool, receivedAt time.Time, receivedMethod string, files []model.SubmissionFile, links []model.SubmissionLink, guard *SubmissionGuard) (model.Submission, error) {
+
+// CreateSubmissionRecordGuardedAudited also moves an incoming case
+// still 未着手 to 作成中 and inserts the audit row audit composes
+// from the fixed version, all in the submission's transaction: an
+// audit failure records no version (the caller removes any uploaded
+// exception bytes, as on every error here).
+func (s *Store) CreateSubmissionRecordGuardedAudited(recipientID, submittedBy int64, note string, proxy bool, receivedAt time.Time, receivedMethod string, files []model.SubmissionFile, links []model.SubmissionLink, guard SubmissionGuard, audit func(model.Submission) AuditRecord) (model.Submission, error) {
+	return s.createSubmissionRecord(recipientID, submittedBy, note, proxy, receivedAt, receivedMethod, files, links, &guard, audit)
+}
+func (s *Store) createSubmissionRecord(recipientID, submittedBy int64, note string, proxy bool, receivedAt time.Time, receivedMethod string, files []model.SubmissionFile, links []model.SubmissionLink, guard *SubmissionGuard, audit func(model.Submission) AuditRecord) (model.Submission, error) {
+	if err := s.ensureRecipientWritable(recipientID); err != nil {
+		return model.Submission{}, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return model.Submission{}, err
@@ -74,6 +86,14 @@ func (s *Store) createSubmissionRecord(recipientID, submittedBy int64, note stri
 	if err != nil {
 		return model.Submission{}, err
 	}
+	if audit != nil {
+		if err := startIncomingCaseTx(tx, recipientID); err != nil {
+			return model.Submission{}, err
+		}
+		if err := s.writeAudit(tx, audit(sub)); err != nil {
+			return model.Submission{}, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return model.Submission{}, err
 	}
@@ -84,6 +104,9 @@ func (s *Store) createSubmissionRecord(recipientID, submittedBy int64, note stri
 // transaction, so bulk reference recording can fix many versions,
 // their audit rows and their notifications in one transaction.
 func createSubmissionTx(tx querier, recipientID, submittedBy int64, note string, proxy bool, receivedAt time.Time, receivedMethod string, files []model.SubmissionFile, links []model.SubmissionLink) (model.Submission, error) {
+	if err := ensureRecipientWritableQ(tx, recipientID); err != nil {
+		return model.Submission{}, err
+	}
 	if len(files) == 0 && len(links) == 0 {
 		return model.Submission{}, ErrEmptySubmission
 	}

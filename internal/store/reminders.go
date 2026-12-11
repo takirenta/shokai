@@ -23,6 +23,9 @@ type ReminderStat struct {
 // AddReminder records one reminder against a recipient assignment
 // and returns the new reminder ID.
 func (s *Store) AddReminder(assignmentID, remindedBy int64, method, note string) (int64, error) {
+	if err := s.ensureRecipientWritable(assignmentID); err != nil {
+		return 0, err
+	}
 	var by any
 	if remindedBy > 0 {
 		by = remindedBy
@@ -80,7 +83,7 @@ func (s *Store) ListReminderTargets(orgID int64, untilDate string) ([]model.Remi
 		JOIN case_recipients r ON r.case_id = c.id
 		LEFT JOIN organizations o ON o.id = r.org_id
 		LEFT JOIN users u ON u.id = r.assigned_user_id
-		WHERE c.owner_org_id = ? AND c.status NOT IN ('draft','closed','answered','cancelled')
+		WHERE c.archived_at IS NULL AND c.owner_org_id = ? AND c.status NOT IN ('draft','closed','answered','cancelled')
 		  AND r.status IN ('sent', 'drafting', 'returned')
 		  AND (CASE WHEN r.deadline_override<>'' THEN r.deadline_override ELSE (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) END) != '' AND (CASE WHEN r.deadline_override<>'' THEN r.deadline_override ELSE (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) END) <= ?
 		ORDER BY (CASE WHEN r.deadline_override<>'' THEN r.deadline_override ELSE (CASE WHEN c.kind='external_incoming' AND COALESCE(c.internal_deadline,'')<>'' THEN c.internal_deadline ELSE COALESCE(c.deadline,'') END) END) ASC, r.id ASC`, orgID, untilDate)

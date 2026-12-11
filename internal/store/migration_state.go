@@ -1,7 +1,6 @@
 package store
 
 import (
-	"database/sql"
 	"fmt"
 	"sort"
 	"strconv"
@@ -80,7 +79,7 @@ func migrationNumber(name string) int {
 	return n
 }
 
-func tableExists(db *sql.DB, name string) (bool, error) {
+func tableExists(db querier, name string) (bool, error) {
 	var n int
 	err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, name).Scan(&n)
 	return n > 0, err
@@ -88,7 +87,7 @@ func tableExists(db *sql.DB, name string) (bool, error) {
 
 // migrationStateOf reads the state without writing anything: no
 // schema_migrations table is created for a database that lacks one.
-func migrationStateOf(db *sql.DB) (MigrationState, error) {
+func migrationStateOf(db querier) (MigrationState, error) {
 	known, err := knownMigrations()
 	if err != nil {
 		return MigrationState{}, err

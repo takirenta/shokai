@@ -427,7 +427,7 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "不正な定期区分です")
 		return
 	}
-	caseID, err := srv.store.CreateCase(store.NewCase{
+	caseID, err := srv.store.CreateCaseAudited(store.NewCase{
 		Direction: direction, Kind: kind, OwnerOrgID: user.OrgID,
 		Title:       title,
 		Description: strings.TrimSpace(r.FormValue("description")),
@@ -445,13 +445,11 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		SentDate:       sentDate,
 		ApproverUserID: approverID,
 		Cadence:        r.FormValue("cadence"), ResponseMethod: responseMethod,
-	})
+	}, user.ID, fmt.Sprintf("%s案件「%s」を作成", model.CaseKindLabel(kind), title))
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "案件の作成に失敗しました")
 		return
 	}
-	_ = srv.store.Audit(user.ID, "case.create", "case", caseID,
-		fmt.Sprintf("%s案件「%s」を作成", model.CaseKindLabel(kind), title))
 	if err := srv.attachCreatedCaseReferences(caseID, user.ID, createdAttachmentKind(r), attachmentRefs); err != nil {
 		fail(w, http.StatusInternalServerError,
 			fmt.Sprintf("案件は作成されました（/cases/%d）が、様式・原本の外部参照の登録に失敗しました：%s。案件詳細から登録し直してください", caseID, err.Error()))
@@ -652,6 +650,10 @@ type caseDetailData struct {
 	FinalSubmissions []finalSubmissionView
 	FormSubmissions  map[int64][]model.FormSubmission
 	NowLocal         string
+	// CanManageRetention is staff/admin of the consolidating unit
+	// (0026), kept separate because CanManageCase goes false on an
+	// archived case while retention controls must stay.
+	CanManageRetention bool
 }
 
 func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
@@ -943,6 +945,21 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 	sort.SliceStable(data.Activity, func(i, j int) bool {
 		return data.Activity[i].Time.Before(data.Activity[j].Time)
 	})
+	data.CanManageRetention = hasRole(user, model.RoleAdmin, model.RoleStaff) && caseOwnedByOrg(c, nil, user.OrgID)
+	if c.IsArchived() {
+		// Read-only on the page too, not only at the POST gate
+		// (retention.go): no form is offered that the server would
+		// refuse. Duplicate and the exports stay.
+		data.CanManageCase, data.CanWork, data.CanUpload = false, false, false
+		data.CanEdit, data.CanChangeDeadline = false, false
+		data.CanManagePeriodic, data.CanManageWatchers = false, false
+		data.Handoff, data.RecipientCandidates, data.LinkCandidates = nil, nil, nil
+		data.DeletedAttachments, data.WatcherCandidates = nil, nil
+		data.BulkReview, data.BulkComplete, data.BulkRemind = nil, nil, nil
+		for i := range data.Attachments {
+			data.Attachments[i].CanDelete = false
+		}
+	}
 	srv.render(w, r, "case_detail.html", c.Title, data)
 }
 
@@ -1113,30 +1130,6 @@ func (srv *Server) updateCaseStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	user := currentUser(r)
-	var statusErr error
-	if c.Direction == model.DirectionOutgoing && status == model.CaseSent {
-		statusErr = srv.store.IssueCaseFrom(id, c.Status)
-		if statusErr == nil && reason != "" {
-			statusErr = srv.store.SetCaseStatusWithReasonFrom(id, model.CaseSent, status, reason, user.ID)
-		}
-	} else if reason != "" {
-		statusErr = srv.store.SetCaseStatusWithReasonFrom(id, c.Status, status, reason, user.ID)
-	} else {
-		statusErr = srv.store.UpdateCaseStatusFrom(id, c.Status, status)
-	}
-	if statusErr != nil {
-		if statusErr == store.ErrStatusChanged {
-			fail(w, http.StatusConflict, "ステータスが変わっています。画面を再読み込みしてください")
-			return
-		}
-		fail(w, http.StatusInternalServerError, "ステータスの更新に失敗しました")
-		return
-	}
-	// Issuing an outgoing case stamps its 発出日 (C-02) when none
-	// was entered by hand.
-	if c.Direction == model.DirectionOutgoing && status == model.CaseSent && c.SentDate == "" {
-		_ = srv.store.StampSentDate(id, time.Now().Format("2006-01-02"))
-	}
 	detail := fmt.Sprintf("ステータスを「%s」から「%s」に変更",
 		model.CaseStatusLabel(c.Direction, c.Status), model.CaseStatusLabel(c.Direction, status))
 	if len(unresolved) > 0 {
@@ -1145,7 +1138,22 @@ func (srv *Server) updateCaseStatus(w http.ResponseWriter, r *http.Request) {
 	if reason != "" {
 		detail += "（理由：" + reason + "）"
 	}
-	_ = srv.store.Audit(user.ID, "case.status", "case", id, detail)
+	change := store.CaseStatusChange{CaseID: id, From: c.Status, Status: status, Reason: reason,
+		ActorID: user.ID, Issue: c.Direction == model.DirectionOutgoing && status == model.CaseSent, Detail: detail}
+	// Issuing an outgoing case stamps its 発出日 (C-02) when none
+	// was entered by hand — in the same transaction as the status
+	// and its audit row.
+	if change.Issue && c.SentDate == "" {
+		change.StampSentDate = time.Now().Format("2006-01-02")
+	}
+	if statusErr := srv.store.ChangeCaseStatusAudited(change); statusErr != nil {
+		if statusErr == store.ErrStatusChanged {
+			fail(w, http.StatusConflict, "ステータスが変わっています。画面を再読み込みしてください")
+			return
+		}
+		fail(w, http.StatusInternalServerError, "ステータスの更新に失敗しました")
+		return
+	}
 	if status == model.CaseCancelled {
 		srv.notifyCaseCancelled(c, reason, user.ID)
 	}
@@ -1424,7 +1432,10 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	version, err := srv.store.SubmitFormAnswers(data.Recipient.ID, values, meta)
+	_, err := srv.store.SubmitFormAnswersAudited(data.Recipient.ID, values, meta, func(v model.FormSubmission) store.AuditRecord {
+		return store.AuditRecord{ActorID: user.ID, Action: "recipient.answer", EntityType: "case", EntityID: data.Case.ID,
+			Detail: answerAuditText(data, fmt.Sprintf("提出（第%d版）", v.Version))}
+	})
 	if errors.Is(err, store.ErrCorrectionReasonRequired) {
 		fail(w, http.StatusBadRequest, "2回目以降の提出には訂正理由が必要です（何を、なぜ直したか。版と一緒に残ります）")
 		return
@@ -1433,16 +1444,7 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "回答の保存に失敗しました")
 		return
 	}
-	if err := srv.store.UpdateRecipientStatus(data.Recipient.ID, model.RecipientAnswered); err != nil {
-		fail(w, http.StatusInternalServerError, "ステータスの更新に失敗しました")
-		return
-	}
-	// For incoming cases, answering completes the case itself.
-	if data.Case.Direction == model.DirectionIncoming && data.Case.Status == model.CaseNotStarted {
-		_ = srv.store.UpdateCaseStatus(data.Case.ID, model.CaseInProgress)
-	}
-	_ = srv.store.Audit(user.ID, "recipient.answer", "case", data.Case.ID,
-		answerAuditText(data, fmt.Sprintf("提出（第%d版）", version.Version)))
+	// Recipient status, incoming-case move and audit committed with the version.
 	if !data.Proxy {
 		srv.notifyAnswerSubmitted(data.Case, data.Recipient, user.ID)
 	}

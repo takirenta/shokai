@@ -170,6 +170,13 @@ type CaseFilter struct {
 	// hiding it here would lose exactly the case somebody is
 	// looking for. The list labels it that way.
 	OpenOnly bool
+	// Archived: "" excludes archived cases (daily work, the board),
+	// "only" is the explicit archive search, "all" is both (the
+	// case-list CSV export, which must not lose archived cases).
+	// Keyword search itself is unchanged, so an archived case is
+	// findable by title, UID, reference and every other term the
+	// moment the filter asks for it.
+	Archived string
 	// DeadlineFrom / DeadlineTo bound the EFFECTIVE deadline (the
 	// internal deadline of an external incoming case when one is
 	// set, else the deadline — the same date overdue / due-soon
@@ -429,6 +436,13 @@ func caseFilterWhere(f CaseFilter, orgID, userID int64) (string, []any) {
 	var q strings.Builder
 	q.WriteString(visibleCaseCondition)
 	args := []any{orgID, orgID, userID}
+	switch f.Archived {
+	case "only":
+		q.WriteString(` AND c.archived_at IS NOT NULL`)
+	case "all":
+	default:
+		q.WriteString(` AND c.archived_at IS NULL`)
+	}
 	if f.Direction != "" {
 		q.WriteString(` AND c.direction = ?`)
 		args = append(args, f.Direction)

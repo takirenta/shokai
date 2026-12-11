@@ -67,6 +67,9 @@ func caseFilterFromValues(v url.Values) store.CaseFilter {
 		f.Deadline = dl
 	}
 	f.Review = v.Get("review") != ""
+	if a := v.Get("archived"); a == "only" || a == "all" {
+		f.Archived = a
+	}
 	f.OpenOnly = v.Get("open") != ""
 	// The deadline period: plain ISO dates only, anything else
 	// dropped. Ends given the wrong way round are swapped and the
@@ -121,6 +124,9 @@ func caseFilterValues(f store.CaseFilter) url.Values {
 	}
 	if f.Review {
 		v.Set("review", "1")
+	}
+	if f.Archived != "" {
+		v.Set("archived", f.Archived)
 	}
 	if f.OpenOnly {
 		v.Set("open", "1")

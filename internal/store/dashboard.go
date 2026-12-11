@@ -60,6 +60,7 @@ type ActionItem struct {
 // condition, then the limited rows in deadline order. where is a
 // condition on cases c (without WHERE); args are its arguments.
 func (s *Store) queryDashboardCases(where string, args []any) ([]model.Case, int, error) {
+	where = `c.archived_at IS NULL AND (` + where + `)` // archived is out of daily work (0026)
 	var total int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM cases c WHERE `+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -120,7 +121,7 @@ func (s *Store) queryDashboardCases(where string, args []any) ([]model.Case, int
 func (s *Store) ListActionWaiting(orgID int64) ([]ActionItem, int, error) {
 	// One row per recipient row; a unit has at most one row per
 	// case, so this matches the case-list waiting filter's set.
-	where := `c.status NOT IN ` + terminalCaseStatuses + ` AND c.status <> 'draft'
+	where := `c.archived_at IS NULL AND c.status NOT IN ` + terminalCaseStatuses + ` AND c.status <> 'draft'
 		AND r.org_id = ? AND r.status IN ('sent', 'drafting', 'returned')`
 	var total int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM cases c JOIN case_recipients r ON r.case_id = c.id WHERE `+where, orgID).Scan(&total); err != nil {

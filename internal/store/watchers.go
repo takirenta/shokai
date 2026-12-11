@@ -46,6 +46,9 @@ func listWatchersQ(q querier, caseID int64) ([]model.Watcher, error) {
 // AddWatcher registers userID as a watcher of the case. It is a
 // no-op (added == false) when the user already watches the case.
 func (s *Store) AddWatcher(caseID, userID, addedBy int64) (bool, error) {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return false, err
+	}
 	var by any
 	if addedBy > 0 {
 		by = addedBy
@@ -62,6 +65,9 @@ func (s *Store) AddWatcher(caseID, userID, addedBy int64) (bool, error) {
 // RemoveWatcher unregisters a watcher. removed == false means the
 // user was not a watcher.
 func (s *Store) RemoveWatcher(caseID, userID int64) (bool, error) {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return false, err
+	}
 	res, err := s.db.Exec(`DELETE FROM case_watchers WHERE case_id = ? AND user_id = ?`, caseID, userID)
 	if err != nil {
 		return false, err

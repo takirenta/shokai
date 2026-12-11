@@ -394,6 +394,9 @@ func uniqueIDs(ids []int64) bool {
 // any failure removes the copies and rolls the case back, so a
 // half-made edition never blocks the series.
 func (s *Store) CreateNextEditionWithChoices(srcID, creatorID int64, c NextEditionChoices) (int64, error) {
+	if err := s.ensureCaseWritable(srcID); err != nil {
+		return 0, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err

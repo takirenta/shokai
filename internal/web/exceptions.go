@@ -159,10 +159,6 @@ func (srv *Server) updateRecipientStatus(w http.ResponseWriter, r *http.Request)
 		fail(w, http.StatusBadRequest, problem)
 		return
 	}
-	if err := srv.store.SetRecipientStatusWithReason(rid, status, reason, user.ID); err != nil {
-		fail(w, http.StatusInternalServerError, "ステータスの更新に失敗しました")
-		return
-	}
 	detail := fmt.Sprintf("%s のステータスを「%s」から「%s」に変更",
 		rec.OrgName, model.RecipientStatusLabel(rec.Status), model.RecipientStatusLabel(status))
 	if status == model.RecipientDone && !hasResponse {
@@ -171,7 +167,11 @@ func (srv *Server) updateRecipientStatus(w http.ResponseWriter, r *http.Request)
 	if reason != "" {
 		detail += "（理由：" + reason + "）"
 	}
-	_ = srv.store.Audit(user.ID, "recipient.status", "case", caseID, detail)
+	if err := srv.store.SetRecipientStatusWithReasonAudited(rid, status, reason, user.ID,
+		store.AuditRecord{ActorID: user.ID, Action: "recipient.status", EntityType: "case", EntityID: caseID, Detail: detail}); err != nil {
+		fail(w, http.StatusInternalServerError, "ステータスの更新に失敗しました")
+		return
+	}
 	switch {
 	case model.RecipientIsException(status):
 		srv.notifyRecipientException(c, rec, status, reason, user.ID)

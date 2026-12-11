@@ -123,7 +123,7 @@ func NewWithDeployment(st *store.Store, deployment Deployment) (*Server, error) 
 		"dashboard.html",
 		"cases.html", "board.html", "case_new.html", "case_detail.html", "case_edit.html",
 		"answer.html", "submission.html", "aggregate.html", "audit.html", "password.html", "reminders.html", "handover.html",
-		"notifications.html", "quick.html", "bulk_references.html", "bulk_cases.html",
+		"notifications.html", "quick.html", "archive.html", "bulk_references.html", "bulk_cases.html",
 		"admin_users.html", "admin_user_new.html", "admin_user_created.html", "admin_user_edit.html",
 		"admin_orgs.html", "admin_org_form.html", "admin_restructure.html", "next_edition.html", "admin_user_import.html", "admin_external_import.html", "admin_system.html", "admin_setup.html", "admin_accidents.html",
 	}
@@ -257,6 +257,15 @@ func (srv *Server) handler() http.Handler {
 	mux.HandleFunc("POST /bulk-cases/apply", srv.bulkCaseApply)
 	mux.HandleFunc("GET /calendar.ics", srv.calendarICS)
 	mux.HandleFunc("GET /reminders", srv.reminderWorklist)
+	// Retention / hold / archive (retention.go). The annual screen
+	// and package are always the viewer's own unit.
+	mux.HandleFunc("POST /cases/{id}/retention-review", srv.setRetentionReview)
+	mux.HandleFunc("POST /cases/{id}/hold", srv.placeCaseHold)
+	mux.HandleFunc("POST /cases/{id}/hold/release", srv.releaseCaseHold)
+	mux.HandleFunc("POST /cases/{id}/archive", srv.archiveCase)
+	mux.HandleFunc("POST /cases/{id}/unarchive", srv.unarchiveCase)
+	mux.HandleFunc("GET /archive", srv.archivePage)
+	mux.HandleFunc("GET /archive/package.zip", srv.downloadArchivePackage)
 	mux.HandleFunc("GET /handover", srv.handoverPage)
 	mux.HandleFunc("GET /handover/export.csv", srv.handoverCSV)
 	mux.HandleFunc("POST /handover/transfer", srv.bulkTransferOwner)
@@ -319,7 +328,7 @@ func (srv *Server) handler() http.Handler {
 	if srv.devAuth {
 		mux.HandleFunc("POST /dev/switch-user", srv.switchUser)
 	}
-	return srv.authenticate(mux)
+	return srv.authenticate(srv.archivedReadOnly(mux))
 }
 
 // pageData is the shared template context. Page-specific data goes in

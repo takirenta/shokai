@@ -99,6 +99,7 @@
     <a href="/quick" data-nav-key="q" aria-keyshortcuts="q" title="クイック記録 (q)">クイック記録</a>
     {{if canWork .CurrentUser}}<a href="/cases/new" data-nav-key="n" aria-keyshortcuts="n" title="案件を作成 (n)">案件を作成</a>{{end}}
     {{if canWork .CurrentUser}}<a href="/reminders" data-nav-key="r" aria-keyshortcuts="r" title="催促対象 (r)">催促対象</a>{{end}}
+    {{if canWork .CurrentUser}}<a href="/archive">保持・アーカイブ</a>{{end}}
     <a href="/handover" data-nav-key="h" aria-keyshortcuts="h" title="引き継ぎ (h)">引き継ぎ</a>
     <a href="/audit">監査ログ</a>
     <a href="/notifications" data-nav-key="i" aria-keyshortcuts="i" title="通知 (i)">通知{{if .UnreadNotifications}}<span class="badge returned">{{.UnreadNotifications}}</span>{{end}}</a>

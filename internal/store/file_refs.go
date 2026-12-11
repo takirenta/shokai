@@ -93,7 +93,7 @@ func (inv *fileInventory) add(caseID int64, storageName string, size int64, sha,
 
 // columnExists reports whether a table has a column, for the
 // schemas check and backup meet without migrating them.
-func columnExists(db *sql.DB, table, column string) (bool, error) {
+func columnExists(db querier, table, column string) (bool, error) {
 	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
 	if err != nil {
 		return false, err
@@ -114,7 +114,7 @@ func columnExists(db *sql.DB, table, column string) (bool, error) {
 // collectFileRefs reads the inventory from a database handle. Tables
 // a not-yet-migrated database does not have are simply absent, so
 // check and backup work on an old database without migrating it.
-func collectFileRefs(db *sql.DB) (*fileInventory, error) {
+func collectFileRefs(db querier) (*fileInventory, error) {
 	inv := &fileInventory{Refs: map[string]*fileRef{}}
 	if ok, err := tableExists(db, "attachments"); err != nil {
 		return nil, err

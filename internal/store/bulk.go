@@ -70,6 +70,9 @@ type BulkTransition struct {
 // in the status the caller checked, on this case, with the same
 // submitted-or-not fact; otherwise ErrBulkConflict and no writes.
 func (s *Store) ApplyBulkRecipientStatus(caseID int64, status string, actorID int64, rows []BulkTransition) error {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return err
+	}
 	if len(rows) == 0 {
 		return ErrNoBulkTargets
 	}
@@ -129,6 +132,9 @@ const remindableInSQL = `r.status IN ('sent','drafting','returned')`
 // duplicated refuse the whole action. One reminder row and one audit
 // row per recipient; nothing is sent, here or anywhere.
 func (s *Store) RecordReminders(caseID int64, ids []int64, actorID int64, method, note string) ([]model.Recipient, error) {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return nil, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err

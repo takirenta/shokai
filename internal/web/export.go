@@ -5,6 +5,8 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -31,7 +33,7 @@ import (
 
 // exportFormatVersion is the version of the JSON export formats
 // produced by this file. Bump it when the shape changes.
-const exportFormatVersion = 10
+const exportFormatVersion = 11
 
 // jst is used for human-facing CSV timestamps. Japan has no DST, so
 // a fixed zone is exact and avoids a tzdata dependency.
@@ -155,6 +157,20 @@ type caseJSON struct {
 	LinksAllowed          bool   `json:"links_allowed"`          // retired 0022 compatibility; not policy
 	FileHandoff           string `json:"file_handoff"`           // reference (standard) / upload (exception)
 	FileHandoffLabel      string `json:"file_handoff_label"`
+	// Retention / hold / archive (0026). HoldReason is present only
+	// for the consolidating unit (caseJSONVisible blanks it for
+	// everyone else); the fact and kind of a hold are case facts.
+	RetentionReviewDate string `json:"retention_review_date"`
+	HoldKind            string `json:"hold_kind"` // "", legal, administrative
+	HoldKindLabel       string `json:"hold_kind_label"`
+	HoldReason          string `json:"hold_reason,omitempty"`
+	HoldPlacedBy        int64  `json:"hold_placed_by_user_id"`
+	HoldPlacedByName    string `json:"hold_placed_by_name"`
+	HoldPlacedAt        string `json:"hold_placed_at"`
+	Archived            bool   `json:"archived"`
+	ArchivedAt          string `json:"archived_at"`
+	ArchivedBy          int64  `json:"archived_by_user_id"`
+	ArchivedByName      string `json:"archived_by_name"`
 }
 
 type recipientJSON struct {
@@ -508,11 +524,18 @@ func toCaseJSON(c model.Case) caseJSON {
 		ProgressReviewing: c.ProgressReviewing, ProgressReturned: c.ProgressReturned, ProgressCompleted: c.ProgressCompleted,
 		ProgressNotApplicable: c.ProgressNotApplicable, ProgressExcluded: c.ProgressExcluded,
 		DeadlineTime: c.DeadlineTime, InternalDeadlineTime: c.InternalDeadlineTime, LinksAllowed: c.LinksAllowed, FileHandoff: c.FileHandoff, FileHandoffLabel: c.FileHandoffLabel(),
+		RetentionReviewDate: c.RetentionReviewDate, HoldKind: c.HoldKind, HoldKindLabel: c.HoldLabel(),
+		HoldReason: c.HoldReason, HoldPlacedBy: c.HoldPlacedBy, HoldPlacedByName: c.HoldPlacedByName,
+		HoldPlacedAt: formatTimeJSON(c.HoldPlacedAt), Archived: c.IsArchived(),
+		ArchivedAt: formatTimeJSON(c.ArchivedAt), ArchivedBy: c.ArchivedBy, ArchivedByName: c.ArchivedByName,
 	}
 }
 
-func caseJSONVisible(c model.Case, visible map[int64]bool) caseJSON {
+func caseJSONVisible(c model.Case, visible map[int64]bool, viewerOrgID int64) caseJSON {
 	out := toCaseJSON(c)
+	if !c.OwnedByOrg(viewerOrgID) {
+		out.HoldReason = ""
+	}
 	if !visible[c.PreviousCaseID] {
 		out.PreviousCaseID = 0
 	}
@@ -648,6 +671,8 @@ func writeCSVDownload(w http.ResponseWriter, r *http.Request, filename string, r
 
 // --- Full-data JSON export -------------------------------------------------
 
+// fullExport is the format's shape in one place; the handler
+// streams it (streamFullExport) instead of building it.
 type fullExport struct {
 	Format           string                `json:"format"`
 	Version          int                   `json:"version"`
@@ -666,6 +691,69 @@ type fullExport struct {
 	AuditLog         []auditJSON           `json:"audit_log"`
 }
 
+// exportSection is one array of the full export. load queries its
+// rows and emits DTOs one at a time; it is run twice — once before
+// any header is sent, to validate every query and collect the user
+// IDs the rows reference (the users array comes second in the
+// format), and once to stream. Each run's list is discarded before
+// the next section, so peak memory is the largest single section
+// plus the case/recipient scope, never the whole export, its JSON
+// bytes, or a re-marshal of it. The two runs are not one snapshot
+// (the old in-memory export was not either): a write landing
+// between them can appear in a later section, or reference a user
+// the users array lacks. Backup, not export, is the snapshot tool.
+type exportSection struct {
+	key    string
+	errMsg string
+	load   func(emit func(any) error) error
+}
+
+// streamFullExport writes the full export to w section by section,
+// item by item, byte-for-byte as json.MarshalIndent(fullExport)
+// would (a test holds it to that). An error after the first write
+// leaves truncated JSON — there is no status left to send — which
+// is why the handler validates every section first.
+func streamFullExport(w io.Writer, exportedAt string, sections []exportSection) error {
+	if _, err := fmt.Fprintf(w, "{\n  \"format\": \"shokai-full-export\",\n  \"version\": %d,\n  \"exported_at\": %q",
+		exportFormatVersion, exportedAt); err != nil {
+		return err
+	}
+	for _, sec := range sections {
+		if _, err := fmt.Fprintf(w, ",\n  %q: [", sec.key); err != nil {
+			return err
+		}
+		first := true
+		err := sec.load(func(item any) error {
+			body, err := json.MarshalIndent(item, "    ", "  ")
+			if err != nil {
+				return err
+			}
+			sep := "\n    "
+			if !first {
+				sep = ",\n    "
+			}
+			first = false
+			if _, err := io.WriteString(w, sep); err != nil {
+				return err
+			}
+			_, err = w.Write(body)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		close := "]"
+		if !first {
+			close = "\n  ]"
+		}
+		if _, err := io.WriteString(w, close); err != nil {
+			return err
+		}
+	}
+	_, err := io.WriteString(w, "\n}")
+	return err
+}
+
 func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 	release, ok := acquireHeavyExport(w)
 	if !ok {
@@ -673,11 +761,6 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	user := currentUser(r)
-	out := fullExport{
-		Format:     "shokai-full-export",
-		Version:    exportFormatVersion,
-		ExportedAt: time.Now().UTC().Format(time.RFC3339),
-	}
 
 	// The full export is scoped by the same U-03 visibility rule as
 	// every other read path (visibility.go): the export contains
@@ -693,18 +776,12 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	visibleCases := make(map[int64]bool, len(cases))
-	for _, c := range cases {
-		visibleCases[c.ID] = true
-	}
 	involvedOrgs := map[int64]bool{user.OrgID: true}
-	out.Cases = make([]caseJSON, 0, len(cases))
 	for _, c := range cases {
 		visibleCases[c.ID] = true
 		involvedOrgs[c.SenderOrgID] = true
 		involvedOrgs[c.OwnerOrgID] = true
-		out.Cases = append(out.Cases, caseJSONVisible(c, visibleCases))
 	}
-
 	recipients, err := srv.store.ListAllRecipients(user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "宛先の取得に失敗しました")
@@ -712,146 +789,249 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 	}
 	visibleRecipients := make(map[int64]bool, len(recipients))
 	recipientOrg := make(map[int64]int64, len(recipients))
-	out.Recipients = make([]recipientJSON, 0, len(recipients))
+	recipientCase := make(map[int64]int64, len(recipients))
+	recipientsByCase := map[int64][]model.Recipient{}
+	kept := recipients[:0]
 	for _, rcp := range recipients {
 		if !visibleCases[rcp.CaseID] {
 			continue
 		}
 		visibleRecipients[rcp.ID] = true
 		recipientOrg[rcp.ID] = rcp.OrgID
+		recipientCase[rcp.ID] = rcp.CaseID
+		recipientsByCase[rcp.CaseID] = append(recipientsByCase[rcp.CaseID], rcp)
 		involvedOrgs[rcp.OrgID] = true
-		out.Recipients = append(out.Recipients, toRecipientJSON(rcp))
+		kept = append(kept, rcp)
 	}
+	recipients = kept
 
 	orgs, err := srv.store.ListOrganizations()
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "組織の取得に失敗しました")
 		return
 	}
-	histories, _ := srv.store.OrganizationNameHistories()
-	out.Organizations = make([]orgJSON, 0, len(orgs))
+	histories, err := srv.store.OrganizationNameHistories()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "組織の取得に失敗しました")
+		return
+	}
+	var orgDTOs []orgJSON
 	for _, o := range orgs {
 		if involvedOrgs[o.ID] {
-			out.Organizations = append(out.Organizations, toOrgJSON(o, histories))
+			orgDTOs = append(orgDTOs, toOrgJSON(o, histories))
 		}
 	}
-
 	users, err := srv.store.ListUsers()
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "利用者の取得に失敗しました")
 		return
 	}
-	out.Users = []userJSON{}
 
-	questions, err := srv.store.ListAllQuestions(user.OrgID, user.ID)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "調査項目の取得に失敗しました")
-		return
-	}
-	out.Questions = make([]questionJSON, 0, len(questions))
-	for _, q := range questions {
-		if visibleCases[q.CaseID] {
-			out.Questions = append(out.Questions, toQuestionJSON(q))
-		}
-	}
-
-	answers, err := srv.store.ListAllAnswers(user.OrgID, user.ID)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "回答の取得に失敗しました")
-		return
-	}
-	out.Answers = make([]answerJSON, 0, len(answers))
-	for _, a := range answers {
-		if visibleRecipients[a.CaseRecipientID] {
-			out.Answers = append(out.Answers, toAnswerJSONForViewer(a, recipientOrg, user.OrgID))
-		}
-	}
-
-	// Case-level comments only. Recipient-specific Q&A threads are
-	// private to their two organizations and are not exported here.
-	comments, err := srv.store.ListAllCaseComments(user.OrgID, user.ID)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "コメントの取得に失敗しました")
-		return
-	}
-	out.Comments = make([]commentJSON, 0, len(comments))
-	for _, cm := range comments {
-		if visibleCases[cm.CaseID] {
-			out.Comments = append(out.Comments, toCommentJSON(cm))
-		}
-	}
-
-	attachments, err := srv.store.ListAllAttachments(user.OrgID, user.ID)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "添付ファイルの取得に失敗しました")
-		return
-	}
-	out.Attachments = make([]attachmentJSON, 0, len(attachments))
-	for _, a := range attachments {
-		if visibleCases[a.CaseID] {
-			out.Attachments = append(out.Attachments, toAttachmentJSON(a))
-		}
-	}
-
-	allSubs, err := srv.store.ListAllSubmissions(user.OrgID, user.ID)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "提出物の取得に失敗しました")
-		return
-	}
-	out.Submissions = []submissionJSON{}
-	for _, c := range cases {
-		var recs []model.Recipient
-		for _, rec := range recipients {
-			if rec.CaseID == c.ID {
-				recs = append(recs, rec)
+	// Sections after users, in format order. Each load re-queries
+	// and filters exactly as the in-memory export did.
+	rest := []exportSection{
+		{"cases", "案件の取得に失敗しました", func(emit func(any) error) error {
+			for _, c := range cases {
+				if err := emit(caseJSONVisible(c, visibleCases, user.OrgID)); err != nil {
+					return err
+				}
 			}
-		}
-		out.Submissions = append(out.Submissions, submissionJSONs(c, recs, allSubs, user)...)
-	}
-
-	allForms, _ := srv.store.ListAllFormSubmissions(user.OrgID, user.ID)
-	allFinals, _ := srv.store.ListAllFinalSubmissions(user.OrgID, user.ID)
-	out.FormSubmissions, out.FinalSubmissions = []formSubmissionJSON{}, []finalSubmissionJSON{}
-	for _, c := range cases {
-		var recs []model.Recipient
-		for _, rec := range recipients {
-			if rec.CaseID == c.ID {
-				recs = append(recs, rec)
+			return nil
+		}},
+		{"recipients", "宛先の取得に失敗しました", func(emit func(any) error) error {
+			for _, rcp := range recipients {
+				if err := emit(toRecipientJSON(rcp)); err != nil {
+					return err
+				}
 			}
-		}
-		out.FormSubmissions = append(out.FormSubmissions, formSubmissionJSONs(c, recs, allForms, user)...)
-		var finals []model.FinalSubmission
-		for _, v := range allFinals {
-			if v.CaseID == c.ID {
-				finals = append(finals, v)
+			return nil
+		}},
+		{"questions", "調査項目の取得に失敗しました", func(emit func(any) error) error {
+			rows, err := srv.store.ListAllQuestions(user.OrgID, user.ID)
+			if err != nil {
+				return err
 			}
-		}
-		out.FinalSubmissions = append(out.FinalSubmissions, finalSubmissionJSONs(c, finals, user)...)
+			for _, q := range rows {
+				if visibleCases[q.CaseID] {
+					if err := emit(toQuestionJSON(q)); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}},
+		{"answers", "回答の取得に失敗しました", func(emit func(any) error) error {
+			rows, err := srv.store.ListAllAnswers(user.OrgID, user.ID)
+			if err != nil {
+				return err
+			}
+			for _, a := range rows {
+				if visibleRecipients[a.CaseRecipientID] {
+					if err := emit(toAnswerJSONForViewer(a, recipientOrg, user.OrgID)); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}},
+		// Case-level comments only. Recipient-specific Q&A threads are
+		// private to their two organizations and are not exported here.
+		{"comments", "コメントの取得に失敗しました", func(emit func(any) error) error {
+			rows, err := srv.store.ListAllCaseComments(user.OrgID, user.ID)
+			if err != nil {
+				return err
+			}
+			for _, cm := range rows {
+				if visibleCases[cm.CaseID] {
+					if err := emit(toCommentJSON(cm)); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}},
+		{"attachments", "添付ファイルの取得に失敗しました", func(emit func(any) error) error {
+			rows, err := srv.store.ListAllAttachments(user.OrgID, user.ID)
+			if err != nil {
+				return err
+			}
+			for _, a := range rows {
+				if visibleCases[a.CaseID] {
+					if err := emit(toAttachmentJSON(a)); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}},
+		{"submissions", "提出物の取得に失敗しました", func(emit func(any) error) error {
+			all, err := srv.store.ListAllSubmissions(user.OrgID, user.ID)
+			if err != nil {
+				return err
+			}
+			byCase := map[int64][]model.Submission{}
+			for _, v := range all {
+				byCase[recipientCase[v.CaseRecipientID]] = append(byCase[recipientCase[v.CaseRecipientID]], v)
+			}
+			for _, c := range cases {
+				for _, dto := range submissionJSONs(c, recipientsByCase[c.ID], byCase[c.ID], user) {
+					if err := emit(dto); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}},
+		{"form_submissions", "提出物の取得に失敗しました", func(emit func(any) error) error {
+			all, err := srv.store.ListAllFormSubmissions(user.OrgID, user.ID)
+			if err != nil {
+				return err
+			}
+			byCase := map[int64][]model.FormSubmission{}
+			for _, v := range all {
+				byCase[recipientCase[v.CaseRecipientID]] = append(byCase[recipientCase[v.CaseRecipientID]], v)
+			}
+			for _, c := range cases {
+				for _, dto := range formSubmissionJSONs(c, recipientsByCase[c.ID], byCase[c.ID], user) {
+					if err := emit(dto); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}},
+		{"final_submissions", "提出物の取得に失敗しました", func(emit func(any) error) error {
+			all, err := srv.store.ListAllFinalSubmissions(user.OrgID, user.ID)
+			if err != nil {
+				return err
+			}
+			byCase := map[int64][]model.FinalSubmission{}
+			for _, v := range all {
+				byCase[v.CaseID] = append(byCase[v.CaseID], v)
+			}
+			for _, c := range cases {
+				for _, dto := range finalSubmissionJSONs(c, byCase[c.ID], user) {
+					if err := emit(dto); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}},
+		{"audit_log", "監査ログの取得に失敗しました", func(emit func(any) error) error {
+			logs, err := srv.store.ListAllAuditEntries(user.OrgID, user.ID)
+			if err != nil {
+				return err
+			}
+			for _, e := range srv.sanitizeAuditEntries(logs) {
+				if e.EntityType == "case" && visibleCases[e.EntityID] {
+					if err := emit(toAuditJSON(e)); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}},
 	}
 
-	logs, err := srv.store.ListAllAuditEntries(user.OrgID, user.ID)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "監査ログの取得に失敗しました")
-		return
+	// Validation pass, before any header: every query must succeed,
+	// and the referenced user IDs are collected per item (only users
+	// actually referenced by exported rows, plus the exporter;
+	// login/email omitted).
+	refs := map[int64]bool{user.ID: true}
+	collect := func(item any) error {
+		for id := range referencedUserIDs(item) {
+			refs[id] = true
+		}
+		return nil
 	}
-	out.AuditLog = make([]auditJSON, 0, len(logs))
-	logs = srv.sanitizeAuditEntries(logs)
-	for _, e := range logs {
-		if e.EntityType == "case" && visibleCases[e.EntityID] {
-			out.AuditLog = append(out.AuditLog, toAuditJSON(e))
+	for _, dto := range orgDTOs {
+		_ = collect(dto)
+	}
+	for _, sec := range rest {
+		if err := sec.load(collect); err != nil {
+			fail(w, http.StatusInternalServerError, sec.errMsg)
+			return
 		}
 	}
-
-	// Only users actually referenced by exported rows (plus exporter); login/email omitted.
-	refs := referencedUserIDs(out)
-	refs[user.ID] = true
+	var userDTOs []userJSON
 	for _, u := range users {
 		if refs[u.ID] {
-			out.Users = append(out.Users, toUserJSON(u))
+			userDTOs = append(userDTOs, toUserJSON(u))
 		}
 	}
-	_ = srv.store.Audit(user.ID, "export.full_json", "export", 0, "全データJSONエクスポートを実行")
-	writeJSONDownload(w, "shokai-export.json", out)
+	// The export itself is audited before anything is sent: if that
+	// row cannot be written, no data leaves.
+	if err := srv.store.Audit(user.ID, "export.full_json", "export", 0, "全データJSONエクスポートを実行"); err != nil {
+		fail(w, http.StatusInternalServerError, "監査ログの記録に失敗したため、エクスポートしていません")
+		return
+	}
+	sections := append([]exportSection{
+		{"organizations", "", func(emit func(any) error) error {
+			for _, dto := range orgDTOs {
+				if err := emit(dto); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+		{"users", "", func(emit func(any) error) error {
+			for _, dto := range userDTOs {
+				if err := emit(dto); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+	}, rest...)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="shokai-export.json"`)
+	w.WriteHeader(http.StatusOK)
+	if err := streamFullExport(w, time.Now().UTC().Format(time.RFC3339), sections); err != nil {
+		// Headers are gone; the client holds truncated, invalid JSON
+		// rather than a silently short export. Say so in the log.
+		log.Printf("ERROR full JSON export truncated mid-stream: %v", err)
+	}
 }
 
 // --- Case package JSON (E-01) ----------------------------------------------
@@ -932,7 +1112,7 @@ func (srv *Server) exportCasePackageJSON(w http.ResponseWriter, r *http.Request)
 		Format:      "shokai-case-package",
 		Version:     exportFormatVersion,
 		ExportedAt:  time.Now().UTC().Format(time.RFC3339),
-		Case:        caseJSONVisible(c, visible),
+		Case:        caseJSONVisible(c, visible, currentUser(r).OrgID),
 		Questions:   make([]questionJSON, 0, len(questions)),
 		Recipients:  make([]recipientJSON, 0, len(recipients)),
 		Answers:     make([]answerJSON, 0, len(answers)),
@@ -1002,7 +1182,7 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 	}
 	user := currentUser(r)
 	kind := r.URL.Query().Get("kind")
-	cases, err := srv.store.SearchCases(store.CaseFilter{Direction: dir, Kind: kind}, user.OrgID, user.ID)
+	cases, err := srv.store.SearchCases(store.CaseFilter{Direction: dir, Kind: kind, Archived: "all"}, user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "案件一覧の取得に失敗しました")
 		return
@@ -1015,7 +1195,7 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 	rows := [][]string{
 		{"案件ID", "UID", "種類", "回答方法", "件名", "説明", "発出元", "取りまとめ部署", "担当者", "内部期限", "回答・提出期限", "ステータス",
 			"宛先数", "提出済み数（確認中・完了を含む）", "作成日時", "更新日時",
-			"文書・依頼番号", "根拠・参考", "発出日", "承認者（記録）", "定期区分", "前回案件ID", "シリーズID", "ステータス理由", "対象担当先数", "該当なし数", "対象外数", "進捗内訳", "ファイルの受け渡し", "ファイル受け渡しコード"},
+			"文書・依頼番号", "根拠・参考", "発出日", "承認者（記録）", "定期区分", "前回案件ID", "シリーズID", "ステータス理由", "対象担当先数", "該当なし数", "対象外数", "進捗内訳", "ファイルの受け渡し", "ファイル受け渡しコード", "保持見直し日", "ホールド", "アーカイブ日時", "アーカイブした人"},
 	}
 	for _, c := range cases {
 		rows = append(rows, []string{
@@ -1038,6 +1218,7 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 			visibleID(c.PreviousCaseID, visible), visibleID(c.SeriesID, visible),
 			c.StatusReason, fmt.Sprint(c.ApplicableRecipients()), fmt.Sprint(c.ProgressNotApplicable),
 			fmt.Sprint(c.ProgressExcluded), c.ProgressBreakdown(), c.FileHandoffLabel(), c.FileHandoff,
+			c.RetentionReviewDate, c.HoldLabel(), formatTimeCSV(c.ArchivedAt), c.ArchivedByName,
 		})
 	}
 	_ = srv.store.Audit(user.ID, "export.cases_csv", "export", 0,

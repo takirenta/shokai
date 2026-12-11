@@ -323,6 +323,21 @@ type Case struct {
 	StatusSetByName string
 	StatusSetAt     time.Time
 
+	// Retention / hold / archive (migration 0026). One explicit
+	// review date ("" = none stated, never inferred from a policy),
+	// at most one active hold, and archive beside the workflow
+	// status. HoldReason is consolidating-unit information: read
+	// paths that serve other units must not print it (web layer).
+	RetentionReviewDate string // "2006-01-02" or ""
+	HoldKind            string // "", HoldLegal or HoldAdministrative
+	HoldReason          string
+	HoldPlacedBy        int64
+	HoldPlacedByName    string
+	HoldPlacedAt        time.Time
+	ArchivedAt          time.Time // zero = not archived
+	ArchivedBy          int64
+	ArchivedByName      string
+
 	// Joined / computed fields, filled by store queries.
 	SenderOrgName  string
 	SenderOrgKind  string
@@ -366,6 +381,28 @@ func (c Case) ApplicableRecipients() int {
 	return n
 }
 
+// Hold kinds (0026). A hold blocks archiving and the server
+// purge-hidden command for that case; it does not freeze ordinary
+// work on an open case.
+const (
+	HoldLegal          = "legal"          // 法務ホールド
+	HoldAdministrative = "administrative" // 事務ホールド
+)
+
+func HoldKindLabel(kind string) string {
+	switch kind {
+	case HoldLegal:
+		return "法務ホールド"
+	case HoldAdministrative:
+		return "事務ホールド"
+	}
+	return ""
+}
+
+func (c Case) IsArchived() bool  { return !c.ArchivedAt.IsZero() }
+func (c Case) HasHold() bool     { return c.HoldKind != "" }
+func (c Case) HoldLabel() string { return HoldKindLabel(c.HoldKind) }
+
 // IsTerminal reports whether the case has no work left in it:
 // 締切・完了, 提出済 (incoming) or 中止・無効.
 func (c Case) IsTerminal() bool {
@@ -375,7 +412,7 @@ func (c Case) IsTerminal() bool {
 // IsOpenForWork reports whether recipient work may still happen:
 // issued (not a draft) and not terminal.
 func (c Case) IsOpenForWork() bool {
-	return c.Status != CaseDraft && !c.IsTerminal()
+	return !c.IsArchived() && c.Status != CaseDraft && !c.IsTerminal()
 }
 
 // ProgressBreakdown is the compact one-line breakdown shown next

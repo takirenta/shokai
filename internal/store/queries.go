@@ -3,7 +3,6 @@ package store
 import (
 	"database/sql"
 	"fmt"
-	"log"
 
 	"shokai/internal/model"
 )
@@ -58,17 +57,21 @@ SELECT c.id, c.direction, c.kind, COALESCE(c.owner_org_id,0), c.title, c.descrip
        (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status = 'not_applicable'),
        (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status = 'excluded'),
        c.status_reason, COALESCE(c.status_set_by, 0), COALESCE(su.name, ''), COALESCE(c.status_set_at, ''),
-       c.deadline_time, c.internal_deadline_time, c.links_allowed, c.file_handoff
+       c.deadline_time, c.internal_deadline_time, c.links_allowed, c.file_handoff,
+       COALESCE(c.retention_review_date,''), c.hold_kind, c.hold_reason, COALESCE(c.hold_placed_by,0), COALESCE(hou.name,''), COALESCE(c.hold_placed_at,''),
+       COALESCE(c.archived_at,''), COALESCE(c.archived_by,0), COALESCE(aru.name,'')
 FROM cases c
 LEFT JOIN organizations o ON o.id = c.sender_org_id
 LEFT JOIN organizations oo ON oo.id = c.owner_org_id
 LEFT JOIN users u ON u.id = c.owner_user_id
 LEFT JOIN users au ON au.id = c.approver_user_id
-LEFT JOIN users su ON su.id = c.status_set_by`
+LEFT JOIN users su ON su.id = c.status_set_by
+LEFT JOIN users hou ON hou.id = c.hold_placed_by
+LEFT JOIN users aru ON aru.id = c.archived_by`
 
 func scanCase(row interface{ Scan(...any) error }) (model.Case, error) {
 	var c model.Case
-	var created, updated, statusSetAt string
+	var created, updated, statusSetAt, holdPlacedAt, archivedAt string
 	var periodic, links int
 	err := row.Scan(&c.ID, &c.Direction, &c.Kind, &c.OwnerOrgID, &c.Title, &c.Description, &c.SenderOrgID,
 		&c.OwnerUserID, &c.Deadline, &c.InternalDeadline, &c.Status, &created, &updated,
@@ -77,17 +80,24 @@ func scanCase(row interface{ Scan(...any) error }) (model.Case, error) {
 		&c.PreviousCaseID, &c.SeriesID, &periodic, &c.ResponseMethod, &c.Cadence, &c.DeadlineAnchorDay, &c.InternalDeadlineAnchorDay,
 		&c.ProgressUnsubmitted, &c.ProgressSubmitted, &c.ProgressReviewing, &c.ProgressReturned, &c.ProgressCompleted,
 		&c.ProgressNotApplicable, &c.ProgressExcluded, &c.StatusReason, &c.StatusSetBy, &c.StatusSetByName, &statusSetAt,
-		&c.DeadlineTime, &c.InternalDeadlineTime, &links, &c.FileHandoff)
+		&c.DeadlineTime, &c.InternalDeadlineTime, &links, &c.FileHandoff,
+		&c.RetentionReviewDate, &c.HoldKind, &c.HoldReason, &c.HoldPlacedBy, &c.HoldPlacedByName, &holdPlacedAt,
+		&archivedAt, &c.ArchivedBy, &c.ArchivedByName)
 	c.IsPeriodic = periodic != 0
 	c.LinksAllowed = links != 0
 	c.CreatedAt = ParseTime(created)
 	c.UpdatedAt = ParseTime(updated)
 	c.StatusSetAt = ParseTime(statusSetAt)
+	c.HoldPlacedAt = ParseTime(holdPlacedAt)
+	c.ArchivedAt = ParseTime(archivedAt)
 	return c, err
 }
 
 // ListCases returns the cases visible to the user (U-03 plus
-// watcher access, C-09 — see visibility.go), newest first.
+// watcher access, C-09 — see visibility.go), newest first,
+// archived cases included: its callers are the full exports, and
+// archiving must never make a case unexportable. Daily work goes
+// through the case-list filter, which excludes archived by default.
 // direction "" means both.
 func (s *Store) ListCases(direction string, orgID, userID int64) ([]model.Case, error) {
 	q := caseSelect + ` WHERE ` + visibleCaseCondition
@@ -166,7 +176,9 @@ type NewCase struct {
 
 // CreateCase inserts a case with its questions and recipient rows in
 // one transaction and returns the new case ID.
-func (s *Store) CreateCase(nc NewCase) (int64, error) {
+func (s *Store) CreateCase(nc NewCase) (int64, error) { return s.createCase(nc, nil) }
+
+func (s *Store) createCase(nc NewCase, audit func(int64) *AuditRecord) (int64, error) {
 	nc, err := normalizeNewCase(nc)
 	if err != nil {
 		return 0, err
@@ -179,6 +191,11 @@ func (s *Store) CreateCase(nc NewCase) (int64, error) {
 	id, err := insertCaseQ(tx, nc)
 	if err != nil {
 		return 0, err
+	}
+	if audit != nil {
+		if err := s.writeAudit(tx, *audit(id)); err != nil {
+			return 0, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
@@ -332,6 +349,9 @@ func insertCaseQ(tx querier, nc NewCase) (int64, error) {
 // not explain. Reasoned transitions go through
 // SetCaseStatusWithReason (exceptions.go).
 func (s *Store) UpdateCaseStatus(caseID int64, status string) error {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return err
+	}
 	_, err := s.db.Exec(`UPDATE cases SET status = ?, status_reason = '', status_set_by = NULL, status_set_at = NULL, updated_at = ? WHERE id = ?`, status, Now(), caseID)
 	return err
 }
@@ -399,6 +419,9 @@ func (s *Store) GetRecipient(id int64) (model.Recipient, error) {
 // recorded with the previous status; reasoned transitions go
 // through SetRecipientStatusWithReason (exceptions.go).
 func (s *Store) UpdateRecipientStatus(recipientID int64, status string) error {
+	if err := s.ensureRecipientWritable(recipientID); err != nil {
+		return err
+	}
 	if status == model.RecipientAnswered {
 		_, err := s.db.Exec(`UPDATE case_recipients SET status = ?, responded_at = ?, status_reason = '', status_set_by = NULL, status_set_at = NULL, updated_at = ? WHERE id = ?`,
 			status, Now(), Now(), recipientID)
@@ -483,6 +506,9 @@ func (s *Store) AnswerRowsByRecipient(recipientID int64) ([]model.Answer, error)
 // seed data; the web answer flow goes through SaveDraftAnswers /
 // SubmitAnswers instead.
 func (s *Store) SaveAnswers(recipientID int64, values map[int64]string) error {
+	if err := s.ensureRecipientWritable(recipientID); err != nil {
+		return err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -505,6 +531,9 @@ func (s *Store) SaveAnswers(recipientID int64, values map[int64]string) error {
 // recipient submits, the rest of the world keeps seeing the
 // previously submitted values (or nothing).
 func (s *Store) SaveDraftAnswers(recipientID int64, values map[int64]string) error {
+	if err := s.ensureRecipientWritable(recipientID); err != nil {
+		return err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -592,18 +621,11 @@ func (s *Store) CaseAnswers(caseID int64) ([]model.Answer, error) {
 
 // --- Audit log ---------------------------------------------------------------
 
-// Audit records one audit-log entry. actorID 0 = system.
+// Audit records one audit-log entry on its own. actorID 0 = system.
+// Important writes prefer the audited paths (audit.go), which put
+// this row in the write's own transaction.
 func (s *Store) Audit(actorID int64, action, entityType string, entityID int64, detail string) error {
-	var actor any
-	if actorID > 0 {
-		actor = actorID
-	}
-	_, err := s.db.Exec(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, detail, source_ip)
-		VALUES (?, ?, ?, ?, ?, ?)`, actor, action, entityType, entityID, detail, s.sourceIP)
-	if err != nil {
-		log.Printf("ERROR audit log write failed action=%s entity=%s/%d: %v", action, entityType, entityID, err)
-	}
-	return err
+	return s.writeAudit(s.db, AuditRecord{actorID, action, entityType, entityID, detail})
 }
 
 const auditSelect = `
@@ -672,6 +694,9 @@ func (s *Store) AddNotice(caseID, authorID int64, body string) (int64, error) {
 }
 
 func (s *Store) addCaseComment(caseID, authorID int64, body, kind string) (int64, error) {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return 0, err
+	}
 	var author any
 	if authorID > 0 {
 		author = authorID
@@ -687,6 +712,9 @@ func (s *Store) addCaseComment(caseID, authorID int64, body, kind string) (int64
 // AddAssignmentComment inserts a post into the Q&A thread of one
 // recipient assignment (M-02) and returns its ID.
 func (s *Store) AddAssignmentComment(caseID, recipientID, authorID int64, body string) (int64, error) {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return 0, err
+	}
 	var author any
 	if authorID > 0 {
 		author = authorID

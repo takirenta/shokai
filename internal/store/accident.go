@@ -262,13 +262,7 @@ func (s *Store) LookupAccidentItem(itemType string, id, caseID int64) (AccidentI
 }
 
 func (s *Store) auditTx(tx *sql.Tx, actorID int64, action, entityType string, entityID int64, detail string) error {
-	var actor any
-	if actorID > 0 {
-		actor = actorID
-	}
-	_, err := tx.Exec(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, detail, source_ip)
-		VALUES (?, ?, ?, ?, ?, ?)`, actor, action, entityType, entityID, detail, s.sourceIP)
-	return err
+	return s.writeAudit(tx, AuditRecord{actorID, action, entityType, entityID, detail})
 }
 
 // HideAccidentItem hides one reported row — for a file, every row
@@ -409,18 +403,45 @@ type PurgeReport struct {
 	CommentsPurged       int
 	ReferenceRowsPurged  int
 	SkippedShared        int
+	SkippedHold          int // hidden rows of cases under a hold (0026)
 }
 
+// A case under a legal/administrative hold (0026) is out of the
+// purge whole: its hidden rows stay hidden-but-unpurged until the
+// hold is released. These fragments name each table's case; held is
+// "the case has a hold", so a purgeable row is NOT held.
+const (
+	heldSubmissionRow = `EXISTS (SELECT 1 FROM submissions hs JOIN case_recipients hr ON hr.id = hs.case_recipient_id
+		JOIN cases hc ON hc.id = hr.case_id WHERE hs.id = %s.submission_id AND hc.hold_kind <> '')`
+	heldFinalRow = `EXISTS (SELECT 1 FROM final_submissions hv JOIN cases hc ON hc.id = hv.case_id
+		WHERE hv.id = %s.final_submission_id AND hc.hold_kind <> '')`
+	heldCommentRow = `EXISTS (SELECT 1 FROM cases hc WHERE hc.id = comments.case_id AND hc.hold_kind <> '')`
+)
+
+func heldRow(fragment, alias string) string { return fmt.Sprintf(fragment, alias) }
+
 // HiddenItemCounts reports what a purge would touch, for the CLI's
-// confirmation prompt. Counts only — no names, no content.
+// confirmation prompt: held cases are not in the count, because the
+// purge will not touch them. Counts only — no names, no content.
 func (s *Store) HiddenItemCounts() (files, comments int, err error) {
 	err = s.db.QueryRow(`SELECT
-		(SELECT COUNT(*) FROM submission_files WHERE hidden_at IS NOT NULL AND purged_at IS NULL) +
-		(SELECT COUNT(*) FROM final_submission_files WHERE hidden_at IS NOT NULL AND purged_at IS NULL) +
-		(SELECT COUNT(*) FROM submission_links WHERE hidden_at IS NOT NULL AND purged_at IS NULL) +
-		(SELECT COUNT(*) FROM final_submission_links WHERE hidden_at IS NOT NULL AND purged_at IS NULL),
-		(SELECT COUNT(*) FROM comments WHERE hidden_at IS NOT NULL AND purged_at IS NULL)`).Scan(&files, &comments)
+		(SELECT COUNT(*) FROM submission_files f WHERE f.hidden_at IS NOT NULL AND f.purged_at IS NULL AND NOT `+heldRow(heldSubmissionRow, "f")+`) +
+		(SELECT COUNT(*) FROM final_submission_files f WHERE f.hidden_at IS NOT NULL AND f.purged_at IS NULL AND NOT `+heldRow(heldFinalRow, "f")+`) +
+		(SELECT COUNT(*) FROM submission_links l WHERE l.hidden_at IS NOT NULL AND l.purged_at IS NULL AND NOT `+heldRow(heldSubmissionRow, "l")+`) +
+		(SELECT COUNT(*) FROM final_submission_links l WHERE l.hidden_at IS NOT NULL AND l.purged_at IS NULL AND NOT `+heldRow(heldFinalRow, "l")+`),
+		(SELECT COUNT(*) FROM comments WHERE hidden_at IS NOT NULL AND purged_at IS NULL AND NOT `+heldCommentRow+`)`).Scan(&files, &comments)
 	return files, comments, err
+}
+
+func (s *Store) heldHiddenCount() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT
+		(SELECT COUNT(*) FROM submission_files f WHERE f.hidden_at IS NOT NULL AND f.purged_at IS NULL AND ` + heldRow(heldSubmissionRow, "f") + `) +
+		(SELECT COUNT(*) FROM final_submission_files f WHERE f.hidden_at IS NOT NULL AND f.purged_at IS NULL AND ` + heldRow(heldFinalRow, "f") + `) +
+		(SELECT COUNT(*) FROM submission_links l WHERE l.hidden_at IS NOT NULL AND l.purged_at IS NULL AND ` + heldRow(heldSubmissionRow, "l") + `) +
+		(SELECT COUNT(*) FROM final_submission_links l WHERE l.hidden_at IS NOT NULL AND l.purged_at IS NULL AND ` + heldRow(heldFinalRow, "l") + `) +
+		(SELECT COUNT(*) FROM comments WHERE hidden_at IS NOT NULL AND purged_at IS NULL AND ` + heldCommentRow + `)`).Scan(&n)
+	return n, err
 }
 
 // PurgeHiddenItems physically removes hidden content: the bytes of
@@ -440,13 +461,20 @@ func (s *Store) HiddenItemCounts() (files, comments int, err error) {
 // reported, never unlinked under a live row.
 func (s *Store) PurgeHiddenItems() (PurgeReport, error) {
 	var rep PurgeReport
+	if n, err := s.heldHiddenCount(); err != nil {
+		return rep, err
+	} else {
+		rep.SkippedHold = n
+	}
 	rows, err := s.db.Query(`SELECT 'submission_files', f.id, r.case_id, f.storage_name FROM submission_files f
 		JOIN submissions s ON s.id = f.submission_id
 		JOIN case_recipients r ON r.id = s.case_recipient_id
+		JOIN cases hc ON hc.id = r.case_id AND hc.hold_kind = ''
 		WHERE f.hidden_at IS NOT NULL AND f.purged_at IS NULL
 		UNION ALL
 		SELECT 'final_submission_files', f.id, v.case_id, f.storage_name FROM final_submission_files f
 		JOIN final_submissions v ON v.id = f.final_submission_id
+		JOIN cases hc ON hc.id = v.case_id AND hc.hold_kind = ''
 		WHERE f.hidden_at IS NOT NULL AND f.purged_at IS NULL ORDER BY 1, 2`)
 	if err != nil {
 		return rep, err
@@ -486,6 +514,16 @@ func (s *Store) PurgeHiddenItems() (PurgeReport, error) {
 	var purgeIDs []fileRow
 	var groupErrs []error
 	for _, g := range order {
+		// Re-check the hold at the last moment: one placed after the
+		// list was read must still stop the unlink.
+		var hold string
+		if err := s.db.QueryRow(`SELECT hold_kind FROM cases WHERE id = ?`, g.caseID).Scan(&hold); err != nil {
+			return rep, err
+		}
+		if hold != "" {
+			rep.SkippedHold += len(g.ids)
+			continue
+		}
 		if g.storage == "" { // nothing on disk to remove
 			purgeIDs = append(purgeIDs, g.ids...)
 			continue
@@ -555,10 +593,13 @@ func (s *Store) PurgeHiddenItems() (PurgeReport, error) {
 		n, _ := res.RowsAffected()
 		rep.FileRowsPurged += int(n)
 	}
-	for _, table := range []string{"submission_links", "final_submission_links"} {
-		res, err := tx.Exec(`UPDATE `+table+` SET route='other', document_number='', location='', label='',
+	for _, l := range []struct{ table, held string }{
+		{"submission_links", heldRow(heldSubmissionRow, "submission_links")},
+		{"final_submission_links", heldRow(heldFinalRow, "final_submission_links")},
+	} {
+		res, err := tx.Exec(`UPDATE `+l.table+` SET route='other', document_number='', location='', label='',
 			file_name='', size=0, sha256='', note='', purged_at=?
-			WHERE hidden_at IS NOT NULL AND purged_at IS NULL`, now)
+			WHERE hidden_at IS NOT NULL AND purged_at IS NULL AND NOT `+l.held, now)
 		if err != nil {
 			return rep, err
 		}
@@ -566,7 +607,7 @@ func (s *Store) PurgeHiddenItems() (PurgeReport, error) {
 		rep.ReferenceRowsPurged += int(n)
 	}
 	res, err := tx.Exec(`UPDATE comments SET body = '', purged_at = ?
-		WHERE hidden_at IS NOT NULL AND purged_at IS NULL`, now)
+		WHERE hidden_at IS NOT NULL AND purged_at IS NULL AND NOT `+heldCommentRow, now)
 	if err != nil {
 		return rep, err
 	}
@@ -574,8 +615,8 @@ func (s *Store) PurgeHiddenItems() (PurgeReport, error) {
 	rep.CommentsPurged = int(n)
 	if rep.FileRowsPurged > 0 || rep.ReferenceRowsPurged > 0 || rep.CommentsPurged > 0 {
 		if err := s.auditTx(tx, 0, "accident.purge", "accident", 0,
-			fmt.Sprintf("非表示項目をサーバコマンドで物理削除（提出ファイル %d 行・実ファイル %d 件、外部参照 %d 行、コメント・質疑 %d 件、共有のため見送り %d 行）",
-				rep.FileRowsPurged, rep.PhysicalFilesRemoved, rep.ReferenceRowsPurged, rep.CommentsPurged, rep.SkippedShared)); err != nil {
+			fmt.Sprintf("非表示項目をサーバコマンドで物理削除（提出ファイル %d 行・実ファイル %d 件、外部参照 %d 行、コメント・質疑 %d 件、共有のため見送り %d 行、ホールド中のため見送り %d 行）",
+				rep.FileRowsPurged, rep.PhysicalFilesRemoved, rep.ReferenceRowsPurged, rep.CommentsPurged, rep.SkippedShared, rep.SkippedHold)); err != nil {
 			return rep, err
 		}
 	}
@@ -600,6 +641,9 @@ func (s *Store) PurgeHiddenItems() (PurgeReport, error) {
 // operation; authority and the audit entry are the web layer's.
 // Reports whether a deleted row was actually restored.
 func (s *Store) RestoreAttachment(id int64) (bool, error) {
+	if err := s.ensureAttachmentWritable(id); err != nil {
+		return false, err
+	}
 	res, err := s.db.Exec(`UPDATE attachments SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL`, id)
 	if err != nil {
 		return false, err

@@ -12,8 +12,16 @@ import (
 
 // `shokai check`: is this data directory sound, asked read-only.
 //
-// The database is opened mode=ro and never migrated, so check is
-// safe to run from cron against a live server, against a backup
+// The database is opened mode=ro and never migrated, and every
+// database read below runs in one read-only transaction, so the
+// migration state, integrity, foreign keys, search-index counts
+// and file inventory all describe one snapshot even while a server
+// writes. The files on disk are inherently outside that snapshot:
+// the directory is scanned before it and hashed after it closes
+// (holding a snapshot through hashing would pin the WAL), so a
+// file written or removed meanwhile can still show as an orphan or
+// a miss — re-running settles it, as with an upload in flight.
+// Check is safe to run from cron against a live server, against a backup
 // snapshot, and against a database newer than the binary (which it
 // reports instead of refusing the way Open does). What it verifies:
 //
@@ -101,7 +109,12 @@ func checkDB(db *sql.DB, dbPath string, opts CheckOptions) (*CheckReport, error)
 	report.Capacity = capacityOf(dbPath, onDisk)
 	addDiskSpaceFinding(report)
 
-	state, err := migrationStateOf(db)
+	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	state, err := migrationStateOf(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +137,7 @@ func checkDB(db *sql.DB, dbPath string, opts CheckOptions) (*CheckReport, error)
 
 	if !opts.Quick {
 		report.IntegrityRan = true
-		rows, err := db.Query(`PRAGMA integrity_check`)
+		rows, err := tx.Query(`PRAGMA integrity_check`)
 		if err != nil {
 			report.Problems = append(report.Problems, "integrity_check を実行できません: "+err.Error())
 		} else {
@@ -148,7 +161,7 @@ func checkDB(db *sql.DB, dbPath string, opts CheckOptions) (*CheckReport, error)
 			rows.Close()
 		}
 	}
-	if rows, err := db.Query(`PRAGMA foreign_key_check`); err != nil {
+	if rows, err := tx.Query(`PRAGMA foreign_key_check`); err != nil {
 		report.Problems = append(report.Problems, "foreign_key_check を実行できません: "+err.Error())
 	} else {
 		for rows.Next() {
@@ -176,12 +189,14 @@ func checkDB(db *sql.DB, dbPath string, opts CheckOptions) (*CheckReport, error)
 		return report, nil
 	}
 
-	checkSearchIndex(db, report)
+	checkSearchIndex(tx, report)
 
-	inv, err := collectFileRefs(db)
+	inv, err := collectFileRefs(tx)
 	if err != nil {
 		return nil, err
 	}
+	// Snapshot closed before hashing: disk was never in it.
+	_ = tx.Rollback()
 	report.Problems = append(report.Problems, inv.Problems...)
 	report.SkippedEmpty = inv.SkippedEmpty
 	report.ExternalReferences = inv.ExternalReferences

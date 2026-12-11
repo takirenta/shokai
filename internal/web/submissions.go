@@ -333,8 +333,23 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 	if previous != nil {
 		expected = previous.Version
 	}
-	sub, err := srv.store.CreateSubmissionRecordGuarded(data.Recipient.ID, user.ID,
-		strings.TrimSpace(r.FormValue("note")), data.Proxy, receivedAt, receivedMethod, files, links, store.SubmissionGuard{ExpectedVersion: expected, CarriedFileIDs: carriedFileIDs, CarriedLinkIDs: carriedLinkIDs})
+	sub, err := srv.store.CreateSubmissionRecordGuardedAudited(data.Recipient.ID, user.ID,
+		strings.TrimSpace(r.FormValue("note")), data.Proxy, receivedAt, receivedMethod, files, links, store.SubmissionGuard{ExpectedVersion: expected, CarriedFileIDs: carriedFileIDs, CarriedLinkIDs: carriedLinkIDs},
+		func(sub model.Submission) store.AuditRecord {
+			// Audit text is deliberately generic about contents: case
+			// activity is visible to watchers and other recipients, submitted
+			// filenames/links are not. The proxy facts are in it on purpose.
+			text := fmt.Sprintf("%s が提出を記録（第%d版）", data.Recipient.OrgName, sub.Version)
+			if data.Recipient.Status == model.RecipientAnswered && previous != nil && !data.Proxy {
+				text = fmt.Sprintf("%s が自己訂正として新しい版を提出（第%d版）", data.Recipient.OrgName, sub.Version)
+			}
+			if data.Proxy {
+				text = fmt.Sprintf("取りまとめ部署の担当者が「%s」から受け取った提出を代理記録（第%d版）。%sに%sで受領、登録者：%s",
+					data.Recipient.OrgName, sub.Version, receivedAt.In(jst).Format("2006-01-02 15:04"),
+					model.ReceivedMethodLabel(receivedMethod), user.Name)
+			}
+			return store.AuditRecord{ActorID: user.ID, Action: "recipient.submission", EntityType: "case", EntityID: data.Case.ID, Detail: text}
+		})
 	if err != nil {
 		cleanup()
 		if err == store.ErrSubmissionStale {
@@ -346,22 +361,6 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 		}
 		return
 	}
-	if data.Case.Direction == model.DirectionIncoming && data.Case.Status == model.CaseNotStarted {
-		_ = srv.store.UpdateCaseStatus(data.Case.ID, model.CaseInProgress)
-	}
-	// Audit text is deliberately generic about contents: case
-	// activity is visible to watchers and other recipients, submitted
-	// filenames/links are not. The proxy facts are in it on purpose.
-	text := fmt.Sprintf("%s が提出を記録（第%d版）", data.Recipient.OrgName, sub.Version)
-	if data.Recipient.Status == model.RecipientAnswered && previous != nil && !data.Proxy {
-		text = fmt.Sprintf("%s が自己訂正として新しい版を提出（第%d版）", data.Recipient.OrgName, sub.Version)
-	}
-	if data.Proxy {
-		text = fmt.Sprintf("取りまとめ部署の担当者が「%s」から受け取った提出を代理記録（第%d版）。%sに%sで受領、登録者：%s",
-			data.Recipient.OrgName, sub.Version, receivedAt.In(jst).Format("2006-01-02 15:04"),
-			model.ReceivedMethodLabel(receivedMethod), user.Name)
-	}
-	_ = srv.store.Audit(user.ID, "recipient.submission", "case", data.Case.ID, text)
 	switch {
 	case !data.Proxy:
 		srv.notifyAnswerSubmitted(data.Case, data.Recipient, user.ID)

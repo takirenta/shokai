@@ -102,6 +102,37 @@ func (srv *Server) downloadCaseZIP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "案件が見つかりません")
 		return
 	}
+	items, problems, err := srv.buildCaseZIPItems(c, user)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "JSONの生成に失敗しました")
+		return
+	}
+	if len(problems) > 0 {
+		fail(w, http.StatusInternalServerError,
+			"案件一式ZIPを作成しませんでした。欠落または不一致のファイルがあります："+strings.Join(problems, "、")+"。データディレクトリと check コマンドを確認してください")
+		return
+	}
+
+	if err := srv.store.Audit(user.ID, "export.case_zip", "case", id, "案件一式ZIPをダウンロード（取りまとめ部署）"); err != nil {
+		fail(w, 500, "監査ログを記録できないためダウンロードしません")
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-case-package.zip"`, c.UID()))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	writeZIPItems(w, items)
+}
+
+// buildCaseZIPItems is the one case-package builder, shared by the
+// single-case ZIP and the annual archive package (retention.go) so
+// the two can never drift on privacy, tombstones or hashes. The
+// caller has already established that user is staff/admin of the
+// consolidating unit. Items with no name are manifest-only lines
+// (hidden, deleted and external-reference rows: external bodies are
+// in neither Shokai nor any package). problems names live files
+// that are missing or no longer match their recorded hash.
+func (srv *Server) buildCaseZIPItems(c model.Case, user model.User) ([]zipItem, []string, error) {
+	id := c.ID
 	questions, _ := srv.store.ListQuestions(id)
 	recipients, _ := srv.store.ListRecipients(id)
 	answers, _ := srv.store.CaseAnswers(id) // submitted cache, never drafts
@@ -184,8 +215,7 @@ func (srv *Server) downloadCaseZIP(w http.ResponseWriter, r *http.Request) {
 	}
 	caseJSONBody, err := json.MarshalIndent(pkg, "", "  ")
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "JSONの生成に失敗しました")
-		return
+		return nil, nil, err
 	}
 
 	var items []zipItem
@@ -339,11 +369,13 @@ func (srv *Server) downloadCaseZIP(w http.ResponseWriter, r *http.Request) {
 				note: fmt.Sprintf("第%d版 最終提出外部参照ID %d／%s／実体はこのZIPにありません", v.Version, l.ID, externalReferenceText(l.ExternalFileReference))})
 		}
 	}
-	if len(problems) > 0 {
-		fail(w, http.StatusInternalServerError,
-			"案件一式ZIPを作成しませんでした。欠落または不一致のファイルがあります："+strings.Join(problems, "、")+"。データディレクトリと check コマンドを確認してください")
-		return
-	}
+	return items, problems, nil
+}
+
+// zipManifestRows is the shared manifest: one line per item, the
+// computed and recorded hashes in separate columns, plus the
+// manifest itself (which cannot carry its own hash).
+func zipManifestRows(items []zipItem) [][]string {
 	manifest := [][]string{{"ZIP内パス", "種別", "SHA-256（ZIP作成時に計算）", "記録されたSHA-256（登録時。空欄は未記録で、計算値が登録時の中身を証明するものではありません）", "サイズ", "備考"}}
 	for _, it := range items {
 		size := ""
@@ -352,18 +384,14 @@ func (srv *Server) downloadCaseZIP(w http.ResponseWriter, r *http.Request) {
 		}
 		manifest = append(manifest, []string{it.name, it.kind, it.sha, it.recorded, size, it.note})
 	}
-	manifest = append(manifest, []string{"manifest.csv", "この一覧（自身のハッシュは含みません）", "", "", "", ""})
+	return append(manifest, []string{"manifest.csv", "この一覧（自身のハッシュは含みません）", "", "", "", ""})
+}
 
-	if err := srv.store.Audit(user.ID, "export.case_zip", "case", id, "案件一式ZIPをダウンロード（取りまとめ部署）"); err != nil {
-		fail(w, 500, "監査ログを記録できないためダウンロードしません")
-		return
-	}
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-case-package.zip"`, c.UID()))
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+// writeZIPItems streams manifest.csv and every named item.
+func writeZIPItems(w http.ResponseWriter, items []zipItem) {
 	zw := zip.NewWriter(w)
 	if f, err := zw.Create("manifest.csv"); err == nil {
-		_, _ = f.Write(csvBytes(manifest))
+		_, _ = f.Write(csvBytes(zipManifestRows(items)))
 	}
 	for _, it := range items {
 		if it.name == "" {

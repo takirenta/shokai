@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"embed"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -58,7 +59,9 @@ func (s *Store) WithSourceIP(ip string) *Store {
 // Open opens (creating if needed) the SQLite database at path and runs
 // all pending migrations. A database carrying a migration this
 // binary does not know — newer, or unknown at a known number — is
-// refused before any migration runs (migration_state.go).
+// refused before any migration runs (migration_state.go). An
+// existing database with pending migrations is snapshotted first
+// (preMigrationBackup); if that fails, Open fails.
 func sqliteDSN(path, params string) string {
 	escaped := strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
 	return "file:" + escaped + "?" + params
@@ -107,6 +110,12 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if state.Recorded && len(state.Pending) > 0 {
+		if _, err := preMigrationBackup(db, path, state); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
 	if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
 		db.Close()
 		return nil, err
@@ -122,6 +131,35 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// preMigrationBackup snapshots the database file alone, beside it,
+// before pending migrations touch an existing database — never on a
+// fresh one (no schema_migrations yet), never when nothing is
+// pending, so ordinary startups make no copy. VACUUM INTO is one
+// consistent SQLite snapshot including the WAL; attachments are
+// deliberately not copied (migrations do not rewrite them, and a
+// full snapshot is `shokai backup`), so this file alone is not a
+// backup of the data directory. Failure is fatal: migrating
+// without the way back is worse than not starting. Copies are
+// never pruned here — deleting the operator's rollback point on a
+// schedule nobody chose is not this code's call.
+func preMigrationBackup(db *sql.DB, path string, state MigrationState) (string, error) {
+	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
+	dest := path + ".pre-migration-" + stamp + ".bak"
+	if _, err := os.Stat(dest); err == nil {
+		return "", fmt.Errorf("移行前バックアップ先が既にあります（%s）。マイグレーションは適用していません", dest)
+	}
+	if _, err := db.Exec(`VACUUM INTO ?`, dest); err != nil {
+		_ = os.Remove(dest)
+		return "", fmt.Errorf("移行前バックアップ（%s）を作れないため、マイグレーションを適用せずに停止しました。ディスク空きと書き込み権限を確認してください: %w", dest, err)
+	}
+	if err := os.Chmod(dest, 0o600); err != nil {
+		return "", fmt.Errorf("移行前バックアップ（%s）の権限を設定できないため、マイグレーションを適用せずに停止しました: %w", dest, err)
+	}
+	_ = syncDirPath(filepath.Dir(path))
+	log.Printf("pre-migration database snapshot: %s (pending %s; attachments not copied)", dest, strings.Join(state.Pending, ", "))
+	return dest, nil
 }
 
 // DB exposes the raw handle (used by the seed command).

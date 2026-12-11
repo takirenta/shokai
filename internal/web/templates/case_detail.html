@@ -1,7 +1,8 @@
 {{define "content"}}
 {{$c := .Data.Case}}
 <h1>{{$c.Title}}</h1>
-<p><span class="uid">{{$c.UID}}</span>{{if $c.IsPeriodic}} <span class="badge">定期・{{$c.CadenceLabel}}</span>{{end}}</p>
+<p><span class="uid">{{$c.UID}}</span>{{if $c.IsPeriodic}} <span class="badge">定期・{{$c.CadenceLabel}}</span>{{end}}{{if $c.IsArchived}} <span class="badge">アーカイブ済み（読み取り専用）</span>{{end}}{{if $c.HasHold}} <span class="badge returned">{{$c.HoldLabel}}</span>{{end}}</p>
+{{if $c.IsArchived}}<p class="muted">この案件はアーカイブ済みで読み取り専用です。削除はしていません。複写と書き出しはそのままできます。変更や次回分の作成には、取りまとめ部署が先にアーカイブを解除してください。</p>{{end}}
 
 <div class="issue">
   <div class="issue-main">
@@ -209,7 +210,7 @@
           </form>
           {{end}}
           {{if and $.Data.CanWork (eq .OrgKind "internal") (or $.Data.CanManageCase (eq .OrgID $.CurrentUser.OrgID))}}{{$rec:=.}}<form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/assign" class="inline-form"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><select name="assigned_user_id">{{if index $.Data.AssigneeInvalid $rec.ID}}<option value="current" selected>現在：{{$rec.AssignedUserName}}（要確認）</option>{{end}}<option value="0">担当者未指定</option>{{range $.Data.InternalUsers}}{{if eq .OrgID $rec.OrgID}}<option value="{{.ID}}" {{if eq .ID $rec.AssignedUserID}}selected{{end}}>{{.Name}}</option>{{end}}{{end}}</select><button class="btn small sub" type="submit">担当者を設定</button></form>{{end}}
-          {{if and (ne $c.Kind "external_outgoing") (eq .OrgID $.CurrentUser.OrgID)}}
+          {{if and (not $c.IsArchived) (ne $c.Kind "external_outgoing") (eq .OrgID $.CurrentUser.OrgID)}}
           <a class="btn small" href="/cases/{{$c.ID}}/recipients/{{.ID}}/answer">{{if $c.IsForm}}回答を入力{{else}}提出を記録{{end}}</a>
           {{if and (eq $c.Kind "internal") $c.Deadline (not (index $.Data.PendingExtension .ID))}}
           <form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/extension" class="inline-form">
@@ -423,12 +424,12 @@
       {{else}}
       <p class="muted">まだ投稿はありません。</p>
       {{end}}
-      <form method="post" action="/cases/{{$c.ID}}/recipients/{{.Recipient.ID}}/comments">
+      {{if not $c.IsArchived}}<form method="post" action="/cases/{{$c.ID}}/recipients/{{.Recipient.ID}}/comments">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <label>{{.Recipient.OrgName}} との質疑に投稿（{{$.CurrentUser.Name}} として投稿）</label>
         <textarea name="body" style="min-height:64px"></textarea>
         <p><button class="btn small" type="submit">投稿する</button></p>
-      </form>
+      </form>{{end}}
     </div>
     {{end}}
     {{end}}
@@ -448,12 +449,12 @@
       {{else}}
       <p class="muted">まだ記録はありません。</p>
       {{end}}
-      <form method="post" action="/cases/{{$c.ID}}/comments">
+      {{if not $c.IsArchived}}<form method="post" action="/cases/{{$c.ID}}/comments">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <label>{{if eq $c.Kind "external_outgoing"}}担当者メモ（電話・メールの質疑など）を追加{{else}}コメントを追加{{end}}（{{$.CurrentUser.Name}} として投稿）</label>
         <textarea name="body" style="min-height:64px"></textarea>
         <p><button class="btn" type="submit">投稿する</button></p>
-      </form>
+      </form>{{end}}
     </div>
   </div>
 
@@ -541,8 +542,56 @@
       <p><a data-shortcut="a" aria-keyshortcuts="a" class="btn sub" href="/cases/{{$c.ID}}/aggregate">{{if $c.IsForm}}集計を見る{{else}}提出物一覧を見る{{end}}</a></p>
       <p><a class="btn sub" href="/cases/{{$c.ID}}/export/answers.csv">{{if $c.IsForm}}回答CSVを出力{{else}}提出状況CSVを出力{{end}}</a></p>
       <p><a class="btn sub" href="/cases/{{$c.ID}}/export/package.json">案件パッケージJSON</a></p>
-      {{if .Data.CanManageCase}}<p><a class="btn sub" href="/cases/{{$c.ID}}/export/package.zip">案件一式ZIP（取りまとめ部署のみ）</a></p>
+      {{if .Data.CanManageRetention}}<p><a class="btn sub" href="/cases/{{$c.ID}}/export/package.zip">案件一式ZIP（取りまとめ部署のみ）</a></p>
       <p class="muted">全担当先の全版・質疑・様式・履歴・最終提出と、ハッシュ一覧を含みます。下書きは含みません。</p>{{end}}
+    </div>
+
+
+    <div class="card" id="retention">
+      <h2 style="margin-top:0">保持・アーカイブ</h2>
+      <table>
+        <tr><th>保持見直し日</th><td>{{if $c.RetentionReviewDate}}{{$c.RetentionReviewDate}}{{else}}－（未設定）{{end}}</td></tr>
+        <tr><th>ホールド</th><td>{{if $c.HasHold}}<span class="badge returned">{{$c.HoldLabel}}</span> {{$c.HoldPlacedByName}}／{{jstTime $c.HoldPlacedAt}}{{if .Data.CanManageRetention}}<br>理由：{{$c.HoldReason}}{{end}}{{else}}－{{end}}</td></tr>
+        <tr><th>アーカイブ</th><td>{{if $c.IsArchived}}済み（{{$c.ArchivedByName}}／{{jstTime $c.ArchivedAt}}）{{else}}－{{end}}</td></tr>
+      </table>
+      {{if .Data.CanManageRetention}}
+      {{if not $c.IsArchived}}
+      <form method="post" action="/cases/{{$c.ID}}/retention-review">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <label>保持見直し日（組織の規程で決めた日をそのまま。空にすると取り消し）</label>
+        <input type="date" name="retention_review_date" value="{{$c.RetentionReviewDate}}">
+        <p><button class="btn small" type="submit">見直し日を保存</button></p>
+      </form>
+      {{end}}
+      {{if $c.HasHold}}
+      <form method="post" action="/cases/{{$c.ID}}/hold/release">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <p class="muted">ホールド中はアーカイブできず、サーバの purge-hidden もこの案件に触れません。</p>
+        <p><button class="btn small sub" type="submit">ホールドを解除する</button></p>
+      </form>
+      {{else}}
+      <form method="post" action="/cases/{{$c.ID}}/hold">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <label>法務・事務ホールド（理由必須。理由は取りまとめ部署だけが見ます）</label>
+        <select name="hold_kind"><option value="legal">法務ホールド</option><option value="administrative">事務ホールド</option></select>
+        <input type="text" name="hold_reason" placeholder="理由（必須）" required maxlength="1000">
+        <p><button class="btn small sub" type="submit">ホールドを設定する</button></p>
+      </form>
+      {{end}}
+      {{if $c.IsArchived}}
+      <form method="post" action="/cases/{{$c.ID}}/unarchive">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <p><button class="btn small" type="submit">アーカイブを解除する</button></p>
+      </form>
+      {{else if and $c.IsTerminal (not $c.HasHold)}}
+      <form method="post" action="/cases/{{$c.ID}}/archive">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <p class="muted">日常の一覧・ボード・ダッシュボードから外して読み取り専用にします。削除ではありません。アーカイブ済みだけの絞り込みで検索でき、解除もできます。</p>
+        <p><button class="btn small" type="submit">アーカイブする</button></p>
+      </form>
+      {{else}}<p class="muted">アーカイブできるのは、終了していてホールドのない案件だけです。</p>{{end}}
+      <p><a href="/archive">自部署の年次アーカイブ候補とパッケージ</a></p>
+      {{end}}
     </div>
 
     <div class="card" id="periodic">
@@ -558,7 +607,7 @@
       {{if gt .Data.EditionsTotal (len .Data.Editions)}}<p class="muted">自分が見られる全{{.Data.EditionsTotal}}回のうち直近{{len .Data.Editions}}回を表示しています。<a href="/cases/{{$c.ID}}?editions=all#periodic">全{{.Data.EditionsTotal}}回を表示</a></p>
       {{else if and .Data.EditionsAll (gt .Data.EditionsTotal 12)}}<p class="muted">自分が見られる全{{.Data.EditionsTotal}}回を表示しています。<a href="/cases/{{$c.ID}}#periodic">直近12回に戻す</a></p>{{end}}
       {{else}}<p class="muted">定期照会として結び付けられていません。</p>{{end}}
-      {{if and .Data.CanDuplicate (not .Data.Next)}}
+      {{if and .Data.CanDuplicate (not .Data.Next) (not $c.IsArchived)}}
       <p><a class="btn" href="/cases/{{$c.ID}}/next-edition">次回分を作成</a></p>
       <p class="muted">{{if $c.CadenceLabel}}定期区分（{{$c.CadenceLabel}}）の分だけ、件名のはっきりした年月・四半期と期限を進めます。{{else}}単発案件から作ると年次になり、件名の年と期限を1年進めます。{{end}}確認画面で、廃止・新規・担当者交代を見て、現行様式・担当先・担当者・関係者の引き継ぎを選びます。回答・提出物・コメント・質疑・旧様式・履歴は引き継ぎません。</p>{{end}}
       {{if .Data.CanManagePeriodic}}

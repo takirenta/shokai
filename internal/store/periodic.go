@@ -394,6 +394,7 @@ func (s *Store) NextVisible(c model.Case, orgID, userID int64) (*model.Case, err
 func (s *Store) LinkCandidates(c model.Case, orgID int64) ([]model.Case, error) {
 	rows, err := s.db.Query(caseSelect+` WHERE `+involvedCaseCondition+`
 	 AND c.id<>? AND c.direction=? AND c.kind=? AND c.sender_org_id=? AND COALESCE(c.owner_org_id,0)=?
+	 AND c.archived_at IS NULL
 	 AND NOT EXISTS(SELECT 1 FROM cases n WHERE n.previous_case_id=c.id)
 	 AND (?=0 OR COALESCE(c.series_id,0)<>?) AND (?='' OR c.cadence='' OR c.cadence=?)
 	 ORDER BY COALESCE(NULLIF(c.deadline,''),NULLIF(c.sent_date,''),c.created_at) DESC, c.id DESC LIMIT 100`,
@@ -428,6 +429,12 @@ func (s *Store) LinkPreviousEdition(currentID, previousID, orgID int64) error {
 	prev, err := s.GetCaseInvolved(previousID, orgID)
 	if err != nil {
 		return ErrInvalidEditionLink
+	}
+	if err := s.ensureSeriesWritable(cur); err != nil {
+		return err
+	}
+	if err := s.ensureSeriesWritable(prev); err != nil {
+		return err
 	}
 	if cur.ID == prev.ID || cur.PreviousCaseID != 0 || cur.Direction != prev.Direction || cur.Kind != prev.Kind || cur.SenderOrgID != prev.SenderOrgID || cur.OwnerOrgID != prev.OwnerOrgID || !cadencesCompatible(cur.Cadence, prev.Cadence) {
 		return ErrInvalidEditionLink
@@ -532,6 +539,9 @@ func applyCadence(db interface {
 func (s *Store) SetCadence(id int64, cadence string) error {
 	c, err := s.GetCase(id)
 	if err != nil {
+		return err
+	}
+	if err := s.ensureSeriesWritable(c); err != nil {
 		return err
 	}
 	if err := s.CheckCadenceChange(c, cadence); err != nil {
@@ -699,7 +709,7 @@ func PeriodicDueWindow(c model.Case, today time.Time) (PeriodicDue, bool) {
 }
 func (s *Store) ListPeriodicDue(orgID int64, today time.Time) ([]PeriodicDue, error) {
 	// Involved organizations only: watcher-only users cannot act.
-	rows, err := s.db.Query(caseSelect+` WHERE `+involvedCaseCondition+` AND c.is_periodic=1
+	rows, err := s.db.Query(caseSelect+` WHERE `+involvedCaseCondition+` AND c.archived_at IS NULL AND c.is_periodic=1
 	 AND NOT EXISTS(SELECT 1 FROM cases n WHERE n.previous_case_id=c.id)`, orgID, orgID)
 	if err != nil {
 		return nil, err

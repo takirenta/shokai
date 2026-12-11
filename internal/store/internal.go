@@ -60,6 +60,9 @@ func (s *Store) ValidateCaseParties(kind string, senderID, ownerID int64, recipi
 // sent in one transaction. Staff no longer flip recipients one by one.
 func (s *Store) IssueCase(caseID int64) error { return s.IssueCaseFrom(caseID, "") }
 func (s *Store) IssueCaseFrom(caseID int64, from string) error {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -85,6 +88,9 @@ func (s *Store) IssueCaseFrom(caseID int64, from string) error {
 }
 
 func (s *Store) AssignRecipientUser(recipientID, userID int64) error {
+	if err := s.ensureRecipientWritable(recipientID); err != nil {
+		return err
+	}
 	var v any
 	if userID > 0 {
 		v = userID

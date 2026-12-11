@@ -77,6 +77,9 @@ type CaseBasics struct {
 
 // UpdateCaseBasics overwrites a case's scalar fields.
 func (s *Store) UpdateCaseBasics(caseID int64, b CaseBasics) error {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return err
+	}
 	var sentDate, owner, approver, internalDeadline any
 	if b.InternalDeadline != "" {
 		internalDeadline = b.InternalDeadline
@@ -167,6 +170,9 @@ func (s *Store) CheckFileHandoffChange(c model.Case, handoff string) error {
 // empty. It is called when an outgoing case is issued (created as
 // sent, or moved draft -> sent) without a hand-entered issue date.
 func (s *Store) StampSentDate(caseID int64, date string) error {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return err
+	}
 	_, err := s.db.Exec(`UPDATE cases SET sent_date = ?
 		WHERE id = ? AND COALESCE(sent_date, '') = ''`, date, caseID)
 	return err
@@ -187,6 +193,9 @@ type QuestionEdit struct {
 // carries no answers at all (drafts included); otherwise
 // ErrQuestionHasAnswers is returned and nothing changes.
 func (s *Store) ReplaceQuestions(caseID int64, edits []QuestionEdit) error {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return err
+	}
 	existing, err := s.ListQuestions(caseID)
 	if err != nil {
 		return err
@@ -257,6 +266,9 @@ func (s *Store) ReplaceQuestions(caseID int64, edits []QuestionEdit) error {
 // editable only before 発出， R-06). New organizations are inserted
 // as not_sent.
 func (s *Store) ReplaceRecipients(caseID int64, orgIDs []int64) error {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return err
+	}
 	caseRow, err := s.GetCase(caseID)
 	if err != nil {
 		return err
@@ -363,6 +375,9 @@ func (s *Store) ChangeDeadline(caseID int64, newDeadline string, changedBy int64
 // ChangeDeadlineWithTime is ChangeDeadline including the stated
 // time; a time-only change is a real change with a history row.
 func (s *Store) ChangeDeadlineWithTime(caseID int64, newDeadline, newTime string, changedBy int64, reason string) (string, error) {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return "", err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return "", err
@@ -424,6 +439,9 @@ func (s *Store) ListDeadlineChanges(caseID int64) ([]model.DeadlineChange, error
 // to extend the case's deadline. At most one undecided request may
 // exist per assignment (ErrExtensionPending otherwise).
 func (s *Store) CreateExtensionRequest(caseID, recipientID, requestedBy int64, requestedDeadline, reason string) (int64, error) {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return 0, err
+	}
 	var pending int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM extension_requests
 		WHERE case_recipient_id = ? AND status = 'requested'`, recipientID).Scan(&pending); err != nil {
@@ -501,6 +519,9 @@ func (s *Store) ListExtensionRequests(caseID int64) ([]model.ExtensionRequest, e
 // the same transaction. A request that is no longer pending returns
 // ErrExtensionDecided.
 func (s *Store) DecideExtensionRequest(id int64, approve bool, decidedBy int64, note string) (model.ExtensionRequest, error) {
+	if err := s.ensureExtensionWritable(id); err != nil {
+		return model.ExtensionRequest{}, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return model.ExtensionRequest{}, err

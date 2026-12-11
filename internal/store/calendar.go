@@ -96,7 +96,7 @@ SELECT c.id, c.kind, c.title, COALESCE(c.owner_org_id,0), COALESCE(c.owner_user_
        COALESCE(c.previous_case_id,0), COALESCE(c.series_id,0), c.is_periodic, c.cadence
 FROM cases c
 LEFT JOIN organizations o ON o.id = c.sender_org_id
-WHERE c.status <> 'draft' AND c.status NOT IN `+terminalCaseStatuses+`
+WHERE c.archived_at IS NULL AND c.status <> 'draft' AND c.status NOT IN `+terminalCaseStatuses+`
   AND `+visibleCaseCondition+`
   AND (`+ownerCond+` OR EXISTS (SELECT 1 FROM case_recipients r
        WHERE r.case_id = c.id AND `+recCond+` AND `+waiting+`))

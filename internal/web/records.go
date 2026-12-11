@@ -243,19 +243,21 @@ func (srv *Server) recordFinalSubmission(w http.ResponseWriter, r *http.Request)
 		fail(w, http.StatusBadRequest, "実際に提出したファイルの外部参照を記録してください（アップロード例外案件では実体でも可）")
 		return
 	}
-	v, err := srv.store.CreateFinalSubmission(id, user.ID, submittedAt, method,
-		strings.TrimSpace(r.FormValue("doc_number")), strings.TrimSpace(r.FormValue("note")), files, links)
+	_, err = srv.store.CreateFinalSubmissionAudited(id, user.ID, submittedAt, method,
+		strings.TrimSpace(r.FormValue("doc_number")), strings.TrimSpace(r.FormValue("note")), files, links,
+		func(v model.FinalSubmission) store.AuditRecord {
+			// Generic about contents, like every case-history entry: the
+			// history is readable by watchers and recipient units.
+			return store.AuditRecord{ActorID: user.ID, Action: "case.final_submission", EntityType: "case", EntityID: id,
+				Detail: fmt.Sprintf("外部への最終提出を記録（第%d版）。%sに%sで提出%s",
+					v.Version, submittedAt.In(jst).Format("2006-01-02 15:04"), model.FinalMethodLabel(method),
+					map[bool]string{true: "、文書・依頼番号：" + v.DocNumber, false: ""}[v.DocNumber != ""])}
+		})
 	if err != nil {
 		cleanup()
 		fail(w, http.StatusInternalServerError, "最終提出の記録に失敗しました")
 		return
 	}
-	// Generic about contents, like every case-history entry: the
-	// history is readable by watchers and recipient units.
-	_ = srv.store.Audit(user.ID, "case.final_submission", "case", id,
-		fmt.Sprintf("外部への最終提出を記録（第%d版）。%sに%sで提出%s",
-			v.Version, submittedAt.In(jst).Format("2006-01-02 15:04"), model.FinalMethodLabel(method),
-			map[bool]string{true: "、文書・依頼番号：" + v.DocNumber, false: ""}[v.DocNumber != ""]))
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", id), http.StatusSeeOther)
 }
 

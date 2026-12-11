@@ -59,6 +59,7 @@ func runCheck(args []string) error {
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "使い方: shokai check [-db shokai.db] [-quick]\n\n"+
 			"データベースとファイルを読み取り専用で検査します（マイグレーションは適用しません）。\n"+
+			"データベースの読み取りは1つのスナップショットで、ディスク上のファイルはその外です。\n"+
 			"整合性・外部キー・マイグレーション状態・検索索引の行数・ファイルの欠落／孤立／サイズ／SHA-256・容量を見て、\n"+
 			"問題があれば終了コード1で終わります。稼働中のサーバーにも、バックアップの\n"+
 			"スナップショットにも実行できます。\n\n")
@@ -178,6 +179,7 @@ func runPurgeHidden(args []string) error {
 		fmt.Fprintf(fs.Output(), "使い方: shokai purge-hidden [-db shokai.db] -confirm PURGE-HIDDEN\n\n"+
 			"事故対応で非表示にした提出ファイルの実体、外部参照のメタデータ、コメント本文を物理削除します。\n"+
 			"墓標と監査ログは残ります。既存のバックアップやスナップショットは消えません。\n"+
+			"法務・事務ホールド中の案件は対象外で、件数にも入りません。\n"+
 			"-confirm PURGE-HIDDEN がなければ件数だけを表示して実行しません。\n\n")
 		fs.PrintDefaults()
 	}
@@ -202,8 +204,8 @@ func runPurgeHidden(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("破棄しました: ファイル行 %d、外部参照行 %d、物理ファイル %d、既に欠落 %d、コメント %d、共有中のため見送り %d\n",
-		rep.FileRowsPurged, rep.ReferenceRowsPurged, rep.PhysicalFilesRemoved, rep.MissingFiles, rep.CommentsPurged, rep.SkippedShared)
+	fmt.Printf("破棄しました: ファイル行 %d、外部参照行 %d、物理ファイル %d、既に欠落 %d、コメント %d、共有中のため見送り %d、ホールド中のため見送り %d\n",
+		rep.FileRowsPurged, rep.ReferenceRowsPurged, rep.PhysicalFilesRemoved, rep.MissingFiles, rep.CommentsPurged, rep.SkippedShared, rep.SkippedHold)
 	if rep.SkippedShared > 0 {
 		fmt.Println("注意: 表示中の行と実体を共有するグループは削除していません。")
 	}

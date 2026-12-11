@@ -24,6 +24,9 @@ var ErrRecipientExists = errors.New("recipient already on the case")
 // a row that did submit); the actor and time are recorded either
 // way.
 func (s *Store) SetRecipientStatusWithReason(recipientID int64, status, reason string, actorID int64) error {
+	if err := s.ensureRecipientWritable(recipientID); err != nil {
+		return err
+	}
 	var by any
 	if actorID > 0 {
 		by = actorID
@@ -38,6 +41,9 @@ func (s *Store) SetRecipientStatusWithReason(recipientID int64, status, reason s
 // SetCaseStatusWithReason is SetRecipientStatusWithReason for a
 // case: 中止・無効, or closing with rows still unresolved.
 func (s *Store) SetCaseStatusWithReason(caseID int64, status, reason string, actorID int64) error {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return err
+	}
 	var by any
 	if actorID > 0 {
 		by = actorID
@@ -68,6 +74,9 @@ func (s *Store) RecipientHasResponse(recipientID int64) (bool, error) {
 // remove: a row with history leaves through 対象外 with a reason,
 // never by disappearing.
 func (s *Store) AddRecipients(caseID int64, orgIDs []int64) ([]model.Recipient, error) {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return nil, err
+	}
 	if len(orgIDs) == 0 {
 		return nil, ErrInvalidCaseParties
 	}
@@ -116,6 +125,9 @@ func (s *Store) AddRecipients(caseID int64, orgIDs []int64) ([]model.Recipient, 
 var ErrStatusChanged = errors.New("status changed")
 
 func (s *Store) SetCaseStatusWithReasonFrom(caseID int64, from, status, reason string, actorID int64) error {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return err
+	}
 	var by any
 	if actorID > 0 {
 		by = actorID
@@ -132,6 +144,9 @@ func (s *Store) SetCaseStatusWithReasonFrom(caseID int64, from, status, reason s
 	return nil
 }
 func (s *Store) UpdateCaseStatusFrom(caseID int64, from, status string) error {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return err
+	}
 	res, err := s.db.Exec(`UPDATE cases SET status=?,status_reason='',status_set_by=NULL,status_set_at=NULL,updated_at=? WHERE id=? AND status=?`, status, Now(), caseID, from)
 	if err != nil {
 		return err

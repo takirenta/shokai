@@ -113,6 +113,9 @@ func (s *Store) EligibleWorker(userID, orgID int64) (model.User, error) {
 // worker of the consolidating unit. Authority — who may ask — is the
 // web layer's check; the audit entry is the caller's, as elsewhere.
 func (s *Store) SetCaseOwner(caseID, userID int64) error {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return err
+	}
 	var unitID int64
 	err := s.db.QueryRow(`SELECT `+ownerOrgExpr+` FROM cases c WHERE c.id = ?`, caseID).Scan(&unitID)
 	if err != nil {
@@ -292,7 +295,7 @@ func (s *Store) HandoverLists(unitID, personID int64, today string) (Handover, e
 		return h, err
 	}
 
-	q := caseSelect + ` WHERE ` + ownerOrgExpr + ` = ? AND c.status NOT IN ` + terminalCaseStatuses
+	q := caseSelect + ` WHERE ` + ownerOrgExpr + ` = ? AND c.archived_at IS NULL AND c.status NOT IN ` + terminalCaseStatuses
 	args := []any{unitID}
 	if personID > 0 {
 		q += ` AND c.owner_user_id = ?`
@@ -313,7 +316,7 @@ func (s *Store) HandoverLists(unitID, personID int64, today string) (Handover, e
 	// Recipient rows addressed to the unit, then their cases.
 	rq := recipientSelect + `
 		JOIN cases c ON c.id = r.case_id
-		WHERE r.org_id = ? AND c.status NOT IN ` + terminalCaseStatuses + `
+		WHERE r.org_id = ? AND c.archived_at IS NULL AND c.status NOT IN ` + terminalCaseStatuses + `
 		  AND c.status <> 'draft' AND r.status NOT IN ` + resolvedRecipientStatuses
 	rargs := []any{unitID}
 	if personID > 0 {
@@ -430,11 +433,11 @@ func (s *Store) HandoverPeople(unitID int64) ([]HandoverPerson, error) {
 		WHERE u.org_id = ?
 		   OR EXISTS (SELECT 1 FROM cases c
 		              WHERE `+ownerOrgExpr+` = ? AND c.owner_user_id = u.id
-		                AND c.status NOT IN `+terminalCaseStatuses+`)
+		                AND c.archived_at IS NULL AND c.status NOT IN `+terminalCaseStatuses+`)
 		   OR EXISTS (SELECT 1 FROM case_recipients r
 		              JOIN cases c ON c.id = r.case_id
 		              WHERE r.org_id = ? AND r.assigned_user_id = u.id
-		                AND c.status NOT IN `+terminalCaseStatuses+`
+		                AND c.archived_at IS NULL AND c.status NOT IN `+terminalCaseStatuses+`
 		                AND c.status <> 'draft' AND r.status NOT IN `+resolvedRecipientStatuses+`)
 		ORDER BY (u.org_id = ?) DESC, u.id`, unitID, unitID, unitID, unitID)
 	if err != nil {
@@ -461,7 +464,7 @@ func (s *Store) HandoverPeople(unitID int64) ([]HandoverPerson, error) {
 func (s *Store) OpenOwnedCases(unitID, personID int64) ([]model.Case, error) {
 	cases, err := s.queryCases(caseSelect+`
 		WHERE `+ownerOrgExpr+` = ? AND c.owner_user_id = ?
-		  AND c.status NOT IN `+terminalCaseStatuses, unitID, personID)
+		  AND c.archived_at IS NULL AND c.status NOT IN `+terminalCaseStatuses, unitID, personID)
 	if err != nil {
 		return nil, err
 	}
@@ -512,7 +515,7 @@ func (s *Store) TransferOpenOwnedCases(unitID, fromID, toID, actorID int64, expe
 	}
 	rows, err := tx.Query(caseSelect+`
 		WHERE `+ownerOrgExpr+` = ? AND c.owner_user_id = ?
-		  AND c.status NOT IN `+terminalCaseStatuses+`
+		  AND c.archived_at IS NULL AND c.status NOT IN `+terminalCaseStatuses+`
 		ORDER BY c.id`, unitID, fromID)
 	if err != nil {
 		return nil, err

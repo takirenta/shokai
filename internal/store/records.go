@@ -35,6 +35,20 @@ type FormSubmissionMeta struct {
 // version row, a legacy baseline, or submitted values written
 // before versions existed.
 func (s *Store) SubmitFormAnswers(recipientID int64, values map[int64]string, m FormSubmissionMeta) (model.FormSubmission, error) {
+	return s.submitFormAnswers(recipientID, values, m, nil)
+}
+
+// SubmitFormAnswersAudited is the web submit: the version, the
+// recipient's 提出済 status, an incoming case's move out of 未着手
+// and the audit row audit composes from the fixed version commit
+// together or not at all.
+func (s *Store) SubmitFormAnswersAudited(recipientID int64, values map[int64]string, m FormSubmissionMeta, audit func(model.FormSubmission) AuditRecord) (model.FormSubmission, error) {
+	return s.submitFormAnswers(recipientID, values, m, audit)
+}
+func (s *Store) submitFormAnswers(recipientID int64, values map[int64]string, m FormSubmissionMeta, audit func(model.FormSubmission) AuditRecord) (model.FormSubmission, error) {
+	if err := s.ensureRecipientWritable(recipientID); err != nil {
+		return model.FormSubmission{}, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return model.FormSubmission{}, err
@@ -87,13 +101,26 @@ func (s *Store) SubmitFormAnswers(recipientID int64, values map[int64]string, m 
 			return model.FormSubmission{}, err
 		}
 	}
+	out := model.FormSubmission{ID: id, CaseRecipientID: recipientID, Version: version,
+		SubmittedBy: m.ActorID, Proxy: m.Proxy, ReceivedAt: ParseTime(received),
+		ReceivedMethod: m.ReceivedMethod, CorrectionReason: strings.TrimSpace(m.CorrectionReason),
+		CreatedAt: ParseTime(now), Values: values}
+	if audit != nil {
+		if _, err := tx.Exec(`UPDATE case_recipients SET status=?,responded_at=?,status_reason='',status_set_by=NULL,status_set_at=NULL,updated_at=? WHERE id=?`,
+			model.RecipientAnswered, now, now, recipientID); err != nil {
+			return model.FormSubmission{}, err
+		}
+		if err := startIncomingCaseTx(tx, recipientID); err != nil {
+			return model.FormSubmission{}, err
+		}
+		if err := s.writeAudit(tx, audit(out)); err != nil {
+			return model.FormSubmission{}, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return model.FormSubmission{}, err
 	}
-	return model.FormSubmission{ID: id, CaseRecipientID: recipientID, Version: version,
-		SubmittedBy: m.ActorID, Proxy: m.Proxy, ReceivedAt: ParseTime(received),
-		ReceivedMethod: m.ReceivedMethod, CorrectionReason: strings.TrimSpace(m.CorrectionReason),
-		CreatedAt: ParseTime(now), Values: values}, nil
+	return out, nil
 }
 
 func (s *Store) listFormSubmissions(where string, args ...any) ([]model.FormSubmission, error) {
@@ -172,6 +199,20 @@ func (s *Store) LatestFormValues(recipientID int64) (map[int64]string, error) {
 // with recipient submissions; on error the caller removes them.
 func (s *Store) CreateFinalSubmission(caseID, recordedBy int64, submittedAt time.Time, method, docNumber, note string,
 	files []model.FinalSubmissionFile, links []model.FinalSubmissionLink) (model.FinalSubmission, error) {
+	return s.createFinalSubmission(caseID, recordedBy, submittedAt, method, docNumber, note, files, links, nil)
+}
+
+// CreateFinalSubmissionAudited inserts the audit row audit composes
+// from the fixed version in the same transaction.
+func (s *Store) CreateFinalSubmissionAudited(caseID, recordedBy int64, submittedAt time.Time, method, docNumber, note string,
+	files []model.FinalSubmissionFile, links []model.FinalSubmissionLink, audit func(model.FinalSubmission) AuditRecord) (model.FinalSubmission, error) {
+	return s.createFinalSubmission(caseID, recordedBy, submittedAt, method, docNumber, note, files, links, audit)
+}
+func (s *Store) createFinalSubmission(caseID, recordedBy int64, submittedAt time.Time, method, docNumber, note string,
+	files []model.FinalSubmissionFile, links []model.FinalSubmissionLink, audit func(model.FinalSubmission) AuditRecord) (model.FinalSubmission, error) {
+	if err := s.ensureCaseWritable(caseID); err != nil {
+		return model.FinalSubmission{}, err
+	}
 	if len(files) == 0 && len(links) == 0 {
 		return model.FinalSubmission{}, ErrEmptySubmission
 	}
@@ -241,12 +282,18 @@ func (s *Store) CreateFinalSubmission(caseID, recordedBy int64, submittedAt time
 		links[i].ID, _ = r.LastInsertId()
 		links[i].FinalSubmissionID = id
 	}
+	out := model.FinalSubmission{ID: id, CaseID: caseID, Version: version, SubmittedAt: submittedAt,
+		Method: method, DocNumber: docNumber, Note: note, RecordedBy: recordedBy,
+		CreatedAt: ParseTime(now), Files: files, Links: links}
+	if audit != nil {
+		if err := s.writeAudit(tx, audit(out)); err != nil {
+			return model.FinalSubmission{}, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return model.FinalSubmission{}, err
 	}
-	return model.FinalSubmission{ID: id, CaseID: caseID, Version: version, SubmittedAt: submittedAt,
-		Method: method, DocNumber: docNumber, Note: note, RecordedBy: recordedBy,
-		CreatedAt: ParseTime(now), Files: files, Links: links}, nil
+	return out, nil
 }
 
 func maskHiddenFinalFile(f *model.FinalSubmissionFile) {
@@ -357,6 +404,9 @@ func (s *Store) GetFinalSubmissionFile(id int64) (model.FinalSubmissionFile, err
 // one row's exception deadline. A set needs a reason; the audit
 // entry is the caller's, as elsewhere.
 func (s *Store) SetRecipientDeadlineOverride(recipientID, actorID int64, date, clock, reason string) error {
+	if err := s.ensureRecipientWritable(recipientID); err != nil {
+		return err
+	}
 	if date == "" {
 		_, err := s.db.Exec(`UPDATE case_recipients SET deadline_override='',deadline_override_time='',
 			deadline_override_reason='',deadline_override_set_by=NULL,deadline_override_set_at=NULL,updated_at=?

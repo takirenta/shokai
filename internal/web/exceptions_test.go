@@ -259,7 +259,7 @@ func TestExceptionsAuthorityProgressAndClosure(t *testing.T) {
 	code, body = f.post(t, "a", statusPath(id, rec["d"].ID), url.Values{"status": {"done"}, "reason": {"電話でゼロ件を確認"}})
 	want(t, "empty done with reason", code, 200, body)
 	_, body = get(t, f.cl["a"], fmt.Sprintf("%s/cases/%d/export/package.json", f.base, id))
-	for _, s := range []string{`"version": 10`, `"progress_not_applicable": 1`, `"progress_excluded": 1`,
+	for _, s := range []string{`"version": 11`, `"progress_not_applicable": 1`, `"progress_excluded": 1`,
 		`"recipient_applicable": 1`, "電話でゼロ件を確認", `"status": "not_applicable"`} {
 		if !strings.Contains(body, s) {
 			t.Errorf("package JSON missing %s", s)

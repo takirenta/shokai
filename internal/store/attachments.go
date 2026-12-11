@@ -108,6 +108,9 @@ func insertAttachment(q querier, a model.Attachment) (int64, error) {
 // CreateAttachment inserts one attachment metadata row and returns
 // its ID.
 func (s *Store) CreateAttachment(a model.Attachment) (int64, error) {
+	if err := s.ensureCaseWritable(a.CaseID); err != nil {
+		return 0, err
+	}
 	return insertAttachment(s.db, a)
 }
 
@@ -121,6 +124,9 @@ var ErrTemplateNotCurrent = errors.New("replaced attachment is not a live curren
 // one transaction — the case never shows both as current, and never
 // neither. The old row is re-read inside the transaction.
 func (s *Store) CreateTemplateReplacement(a model.Attachment, replacesID int64, reason string) (int64, model.Attachment, error) {
+	if err := s.ensureCaseWritable(a.CaseID); err != nil {
+		return 0, model.Attachment{}, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, model.Attachment{}, err
@@ -150,6 +156,9 @@ func (s *Store) CreateTemplateReplacement(a model.Attachment, replacesID int64, 
 // whether a live row matched; authority and the reason rules are
 // the web layer's. The replaces link is left as history.
 func (s *Store) ClassifyAttachment(id int64, kind, state, reason string) (bool, error) {
+	if err := s.ensureAttachmentWritable(id); err != nil {
+		return false, err
+	}
 	a := model.Attachment{Kind: kind, TemplateState: state, SupersededReason: reason}
 	normalizeAttachment(&a)
 	res, err := s.db.Exec(`UPDATE attachments SET kind = ?, template_state = ?, superseded_reason = ?
@@ -266,6 +275,9 @@ func (s *Store) GetAttachment(id int64) (model.Attachment, error) {
 // listed or served, and the deletion is recorded in the audit log
 // by the caller.
 func (s *Store) DeleteAttachment(id int64) error {
+	if err := s.ensureAttachmentWritable(id); err != nil {
+		return err
+	}
 	_, err := s.db.Exec(`UPDATE attachments SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL`,
 		Now(), id)
 	return err
@@ -273,6 +285,11 @@ func (s *Store) DeleteAttachment(id int64) error {
 
 // CreateAttachments registers a set in one transaction: all rows or none.
 func (s *Store) CreateAttachments(atts []model.Attachment) ([]int64, error) {
+	for _, a := range atts {
+		if err := s.ensureCaseWritable(a.CaseID); err != nil {
+			return nil, err
+		}
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err

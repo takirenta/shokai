@@ -297,13 +297,7 @@ func planFingerprint(plan any) string {
 }
 
 func (s *Store) importAudit(q querier, actorID int64, action, entityType string, entityID int64, detail string) error {
-	var actor any
-	if actorID > 0 {
-		actor = actorID
-	}
-	_, err := q.Exec(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, detail, source_ip)
-		VALUES (?, ?, ?, ?, ?, ?)`, actor, action, entityType, entityID, detail, s.sourceIP)
-	return err
+	return s.writeAudit(q, AuditRecord{actorID, action, entityType, entityID, detail})
 }
 
 // --- User import ---------------------------------------------------------
