@@ -30,7 +30,7 @@ var returnToPaths = []*regexp.Regexp{
 	regexp.MustCompile(`^/$`),
 	regexp.MustCompile(`^/(dashboard|cases|board|reminders|handover|audit|notifications)$`),
 	regexp.MustCompile(`^/cases/new$`),
-	regexp.MustCompile(`^/cases/[0-9]+(/edit|/aggregate)?$`),
+	regexp.MustCompile(`^/cases/[0-9]+(/edit|/aggregate|/submit)?$`),
 	regexp.MustCompile(`^/cases/[0-9]+/recipients/[0-9]+/answer$`),
 	regexp.MustCompile(`^/cases/[0-9]+/attachments/[0-9]+/download$`),
 	regexp.MustCompile(`^/cases/[0-9]+/recipients/[0-9]+/submission-files/[0-9]+/download$`),

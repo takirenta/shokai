@@ -55,6 +55,16 @@ type ActionItem struct {
 	Recipient model.Recipient
 }
 
+// ActionWaiting is the dashboard's limited own-unit worklist plus
+// counts over the whole set, not just the rows that fit. Returned
+// and Overdue can overlap: a 差し戻し past its deadline is both.
+type ActionWaiting struct {
+	Items    []ActionItem
+	Total    int
+	Returned int
+	Overdue  int
+}
+
 // inMarks is an IN list's placeholders and arguments, for the
 // bounded ID sets a page or a section already holds.
 func inMarks(ids []int64) (string, []any) {
@@ -128,43 +138,74 @@ func (s *Store) queryDashboardCases(where string, args []any) ([]model.Case, int
 }
 
 // ListActionWaiting returns the dashboard's first section,
-// 自部署の対応待ち: the user's own unit's recipient rows that still
-// need action (actionWaitingCondition in filters.go — sent /
-// drafting / returned, case neither terminal nor draft, unassigned
-// rows included), in effective-deadline order with no-deadline
-// last. This is the unit's worklist, not the person's: an inquiry
-// nobody has picked up must be visible to everyone in the unit,
-// viewers included (they just cannot submit).
+// 自部署の対応待ち, without the date-derived counts.
 func (s *Store) ListActionWaiting(orgID int64) ([]ActionItem, int, error) {
+	waiting, err := s.listActionWaiting(orgID, "")
+	return waiting.Items, waiting.Total, err
+}
+
+// ListActionWaitingForDashboard is ListActionWaiting plus the
+// returned / overdue counts over the whole set. today is an ISO
+// date; overdue uses the same date-only rule as ListOverdueCases
+// (the row's chasing date, exception deadline included, is before
+// today).
+//
+// The set is the user's own unit's recipient rows that still need
+// action (actionWaitingCondition in filters.go — sent / drafting /
+// returned, case neither terminal nor draft, unassigned rows
+// included). 差し戻し rows come first: work somebody already
+// submitted once and had sent back is the easiest to believe is
+// finished, so it must not sit below the section limit behind
+// earlier deadlines. Within returned and within the rest, rows are
+// in chasing-deadline order with no-deadline last; overdue rows
+// also keep their place in the separate 期限超過 section. This is the
+// unit's worklist, not the person's: an inquiry nobody has picked
+// up must be visible to everyone in the unit, viewers included
+// (they just cannot submit).
+func (s *Store) ListActionWaitingForDashboard(orgID int64, today string) (ActionWaiting, error) {
+	return s.listActionWaiting(orgID, today)
+}
+
+func (s *Store) listActionWaiting(orgID int64, today string) (ActionWaiting, error) {
 	// One row per recipient row; a unit has at most one row per
 	// case, so this matches the case-list waiting filter's set.
+	// Status and chasing date ride along with the IDs this query
+	// already scans in full, so the counts cost no second query.
 	where := `c.archived_at IS NULL AND c.status NOT IN ` + terminalCaseStatuses + ` AND c.status <> 'draft'
 		AND r.org_id = ? AND r.status IN ('sent', 'drafting', 'returned')`
-	rows, err := s.db.Query(`SELECT c.id, r.id FROM cases c JOIN case_recipients r ON r.case_id = c.id
-		WHERE `+where+` ORDER BY (`+recipientDeadlineExpr+` = '') ASC, `+recipientDeadlineExpr+` ASC, c.id DESC`, orgID)
+	rows, err := s.db.Query(`SELECT c.id, r.id, r.status, `+recipientDeadlineExpr+` FROM cases c JOIN case_recipients r ON r.case_id = c.id
+		WHERE `+where+` ORDER BY (r.status = 'returned') DESC, (`+recipientDeadlineExpr+` = '') ASC, `+recipientDeadlineExpr+` ASC, c.id DESC`, orgID)
 	if err != nil {
-		return nil, 0, err
+		return ActionWaiting{}, err
 	}
+	var waiting ActionWaiting
 	var ids [][2]int64
 	for rows.Next() {
 		var pair [2]int64
-		if err := rows.Scan(&pair[0], &pair[1]); err != nil {
+		var status, deadline string
+		if err := rows.Scan(&pair[0], &pair[1], &status, &deadline); err != nil {
 			rows.Close()
-			return nil, 0, err
+			return ActionWaiting{}, err
+		}
+		if status == model.RecipientReturned {
+			waiting.Returned++
+		}
+		if today != "" && deadline != "" && deadline < today {
+			waiting.Overdue++
 		}
 		ids = append(ids, pair)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return nil, 0, err
+		return ActionWaiting{}, err
 	}
 	rows.Close()
-	total := len(ids)
+	waiting.Total = len(ids)
 	if len(ids) > DashboardSectionLimit {
 		ids = ids[:DashboardSectionLimit]
 	}
 	if len(ids) == 0 {
-		return nil, total, nil
+		return waiting, nil
 	}
 	caseIDs := make([]int64, len(ids))
 	recIDs := make([]int64, len(ids))
@@ -173,36 +214,36 @@ func (s *Store) ListActionWaiting(orgID int64) ([]ActionItem, int, error) {
 	}
 	cases, err := s.casesByID(caseIDs)
 	if err != nil {
-		return nil, 0, err
+		return ActionWaiting{}, err
 	}
 	marks, args := inMarks(recIDs)
 	recRows, err := s.db.Query(recipientSelect+` WHERE r.id IN (`+marks+`)`, args...)
 	if err != nil {
-		return nil, 0, err
+		return ActionWaiting{}, err
 	}
 	recs := map[int64]model.Recipient{}
 	for recRows.Next() {
 		rec, err := scanRecipient(recRows)
 		if err != nil {
 			recRows.Close()
-			return nil, 0, err
+			return ActionWaiting{}, err
 		}
 		recs[rec.ID] = rec
 	}
 	if err := recRows.Err(); err != nil {
 		recRows.Close()
-		return nil, 0, err
+		return ActionWaiting{}, err
 	}
 	recRows.Close()
-	out := make([]ActionItem, 0, len(ids))
+	waiting.Items = make([]ActionItem, 0, len(ids))
 	for _, pair := range ids {
 		if c, ok := cases[pair[0]]; ok {
 			if rec, ok := recs[pair[1]]; ok {
-				out = append(out, ActionItem{Case: c, Recipient: rec})
+				waiting.Items = append(waiting.Items, ActionItem{Case: c, Recipient: rec})
 			}
 		}
 	}
-	return out, total, nil
+	return waiting, nil
 }
 
 // ListMyCases returns the user's still-open cases

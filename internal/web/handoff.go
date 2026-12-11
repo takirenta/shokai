@@ -78,16 +78,66 @@ func deadlineOrUnset(s string) string {
 	return s
 }
 
-// handoffHead is the block both texts share: what the case is, when
-// it is due, and where it lives.
+// handoffActionable reports whether a text may still ask anyone
+// to act: open for work, or a draft whose text is being prepared.
+// Terminal and archived cases ask nothing.
+func handoffActionable(c model.Case) bool {
+	return !c.IsArchived() && (c.IsOpenForWork() || c.Status == model.CaseDraft)
+}
+
+// submitLinkLines is the block both texts lead with while work is
+// still possible (a draft included: its text says not to send it
+// until issuance, and the same link works once issued). The one
+// shared link resolves each reader to their own unit's screen
+// after login (submit_link.go), so no unit's row URL — and nothing
+// private — rides in a text pasted to everyone. It is the case URL
+// plus /submit, so it inherits caseURL's safety whole: the
+// operator's -public-url when configured, else the request's own
+// scheme and host, never a forwarded header, and a relative path
+// when the host does not parse back to itself. A terminal or
+// archived case gets no link: nothing is being asked of anyone.
+func submitLinkLines(c model.Case, caseURL string) []string {
+	if !handoffActionable(c) {
+		return nil
+	}
+	submit := caseURL + "/submit"
+	switch {
+	case c.IsForm():
+		return []string{
+			"■回答入力はこちら",
+			submit,
+			"ログインすると、自部署の入力画面が直接開きます。",
+			"",
+		}
+	case c.AllowsFileUpload():
+		return []string{
+			"■提出・提出記録はこちら",
+			submit,
+			"既存の経路で提出した分は、提出後に開いて記録してください。経路がない分は、この画面へ置いてください。ログインすると、自部署の画面が直接開きます。",
+			"",
+		}
+	default:
+		return []string{
+			"■提出記録はこちら",
+			submit,
+			"先に既存の経路で提出し、その後に開いて記録してください。ログインすると、自部署の記録画面が直接開きます。",
+			"",
+		}
+	}
+}
+
+// handoffHead is the block both texts share: the direct submission
+// link first, then what the case is, when it is due, and the case
+// page for the templates and details.
 func handoffHead(c model.Case, caseURL string) []string {
 	deadlineLabel := "回答期限"
 	if c.Kind == model.CaseKindExternalIncoming {
 		deadlineLabel = "外部への提出期限"
 	}
-	lines := []string{
+	lines := submitLinkLines(c, caseURL)
+	lines = append(lines,
 		fmt.Sprintf("UID：%s（%s／%s）", c.UID(), model.CaseKindLabel(c.Kind), c.ResponseMethodLabel()),
-	}
+	)
 	if c.Kind == model.CaseKindExternalIncoming && c.SenderOrgName != "" {
 		lines = append(lines, "発出元："+c.SenderOrgName)
 	}
@@ -96,7 +146,7 @@ func handoffHead(c model.Case, caseURL string) []string {
 	}
 	lines = append(lines,
 		deadlineLabel+"："+deadlineOrUnset(c.DeadlineText()),
-		"案件ページ："+caseURL,
+		"案件ページ："+caseURL+"（様式・原本・詳細はこちら）",
 	)
 	return lines
 }
@@ -146,15 +196,25 @@ func buildHandoffTexts(c model.Case, recipients []model.Recipient, caseURL strin
 		if c.InternalDeadline != "" {
 			by = "内部期限"
 		}
-		a = append(a, "外部から届いた照会（起点：外部）をShokaiに登録しました。担当先の組織内部署のみなさんは、"+by+"までに提出し、案件ページに記録してください。外部への最終提出は取りまとめ部署が既存の経路で行います。")
+		intro := "外部から届いた照会（起点：外部）をShokaiに登録しました。"
+		if handoffActionable(c) {
+			intro += "担当先の組織内部署のみなさんは、" + by + "までに対応してください。"
+		}
+		a = append(a, intro+"外部への最終提出は取りまとめ部署が既存の経路で行います。")
 	} else {
-		a = append(a, "組織内で始まる照会（起点：組織内）をShokaiに登録しました。担当先の組織内部署のみなさんは、期限までに提出し、案件ページに記録してください。")
+		intro := "組織内で始まる照会（起点：組織内）をShokaiに登録しました。"
+		if handoffActionable(c) {
+			intro += "担当先の組織内部署のみなさんは、期限までに対応してください。"
+		}
+		a = append(a, intro)
 	}
 	a = append(a, handoffHead(c, caseURL)...)
-	if c.IsForm() {
-		a = append(a, "回答は案件ページの画面入力でお願いします。")
-	} else {
-		a = append(a, fileHandoffInstruction(c))
+	if handoffActionable(c) {
+		if c.IsForm() {
+			a = append(a, "回答は上のリンクの画面入力でお願いします。")
+		} else {
+			a = append(a, fileHandoffInstruction(c))
+		}
 	}
 	if desc := strings.TrimSpace(c.Description); desc != "" {
 		a = append(a, "", "依頼内容：", desc)
@@ -165,7 +225,7 @@ func buildHandoffTexts(c model.Case, recipients []model.Recipient, caseURL strin
 		return out
 	}
 	r := handoffSubject(c, "催促")
-	r = append(r, "次の照会がまだそろっていません。担当先の組織内部署のみなさんは、期限までに提出し、案件ページに記録してください。")
+	r = append(r, "次の照会がまだそろっていません。担当先の組織内部署のみなさんは、期限までに対応してください。")
 	r = append(r, handoffHead(c, caseURL)...)
 	if !c.IsForm() {
 		r = append(r, fileHandoffInstruction(c))
@@ -184,7 +244,7 @@ func buildHandoffTexts(c model.Case, recipients []model.Recipient, caseURL strin
 
 func fileHandoffInstruction(c model.Case) string {
 	if c.AllowsFileUpload() {
-		return "様式・原本の参照は案件ページにあります。この案件はアップロード例外です。既存経路で提出した分は経路と、文書・受付番号または保存先のどちらかを記録し（ファイル名・ハッシュは任意）、経路がない分だけ実体をShokaiへ置いてください。"
+		return "様式・原本の参照は案件ページにあります。この案件はアップロード例外です。既存経路で提出した分は上のリンクから経路と、文書・受付番号または保存先のどちらかを記録し（ファイル名・ハッシュは任意）、経路がない分だけ実体をその画面へ置いてください。"
 	}
-	return "様式・原本の参照は案件ページにあります。記入したファイルは決裁・承認システム、メール、共有フォルダ、国・相手先システムなど実際の既存経路で提出し、その後、案件ページに記録してください。最低限は経路と、文書・受付番号または保存先のどちらかだけです。ファイル名・サイズ・ハッシュは任意で、ファイルを選べばブラウザが計算します。Shokaiは提出ファイルの実体を受け取りません。"
+	return "様式・原本の参照は案件ページにあります。記入したファイルは決裁・承認システム、メール、共有フォルダ、国・相手先システムなど実際の既存経路で提出し、その後、上の提出記録リンクから記録してください。最低限は経路と、文書・受付番号または保存先のどちらかだけです。ファイル名・サイズ・ハッシュは任意で、ファイルを選べばブラウザが計算します。Shokaiは提出ファイルの実体を受け取りません。"
 }

@@ -3,6 +3,7 @@ package web
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -117,4 +118,97 @@ func externalReferenceText(r model.ExternalFileReference) string {
 	}
 	parts = append(parts, "実体はShokaiにありません")
 	return strings.Join(parts, "／")
+}
+
+// --- The one-field paste -----------------------------------------------
+//
+// The ordinary submission is one thing the person already has on
+// the clipboard: a document number from the approval system, or a
+// URL / UNC path. Asking them to first decide which of two fields
+// it belongs in, and then re-choose a route that has not changed
+// in a year, is the burden this removes. Classification stays
+// conservative — only shapes that cannot be a document number are
+// locations:
+//
+//   - a URL (any scheme://, plus file: and the schemes that must
+//     never be recorded as a "document number"), a UNC or other
+//     backslash path, a drive path, or an absolute /path is a
+//     location, and goes through the existing location validation
+//     unchanged. A drive path or ftp URL is therefore refused with
+//     the usual message, never quietly filed as a number.
+//   - everything else — 福環第123号, DOC:2026-1, A/2026/123 — is a
+//     document number.
+//
+// The route is inferred only where the shape settles it: a UNC path
+// or file URL is a shared folder, whatever the select says (the
+// screen states this). An https URL could be the approval system, a
+// national system or a storage service, so it and a document number
+// use the selected route, which the screen prefills from the
+// remembered one. No selection is an error, not a guess.
+
+var (
+	pasteURLRe   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
+	pasteDriveRe = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
+)
+
+func pastedIsLocation(s string) bool {
+	lower := strings.ToLower(s)
+	for _, scheme := range []string{"file:", "javascript:", "data:", "ftp:", "mailto:"} {
+		if strings.HasPrefix(lower, scheme) {
+			return true
+		}
+	}
+	return strings.HasPrefix(s, `\`) || strings.HasPrefix(s, "/") ||
+		pasteURLRe.MatchString(s) || pasteDriveRe.MatchString(s)
+}
+
+// parsePastedReference reads the paste field. nil, nil is an empty
+// field: the manual rows, a carried set or an upload exception may
+// be the whole submission.
+func parsePastedReference(raw, selectedRoute string) (*model.ExternalFileReference, error) {
+	s := strings.TrimSpace(raw)
+	// Explorer's "copy as path" wraps the path in double quotes.
+	if len(s) >= 2 && strings.HasPrefix(s, `"`) && strings.HasSuffix(s, `"`) {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	if s == "" {
+		return nil, nil
+	}
+	if strings.ContainsAny(s, "\r\n") {
+		return nil, fmt.Errorf("貼り付け欄には、文書・受付番号または保存先を1件だけ入れてください（複数件は詳細入力を使ってください）")
+	}
+	ref := model.ExternalFileReference{Route: strings.TrimSpace(selectedRoute)}
+	if pastedIsLocation(s) {
+		// Validate before asking about the route, so an unusable
+		// path is reported as itself.
+		loc, err := model.ValidateStorageLocation(s)
+		if err != nil {
+			return nil, fmt.Errorf("貼り付けた保存先：%s", err.Error())
+		}
+		ref.Location = loc
+		if strings.HasPrefix(s, `\\`) || strings.HasPrefix(strings.ToLower(s), "file:") {
+			ref.Route = model.ReferenceSharedFolder
+		}
+	} else {
+		ref.DocumentNumber = s
+	}
+	if ref.Route == "" {
+		return nil, fmt.Errorf("貼り付けた参照の受け渡し・保管経路を選んでください（UNCパスとfile URLだけは共有フォルダとして自動で記録します）")
+	}
+	normalized, err := model.NormalizeExternalFileReference(ref)
+	if err != nil {
+		return nil, fmt.Errorf("貼り付けた参照：%s", err.Error())
+	}
+	return &normalized, nil
+}
+
+// sameReferenceIdentity reports whether two references name the
+// same document number or the same location. It guards only the
+// paste field against the manual rows and the carried set: both
+// fields filled with different things is two references, recorded
+// as two, but the same thing typed twice is an error the person
+// resolves, never a silent duplicate or a silent drop.
+func sameReferenceIdentity(a, b model.ExternalFileReference) bool {
+	return a.DocumentNumber != "" && a.DocumentNumber == b.DocumentNumber ||
+		a.Location != "" && a.Location == b.Location
 }

@@ -15,7 +15,8 @@ import (
 //
 // The order is the point. The first thing on the page is what the
 // user's own unit still has to submit, unassigned rows included,
-// each linking straight to its submission / answer page; overdue
+// 差し戻し first and apart, each row carrying an explicit
+// 提出を記録 action to its submission / answer page; overdue
 // and the next 14 days are separate sections, so old misses never
 // bury next week's deadlines. Work sections exclude terminal cases
 // (store/dashboard.go), every section shows its total, and a
@@ -37,27 +38,41 @@ type periodicItem struct {
 	CanCreate bool
 }
 
+// waitingItem is one 自部署の対応待ち row with what its table needs
+// beyond the store row: whether its chasing date has passed, and
+// whether this user may record a submission at all (a viewer sees
+// the worklist, linked to the case, with no 提出を記録 action).
+type waitingItem struct {
+	store.ActionItem
+	Overdue bool
+	CanWork bool
+}
+
 type dashboardData struct {
-	Waiting       []store.ActionItem
-	WaitingTotal  int
-	Overdue       []deadlineItem
-	OverdueTotal  int
-	Upcoming      []deadlineItem
-	UpcomingTotal int
-	UpcomingDays  int
-	Pending       []store.PendingCase
-	PendingTotal  int
-	Periodic      []periodicItem
-	MyCases       []model.Case
-	MyCasesTotal  int
-	Sent          []model.Case
-	SentTotal     int
-	WaitingURL    string // case list filtered to 自部署の対応待ち
-	OverdueURL    string // case list filtered to overdue cases
-	UpcomingURL   string // case list filtered to the next 14 days
-	ReviewURL     string // case list filtered to approval-pending cases
-	MyFilterURL   string // case list filtered to the user's open cases
-	SentURL       string // case list filtered to open consolidated cases
+	Returned       []waitingItem // 差し戻し, shown first and apart
+	Waiting        []waitingItem // the rest of 自部署の対応待ち
+	WaitingShown   int           // len(Returned) + len(Waiting)
+	WaitingTotal   int
+	ReturnedTotal  int // over the whole set, not just the rows shown
+	WaitingOverdue int
+	Overdue        []deadlineItem
+	OverdueTotal   int
+	Upcoming       []deadlineItem
+	UpcomingTotal  int
+	UpcomingDays   int
+	Pending        []store.PendingCase
+	PendingTotal   int
+	Periodic       []periodicItem
+	MyCases        []model.Case
+	MyCasesTotal   int
+	Sent           []model.Case
+	SentTotal      int
+	WaitingURL     string // case list filtered to 自部署の対応待ち
+	OverdueURL     string // case list filtered to overdue cases
+	UpcomingURL    string // case list filtered to the next 14 days
+	ReviewURL      string // case list filtered to approval-pending cases
+	MyFilterURL    string // case list filtered to the user's open cases
+	SentURL        string // case list filtered to open consolidated cases
 }
 
 func (srv *Server) dashboard(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +81,7 @@ func (srv *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	todayDate, _ := time.Parse("2006-01-02", today)
 	upcomingLimit := todayDate.AddDate(0, 0, store.DashboardUpcomingDays).Format("2006-01-02")
 
-	waiting, waitingTotal, err := srv.store.ListActionWaiting(user.OrgID)
+	waiting, err := srv.store.ListActionWaitingForDashboard(user.OrgID, today)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "自部署の対応待ちの取得に失敗しました")
 		return
@@ -103,8 +118,9 @@ func (srv *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := dashboardData{
-		Waiting: waiting, WaitingTotal: waitingTotal,
-		OverdueTotal: overdueTotal, UpcomingTotal: upcomingTotal,
+		WaitingTotal: waiting.Total, ReturnedTotal: waiting.Returned,
+		WaitingOverdue: waiting.Overdue,
+		OverdueTotal:   overdueTotal, UpcomingTotal: upcomingTotal,
 		UpcomingDays: store.DashboardUpcomingDays,
 		Pending:      pending, PendingTotal: pendingTotal,
 		MyCases: my, MyCasesTotal: myTotal,
@@ -116,6 +132,24 @@ func (srv *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		MyFilterURL: caseListURL(store.CaseFilter{Mine: true}),
 		SentURL:     caseListURL(store.CaseFilter{Consolidating: true}),
 	}
+	// The store already puts 差し戻し first; the page keeps them in
+	// their own table so a sent-back submission cannot be skimmed
+	// past as one more unsubmitted row.
+	canWork := model.EffectiveRole(user.Role) != model.RoleViewer
+	for _, item := range waiting.Items {
+		deadline := item.Case.EffectiveDeadline()
+		if item.Recipient.DeadlineOverride != "" {
+			deadline = item.Recipient.DeadlineOverride
+		}
+		row := waitingItem{ActionItem: item, CanWork: canWork,
+			Overdue: deadline != "" && deadline < today}
+		if item.Recipient.Status == model.RecipientReturned {
+			data.Returned = append(data.Returned, row)
+		} else {
+			data.Waiting = append(data.Waiting, row)
+		}
+	}
+	data.WaitingShown = len(data.Returned) + len(data.Waiting)
 	for _, d := range due {
 		// A legacy external-outgoing series gets no next edition,
 		// so it is not prompted here; the case itself stays in the

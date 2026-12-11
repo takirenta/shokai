@@ -218,8 +218,71 @@ func (srv *Server) notifyThreadComment(c model.Case, rec model.Recipient, actor 
 // --- Notifications page -------------------------------------------------
 
 type notificationsData struct {
-	Notifications []model.Notification
+	Notifications []notificationItem
 	Unread        int
+}
+
+// notificationItem is a notification with where opening it goes,
+// decided from the case's state now, not when the event happened.
+type notificationItem struct {
+	model.Notification
+	Destination string // "" when the notification has no visible case
+	ActionLabel string
+}
+
+// notificationAsksForSubmission names the events whose whole
+// point is that the reader's own unit has a submission to record:
+// the case was issued to it, it was added after issuance, or its
+// submission was sent back. Every other event — comments,
+// questions, a submission by somebody else, completion, an
+// exception, a cancellation, a deadline or extension notice, a
+// common notice or a new template — is read on the case page,
+// where the thing it announces actually is.
+func notificationAsksForSubmission(kind string) bool {
+	switch kind {
+	case model.NotifyCaseSent, model.NotifyRecipientAdded, model.NotifyAnswerReturned:
+		return true
+	}
+	return false
+}
+
+// decorateNotifications resolves each notification's destination
+// in one bounded query for the page. A submission event opens the
+// unit's own submission screen through /cases/{id}/submit (which
+// resolves the row from the logged-in user and re-checks
+// visibility) only while that row still waits — sent / drafting /
+// returned on an open case. Opened late, after the submission was
+// recorded, completed, excepted or the case closed, it goes to
+// the case page instead of a form with nothing to do; so does a
+// viewer, who cannot record anything. CaseID is already 0 for a
+// case the user can no longer see (store/notifications.go), so
+// nothing here can resurrect a hidden case.
+func (srv *Server) decorateNotifications(user model.User, items []model.Notification) ([]notificationItem, error) {
+	var caseIDs []int64
+	if model.EffectiveRole(user.Role) != model.RoleViewer {
+		for _, n := range items {
+			if n.CaseID > 0 && notificationAsksForSubmission(n.Kind) {
+				caseIDs = append(caseIDs, n.CaseID)
+			}
+		}
+	}
+	waiting, err := srv.store.ActionWaitingCaseIDs(user.OrgID, caseIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]notificationItem, 0, len(items))
+	for _, n := range items {
+		item := notificationItem{Notification: n, ActionLabel: "案件を開く"}
+		if n.CaseID > 0 {
+			item.Destination = fmt.Sprintf("/cases/%d", n.CaseID)
+			if waiting[n.CaseID] && notificationAsksForSubmission(n.Kind) {
+				item.Destination = fmt.Sprintf("/cases/%d/submit", n.CaseID)
+				item.ActionLabel = "提出を記録"
+			}
+		}
+		out = append(out, item)
+	}
+	return out, nil
 }
 
 // notificationsPage serves GET /notifications: the user's
@@ -238,8 +301,13 @@ func (srv *Server) notificationsPage(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "通知の取得に失敗しました")
 		return
 	}
+	decorated, err := srv.decorateNotifications(user, items)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "通知の取得に失敗しました")
+		return
+	}
 	srv.render(w, r, "notifications.html", "通知", notificationsData{
-		Notifications: items, Unread: unread,
+		Notifications: decorated, Unread: unread,
 	})
 }
 
@@ -254,9 +322,11 @@ func (srv *Server) markAllNotificationsRead(w http.ResponseWriter, r *http.Reque
 }
 
 // openNotification handles POST /notifications/{id}/open: marks
-// the notification read and sends the user to its case
-// (click-through). A notification that is not the user's is a 404,
-// like everywhere else in the app.
+// the notification read and sends the user where the notification
+// points now (decorateNotifications — the own submission screen
+// for a submission event still waiting, the case otherwise).
+// A notification that is not the user's is a 404, like everywhere
+// else in the app.
 func (srv *Server) openNotification(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r, "id")
 	if err != nil {
@@ -269,12 +339,20 @@ func (srv *Server) openNotification(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "通知が見つかりません")
 		return
 	}
+	// The destination is resolved before the read mark, so a
+	// failure here leaves the notification unread rather than
+	// consumed by an error page.
+	decorated, err := srv.decorateNotifications(user, []model.Notification{n})
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "通知の取得に失敗しました")
+		return
+	}
 	if err := srv.store.MarkNotificationRead(user.ID, id); err != nil {
 		fail(w, http.StatusInternalServerError, "通知の更新に失敗しました")
 		return
 	}
-	if n.CaseID > 0 {
-		http.Redirect(w, r, fmt.Sprintf("/cases/%d", n.CaseID), http.StatusSeeOther)
+	if decorated[0].Destination != "" {
+		http.Redirect(w, r, decorated[0].Destination, http.StatusSeeOther)
 		return
 	}
 	http.Redirect(w, r, "/notifications", http.StatusSeeOther)

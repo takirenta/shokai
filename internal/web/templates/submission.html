@@ -13,6 +13,24 @@
 {{range .Files}}{{if .IsHidden}}<p class="muted">{{hiddenText .AccidentHiding}}（提出ファイルID {{.ID}}／案件ID {{$c.ID}}）</p>{{else}}<p>ファイル：<a href="/cases/{{$c.ID}}/recipients/{{$d.Recipient.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}{{if .Carried}}／前版から引き継ぎ{{end}}／SHA-256 {{.SHA256}}／提出ファイルID {{.ID}}／案件ID {{$c.ID}}</span></p>{{end}}{{end}}
 {{range .Links}}{{if .IsHidden}}<p class="muted">{{hiddenText .AccidentHiding}}（提出外部参照ID {{.ID}}／案件ID {{$c.ID}}）</p>{{else}}<p>{{template "externalReference" .ExternalFileReference}} <span class="muted">{{if .Carried}}前版から引き継ぎ／{{end}}提出外部参照ID {{.ID}}／案件ID {{$c.ID}}</span></p>{{end}}{{end}}
 {{if .Note}}<p>メモ：{{.Note}}</p>{{end}}
+<p><strong>記録しました。</strong>この版は後から変更も削除もできません。{{if $d.Editable}}間違えていたら、取り消しではなく<a href="#submission-correction">新しい版で訂正</a>してください（この版は履歴に残ります）。{{else}}訂正が必要な場合は、取りまとめ部署の差し戻し後に新しい版で提出してください。{{end}}</p>
+<label for="receipt-text">完了連絡の文面（コピー用。Shokaiは送信しません。文書番号・保存先・ファイル名・ハッシュは入りません）</label>
+<textarea id="receipt-text" readonly rows="4">{{$d.ReceiptText}}</textarea>
+<p><button class="btn small" type="button" data-receipt-copy>完了文面をコピー</button> <span class="muted" data-receipt-copy-status aria-live="polite"></span></p>
+<script>
+(function () {
+  var b = document.querySelector("[data-receipt-copy]");
+  var ta = document.getElementById("receipt-text");
+  var st = document.querySelector("[data-receipt-copy-status]");
+  if (!b || !ta) return;
+  b.addEventListener("click", function () {
+    function fallback() { ta.focus(); ta.select(); st.textContent = "選択しました。Ctrl/Cmd+Cでコピーしてください"; }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(ta.value).then(function () { st.textContent = "コピーしました"; }, fallback);
+    } else fallback();
+  });
+})();
+</script>
 <p><a class="btn sub" href="/cases/{{$c.ID}}">案件詳細に戻る</a></p>
 </div>
 {{end}}
@@ -48,10 +66,29 @@
 </select>
 <p class="muted">登録者はあなた（{{.CurrentUser.Name}}）として残ります。受領日時と登録日時は分けて記録されます。</p>
 {{end}}
+{{if eq $d.Recipient.Status "returned"}}<div class="error" role="alert" data-return-reason>
+<p style="margin:0"><strong>差し戻されています。</strong>{{if $d.Recipient.StatusReason}}理由：{{$d.Recipient.StatusReason}}{{else}}理由の記録はありません。{{end}}{{if $d.Recipient.StatusSetByName}} <span class="muted">（{{$d.Recipient.StatusSetByName}}／{{jstTime $d.Recipient.StatusSetAt}}）</span>{{end}}</p>
+<p style="margin:6px 0 0">直した提出の文書・受付番号または保存先を下の欄に貼ってください。貼り付けた参照は、最初は前版の外部参照の差し替えとして扱います。</p>
+</div>{{end}}
+<h2 id="submission-correction">提出を記録する</h2>
+{{if $c.AllowsFileUpload}}<p><strong>この案件はアップロード例外です。</strong>既存経路で受け渡した分は下に参照を記録でき、経路がない分だけ実体をShokaiへ置けます。</p>{{else}}<p>まず決裁・承認システム、メール、共有フォルダ、国・相手先システムなど<strong>実際の既存経路で提出</strong>し、その文書・受付番号または保存先をここに記録してください。Shokaiは提出ファイルの実体を受け取りません。</p>{{end}}
+<label for="paste-reference">文書・受付番号、または保存先URL・UNCパス（貼り付けるだけ）</label>
+<input id="paste-reference" type="text" name="paste_reference" maxlength="2048" autocomplete="off" value="{{$d.Form.Get "paste_reference"}}"{{if $d.AutofocusPaste}} autofocus{{end}} aria-describedby="paste-help">
+<p class="muted" id="paste-help">URL・UNCパス・file URLは保存先、それ以外は文書・受付番号として記録します。UNCパスとfile URLは経路の選択にかかわらず共有フォルダとして記録します。内容未固定（ハッシュなし）の参照です。実体はShokaiへ送られません。欄でEnterを押すと送信せず提出ボタンへ移ります。Ctrl/Cmd+Enterでそのまま記録できます。</p>
+<label for="paste-route">受け渡し・保管経路</label>
+<select id="paste-route" name="paste_route">
+{{template "referenceRouteOptions" $d.PasteRoute}}
+</select>
+{{if and (not $d.Form.Present) $d.RouteDefaultText}}<p class="muted" data-route-default>経路は{{$d.RouteDefaultText}}を最初に選んでいます。違えば変えてください。覚えているのは経路だけで、文書・受付番号や保存先、ハッシュは覚えていません。</p>{{end}}
+{{if $d.CurrentHasLinks}}<fieldset data-paste-disposition>
+<legend>貼り付けた参照の扱い（貼り付け欄に入れたときだけ）</legend>
+<label style="font-weight:normal"><input type="radio" name="paste_disposition" value="replace_links"{{if eq $d.PasteDisposition "replace_links"}} checked{{end}}> 前版の外部参照をすべて差し替える（新しい版には今回入れた参照だけが入ります。保存ファイルは下のチェックどおり）</label>
+<label style="font-weight:normal"><input type="radio" name="paste_disposition" value="add"{{if eq $d.PasteDisposition "add"}} checked{{end}}> 前版の参照に1件追加する（下で「残す」チェックを外したものは入りません）</label>
+</fieldset>{{end}}
 {{with $d.Current}}
 <input type="hidden" name="submission_set" value="1"><input type="hidden" name="expected_submission_version" value="{{.Version}}">
 <h2>前版（第{{.Version}}版）の提出物</h2>
-<p class="muted">新しい版は提出物一式として固定されます。何も変えなければ前版の外部参照（と、例外案件では保存ファイル）をそのまま引き継ぎます。外すものはチェックを外してください。外部参照を差し替えるときは古い方を外して下に新しい参照を入れてください。</p>
+<p class="muted">新しい版は提出物一式として固定されます。何も変えなければ前版の外部参照（と、例外案件では保存ファイル）をそのまま引き継ぎます。外すものはチェックを外してください。貼り付け欄で「前版の外部参照をすべて差し替える」を選んだ場合は、下の「残す」チェックにかかわらず前版の外部参照は新しい版に入りません（保存ファイルはチェックどおりです）。参照を1件だけ入れ替える場合は、古い方のチェックを外して詳細入力か貼り付け欄の追加を使ってください。</p>
 {{range .Files}}
 <div class="activity-item">
 {{if .IsHidden}}<p class="muted">{{hiddenText .AccidentHiding}}（提出ファイルID {{.ID}}／案件ID {{$c.ID}}）。新しい版へは引き継がれません。代わりが必要なら下で選んでください。</p>{{else}}<label style="font-weight:normal"><input type="checkbox" name="keep_file_id" value="{{.ID}}"{{if or (not $d.Form.Present) ($d.Form.Has "keep_file_id" (printf "%d" .ID))}} checked{{end}}> 残す：<strong>{{.FileName}}</strong> <span class="muted">{{fileSize .Size}}／SHA-256 {{.SHA256}}</span></label>{{end}}
@@ -66,9 +103,11 @@
 {{end}}
 
 {{end}}
-<h2>提出を記録する</h2>
-{{if $c.AllowsFileUpload}}<p><strong>この案件はアップロード例外です。</strong>既存経路で受け渡した分は下に参照を記録でき、経路がない分だけ実体をShokaiへ置けます。</p>{{else}}<p>まず決裁・承認システム、メール、共有フォルダ、国・相手先システムなど<strong>実際の既存経路で提出</strong>し、その文書・受付番号または保存先をここに記録してください。Shokaiは提出ファイルの実体を受け取りません。</p>{{end}}
+<details data-manual-references{{if $d.ManualOpen}} open{{end}}>
+<summary>詳細入力（ファイル名・サイズ・SHA-256、複数件、番号と保存先の両方を記録する場合）</summary>
+<p class="muted">貼り付け欄と詳細入力に違うものを入れた場合は、別々の参照として両方記録します。同じ文書・受付番号または保存先が重なった場合は、記録せずに知らせます。</p>
 {{template "referenceRows" (referenceRowsData "submission" 3 $d.Form)}}
+</details>
 {{if $c.AllowsFileUpload}}<h2>実体をShokaiへ置く（例外）</h2>
 <div class="dropzone" data-dropzone data-no-shortcuts tabindex="0" role="group" aria-label="提出ファイルのドロップ先。Enterキーでファイル選択を開きます">
 <p><strong>ここにファイルをドロップ</strong>するか、下から選んでください（複数可、今回アップロードする分は差し替えと合わせて10件まで、各20MBまで。前版から引き継ぐ分は数えません）。追加でドロップ・選択すると足していきます。</p>
@@ -82,8 +121,24 @@
 {{end}}
 <label for="submission-note">提出メモ（任意）</label><textarea id="submission-note" name="note">{{$d.Form.Get "note"}}</textarea>
 {{if $c.AllowsFileUpload}}<label style="font-weight:normal"><input type="checkbox" name="confirm_duplicates" value="1"{{if $d.Form.Has "confirm_duplicates" "1"}} checked{{end}}> 同じ内容の保存ファイルがあっても記録する（前版や今回の別のファイルとSHA-256が一致する場合の確認。ふだんはチェック不要です）</label>{{end}}
-<p><button class="btn" data-primary-submit type="submit">{{if $d.Proxy}}提出を代理記録する{{else}}提出を記録する{{end}}</button></p>
+<p><button class="btn" data-primary-submit type="submit">{{if $d.Proxy}}提出を代理記録する{{else}}提出を記録する{{end}}</button> <span class="muted">Ctrl/Cmd+Enterでも記録できます</span></p>
 </div></form>
+<script>
+// Plain Enter in the paste field must not record a submission the
+// person has not looked at: it moves to the submit button, where a
+// second Enter is a deliberate act. Ctrl/Cmd+Enter (layout) still
+// submits from anywhere, and IME composition keeps its own Enter.
+(function () {
+  var input = document.getElementById("paste-reference");
+  if (!input) return;
+  input.addEventListener("keydown", function (e) {
+    if (e.key !== "Enter" || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    var b = input.form && input.form.querySelector("[data-primary-submit]");
+    if (b) b.focus();
+  });
+})();
+</script>
 <script>
 // Drag and drop over the plain file input, no library. The input
 // stays the one thing the form submits: dropped or picked files are

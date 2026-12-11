@@ -94,7 +94,7 @@ func containsID(ids []int64, want int64) bool {
 	return false
 }
 
-func TestActionWaitingOwnUnitOnlyInDeadlineOrder(t *testing.T) {
+func TestActionWaitingOwnUnitOnlyReturnedFirst(t *testing.T) {
 	st := newTestStore(t)
 	w := newDashboardWorld(t, st)
 
@@ -135,7 +135,8 @@ func TestActionWaitingOwnUnitOnlyInDeadlineOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []int64{incoming, drafting, unassigned, returned} // effective deadline, none last
+	// 差し戻し first even with no deadline, then the rest by effective deadline.
+	want := []int64{returned, incoming, drafting, unassigned}
 	if total != len(want) || len(items) != len(want) {
 		t.Fatalf("waiting = %d rows, total %d, want %d", len(items), total, len(want))
 	}
@@ -147,10 +148,10 @@ func TestActionWaitingOwnUnitOnlyInDeadlineOrder(t *testing.T) {
 			t.Errorf("waiting[%d] recipient org = %d, want own unit", i, item.Recipient.OrgID)
 		}
 	}
-	if items[2].Recipient.AssignedUserID != 0 {
+	if items[3].Recipient.AssignedUserID != 0 {
 		t.Error("the unassigned row should say so")
 	}
-	if items[3].Recipient.AssignedUserName == "" {
+	if items[0].Recipient.AssignedUserName == "" {
 		t.Error("the assigned row should name its assignee")
 	}
 	for _, id := range []int64{draft, closed, submitted} {

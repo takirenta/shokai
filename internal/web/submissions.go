@@ -77,6 +77,158 @@ type submissionData struct {
 	NowLocal string
 	// Form is the posted form on a validation re-render.
 	Form formValues
+	// RouteDefault is the remembered route for the paste field —
+	// the route alone, never a past number, location or hash
+	// (store/route_default.go).
+	RouteDefault store.RememberedRoute
+}
+
+// PasteRoute is the route select's current value: what was posted
+// on a re-render, else the remembered route, else nothing.
+func (d submissionData) PasteRoute() string {
+	if d.Form.Present() {
+		return d.Form.Get("paste_route")
+	}
+	return d.RouteDefault.Route
+}
+
+// RouteDefaultText explains, in the screen's words, where the
+// prefilled route came from. Empty when there is no safe default.
+func (d submissionData) RouteDefaultText() string {
+	if d.Proxy {
+		switch d.RouteDefault.Source {
+		case "current_row":
+			return "この担当先の前回の代理記録と同じ経路"
+		case "previous_edition":
+			return "前回分でこの部署について代理記録した経路"
+		case "series":
+			return "このシリーズでこの部署について直近に代理記録した経路"
+		case "person_recent":
+			return "あなたがこの部署について直近に代理記録した経路"
+		case "unit_recent":
+			return "この部署について直近に代理記録した経路"
+		}
+		return ""
+	}
+	switch d.RouteDefault.Source {
+	case "current_row":
+		return "この担当先の前版と同じ経路"
+	case "previous_edition":
+		return "前回分でこの部署が使った経路"
+	case "series":
+		return "このシリーズでこの部署が直近に使った経路"
+	case "person_recent":
+		return "あなたがこの部署で直近に使った経路"
+	case "unit_recent":
+		return "この部署が直近に使った経路"
+	}
+	return ""
+}
+
+// ManualOpen keeps the detailed reference rows unfolded on a
+// re-render when anything was typed into them.
+func (d submissionData) ManualOpen() bool {
+	for name, vs := range d.Form.Values {
+		if !strings.HasPrefix(name, "ref_") {
+			continue
+		}
+		for _, v := range vs {
+			if strings.TrimSpace(v) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CurrentHasLinks reports a live external reference in the current
+// version — the only situation where a pasted reference could be a
+// replacement rather than an addition.
+func (d submissionData) CurrentHasLinks() bool {
+	if d.Current == nil {
+		return false
+	}
+	for _, l := range d.Current.Links {
+		if !l.IsHidden() {
+			return true
+		}
+	}
+	return false
+}
+
+// PasteDisposition is what a pasted reference does to the previous
+// version's references. A return asks for a corrected submission,
+// so the screen starts on replacement — visibly, as a checked
+// radio the person can switch — instead of quietly fixing the old
+// and new references into one set. An ordinary self-correction may
+// just as well be an addition, so it starts there. The choice has
+// no effect at all when the paste field is empty: the keep
+// checkboxes govern, exactly as before.
+func (d submissionData) PasteDisposition() string {
+	if v := d.Form.Get("paste_disposition"); v == "add" || v == "replace_links" {
+		return v
+	}
+	if d.Recipient.Status == model.RecipientReturned {
+		return "replace_links"
+	}
+	return "add"
+}
+
+// AutofocusPaste puts the cursor in the one field the ordinary
+// submitter needs. Not on a receipt (the receipt is what to read),
+// not after an error (the error is), and not for a proxy
+// registration, whose received date/time and channel come first
+// and must not be scrolled past.
+func (d submissionData) AutofocusPaste() bool {
+	return d.Editable && d.Receipt == nil && d.Error == "" && !d.Proxy
+}
+
+// ReceiptText is the copy-ready completion note for the person's
+// usual mail or chat. Shokai sends nothing, and the text carries
+// only what a colleague needs to find the record — UID, title,
+// unit, version, time, route — never a document number, location,
+// filename or hash.
+func (d submissionData) ReceiptText() string {
+	r := d.Receipt
+	if r == nil {
+		return ""
+	}
+	lines := []string{"提出を記録しました。"}
+	if r.Proxy {
+		lines[0] = "提出を代理記録しました。"
+	}
+	lines = append(lines,
+		d.Case.UID()+" "+d.Case.Title,
+		fmt.Sprintf("%s／第%d版／%s", d.Recipient.OrgName, r.Version, r.CreatedAt.In(jst).Format("2006-01-02 15:04")))
+	var routes []string
+	seen := map[string]bool{}
+	refs, files := 0, 0
+	for _, l := range r.Links {
+		if l.IsHidden() {
+			continue
+		}
+		refs++
+		if !seen[l.Route] {
+			seen[l.Route] = true
+			routes = append(routes, l.RouteLabel())
+		}
+	}
+	for _, f := range r.Files {
+		if !f.IsHidden() {
+			files++
+		}
+	}
+	var parts []string
+	if refs > 0 {
+		parts = append(parts, fmt.Sprintf("経路：%s／外部参照%d件", strings.Join(routes, "、"), refs))
+	}
+	if files > 0 {
+		parts = append(parts, fmt.Sprintf("Shokai保存ファイル%d件", files))
+	}
+	if len(parts) > 0 {
+		lines = append(lines, strings.Join(parts, "／"))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (srv *Server) buildSubmissionData(data answerData, user model.User, receiptVersion int) submissionData {
@@ -85,6 +237,9 @@ func (srv *Server) buildSubmissionData(data answerData, user model.User, receipt
 	out.Submissions, _ = srv.store.ListSubmissionsForRecipient(data.Recipient.ID)
 	out.Current = latestSubmission(out.Submissions)
 	out.NowLocal = time.Now().In(jst).Format("2006-01-02T15:04")
+	if out.Editable {
+		out.RouteDefault, _ = srv.store.RememberedSubmissionRoute(data.Case, data.Recipient, user, data.Proxy)
+	}
 	for i := range out.Submissions {
 		if receiptVersion > 0 && out.Submissions[i].Version == receiptVersion {
 			out.Receipt = &out.Submissions[i]
@@ -200,6 +355,33 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 		again(http.StatusBadRequest, err.Error())
 		return
 	}
+	// The one-field paste, beside the manual rows rather than
+	// instead of them: a paste and a different manual reference are
+	// two references and both are recorded; the same number or
+	// location in both is an error to resolve, never a silent
+	// duplicate or a silent drop.
+	pasted, err := parsePastedReference(r.FormValue("paste_reference"), r.FormValue("paste_route"))
+	if err != nil {
+		again(http.StatusBadRequest, err.Error())
+		return
+	}
+	disposition := r.FormValue("paste_disposition")
+	if disposition != "" && disposition != "add" && disposition != "replace_links" {
+		again(http.StatusBadRequest, "貼り付けた参照の扱い（追加／差し替え）が不正です")
+		return
+	}
+	if pasted != nil {
+		for _, ref := range newRefs {
+			if sameReferenceIdentity(*pasted, ref) {
+				again(http.StatusBadRequest, "貼り付け欄と詳細入力に、同じ文書・受付番号または保存先が入っています。どちらか一方にしてください。何も記録していません")
+				return
+			}
+		}
+		if len(newRefs) >= 10 {
+			again(http.StatusBadRequest, "1回に記録できる外部ファイル参照は10件までです（貼り付け分を含みます）")
+			return
+		}
+	}
 	if !data.Case.AllowsFileUpload() && r.MultipartForm != nil {
 		for _, headers := range r.MultipartForm.File {
 			if len(presentUploads(headers)) > 0 {
@@ -237,6 +419,23 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 	for _, v := range r.Form["keep_link_id"] {
 		if id, err := strconv.ParseInt(v, 10, 64); err == nil {
 			keepLinks[id] = true
+		}
+	}
+	// Replacement is explicit and paste-only: the checked radio on
+	// the screen (a return starts there), effective only when the
+	// paste field was actually used. An empty paste leaves the keep
+	// checkboxes in charge, and stored files are never touched by
+	// it — a pasted reference replaces references. In addition
+	// mode, pasting what a kept reference already names is an
+	// error, not the same document twice in one version.
+	replaceLinks := pasted != nil && disposition == "replace_links"
+	if pasted != nil && !replaceLinks && previous != nil {
+		for _, old := range previous.Links {
+			if !old.IsHidden() && (!setPresent || keepLinks[old.ID]) &&
+				sameReferenceIdentity(*pasted, old.ExternalFileReference) {
+				again(http.StatusBadRequest, "貼り付けた参照は、残す前版の参照と同じ文書・受付番号または保存先です。同じ提出なら貼り付け欄を空に、差し替えなら「前版の外部参照をすべて差し替える」を選んでください。何も記録していません")
+				return
+			}
 		}
 	}
 
@@ -314,7 +513,7 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 	}
 
 	var links []model.SubmissionLink
-	if previous != nil {
+	if previous != nil && !replaceLinks {
 		for _, old := range previous.Links {
 			if old.IsHidden() {
 				continue // hidden reference metadata never carries
@@ -326,6 +525,9 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 				links = append(links, carried)
 			}
 		}
+	}
+	if pasted != nil {
+		links = append(links, model.SubmissionLink{ExternalFileReference: *pasted})
 	}
 	for _, ref := range newRefs {
 		links = append(links, model.SubmissionLink{ExternalFileReference: ref})

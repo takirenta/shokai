@@ -1,3 +1,13 @@
+{{define "referenceRouteOptions"}}
+{{$sel := .}}
+<option value=""{{if not $sel}} selected{{end}}>経路を選んでください</option>
+<option value="approval_system"{{if eq $sel "approval_system"}} selected{{end}}>決裁・承認システム</option>
+<option value="email"{{if eq $sel "email"}} selected{{end}}>メール</option>
+<option value="shared_folder"{{if eq $sel "shared_folder"}} selected{{end}}>共有フォルダ・ストレージ</option>
+<option value="national_system"{{if eq $sel "national_system"}} selected{{end}}>国・相手先システム</option>
+<option value="other"{{if eq $sel "other"}} selected{{end}}>その他</option>
+{{end}}
+
 {{define "referenceRow"}}
 {{$r := .}}{{$id := printf "%s-ref-%d" $r.Prefix $r.Number}}
 <fieldset data-reference-row data-no-shortcuts aria-describedby="{{$id}}-minimum">
@@ -5,12 +15,7 @@
 <p id="{{$id}}-minimum"><strong>最低限は、経路と、文書・受付番号または保存先のどちらかだけです。</strong>ハッシュなしでも記録できますが、その参照は内容未固定です。実体はShokaiへ送られません。使わない参照は空のままにしてください。</p>
 <label for="{{$id}}-route">受け渡し・保管経路（必須）</label>
 <select id="{{$id}}-route" name="ref_route">
-<option value=""{{if not ($r.Form.At "ref_route" $r.Index)}} selected{{end}}>経路を選んでください</option>
-<option value="approval_system"{{if eq ($r.Form.At "ref_route" $r.Index) "approval_system"}} selected{{end}}>決裁・承認システム</option>
-<option value="email"{{if eq ($r.Form.At "ref_route" $r.Index) "email"}} selected{{end}}>メール</option>
-<option value="shared_folder"{{if eq ($r.Form.At "ref_route" $r.Index) "shared_folder"}} selected{{end}}>共有フォルダ・ストレージ</option>
-<option value="national_system"{{if eq ($r.Form.At "ref_route" $r.Index) "national_system"}} selected{{end}}>国・相手先システム</option>
-<option value="other"{{if eq ($r.Form.At "ref_route" $r.Index) "other"}} selected{{end}}>その他</option>
+{{template "referenceRouteOptions" ($r.Form.At "ref_route" $r.Index)}}
 </select>
 <label for="{{$id}}-document">文書・受付番号（保存先とどちらか必須）</label><input id="{{$id}}-document" type="text" name="ref_document_number" maxlength="200" value="{{$r.Form.At "ref_document_number" $r.Index}}">
 <label for="{{$id}}-location">保存先（文書・受付番号とどちらか必須。https://…、\\サーバ\共有\…、file://…）</label><input id="{{$id}}-location" type="text" name="ref_location" maxlength="2048" value="{{$r.Form.At "ref_location" $r.Index}}">

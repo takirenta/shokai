@@ -13,13 +13,29 @@
   {{end}}
 </table>
 {{end}}
+{{define "waitingTable"}}
+<table>
+  <thead><tr><th scope="col">区分</th><th scope="col">件名</th><th scope="col">発出元・取りまとめ</th><th scope="col">期限</th><th scope="col">自部署の状態</th><th scope="col">担当者</th><th scope="col">操作</th></tr></thead>
+  {{range .}}
+  <tr>
+    <td><span class="badge">{{.Case.KindLabel}}</span> <span class="badge">{{.Case.ResponseMethodLabel}}</span></td>
+    <td>{{if .CanWork}}<a data-kbd-item href="/cases/{{.Case.ID}}/recipients/{{.Recipient.ID}}/answer">{{.Case.Title}}</a>{{else}}<a data-kbd-item href="/cases/{{.Case.ID}}">{{.Case.Title}}</a>{{end}}<br><span class="uid">{{.Case.UID}}</span> <a href="/cases/{{.Case.ID}}">案件詳細</a></td>
+    <td>{{.Case.SenderOrgName}}{{if ne .Case.OwnerOrgName .Case.SenderOrgName}}<br><span class="muted">取りまとめ：{{.Case.OwnerOrgName}}</span>{{end}}</td>
+    <td>{{with .Case.RecipientDeadline .Recipient}}{{withWeekday .}}{{else}}－{{end}}{{if .Recipient.DeadlineOverride}}<br><span class="badge reviewing">例外期限</span>{{end}}{{if .Overdue}}<br><span class="badge returned">期限超過</span>{{end}}</td>
+    <td><span class="badge {{.Recipient.Status}}">{{recipientLabel .Recipient.Status}}</span></td>
+    <td>{{if .Recipient.AssignedUserName}}{{.Recipient.AssignedUserName}}{{else}}<span class="badge returned">未担当</span>{{end}}</td>
+    <td>{{if .CanWork}}<a class="btn small" href="/cases/{{.Case.ID}}/recipients/{{.Recipient.ID}}/answer">提出を記録</a>{{end}}</td>
+  </tr>
+  {{end}}
+</table>
+{{end}}
 {{define "content"}}
 <h1>ダッシュボード</h1>
 
 {{with .Data}}
 <nav class="card" aria-label="ダッシュボードの件数">
 <strong>いまの件数：</strong>
-<a href="#waiting">自部署の対応待ち {{.WaitingTotal}}件</a>／
+<a href="#waiting">自部署の対応待ち {{.WaitingTotal}}件{{if .ReturnedTotal}}（差し戻し{{.ReturnedTotal}}件）{{end}}</a>／
 <a href="#overdue">期限超過 {{.OverdueTotal}}件</a>／
 <a href="#upcoming">今後{{.UpcomingDays}}日 {{.UpcomingTotal}}件</a>／
 <a href="#pending">確認待ち・承認手続き中 {{.PendingTotal}}件</a>／
@@ -30,22 +46,17 @@
 <p>いま対応する案件はありません。{{if canWork $.CurrentUser}}<a href="/cases/new">案件を作成</a>するか、{{end}}<a href="/cases">案件一覧</a>で終わった案件を探せます。</p>
 {{end}}
 </nav>
-<h2 id="waiting">自部署の対応待ち（{{.WaitingTotal}}件）</h2>
+<h2 id="waiting">自部署の対応待ち（{{.WaitingTotal}}件）{{if .ReturnedTotal}} <span class="badge returned">差し戻し {{.ReturnedTotal}}件</span>{{end}}{{if .WaitingOverdue}} <span class="badge returned">うち期限超過 {{.WaitingOverdue}}件</span>{{end}}</h2>
+{{if .WaitingShown}}
+{{if .Returned}}
+<h3>差し戻し — 再提出の記録が必要です（{{.ReturnedTotal}}件）</h3>
+{{template "waitingTable" .Returned}}
+{{end}}
 {{if .Waiting}}
-<table>
-  <thead><tr><th scope="col">区分</th><th scope="col">件名</th><th scope="col">発出元・取りまとめ</th><th scope="col">期限</th><th scope="col">自部署の状態</th><th scope="col">担当者</th></tr></thead>
-  {{range .Waiting}}
-  <tr>
-    <td><span class="badge">{{.Case.KindLabel}}</span> <span class="badge">{{.Case.ResponseMethodLabel}}</span></td>
-    <td>{{if canWork $.CurrentUser}}<a data-kbd-item href="/cases/{{.Case.ID}}/recipients/{{.Recipient.ID}}/answer">{{.Case.Title}}</a>{{else}}<a data-kbd-item href="/cases/{{.Case.ID}}">{{.Case.Title}}</a>{{end}}<br><span class="uid">{{.Case.UID}}</span> <a href="/cases/{{.Case.ID}}">案件詳細</a></td>
-    <td>{{.Case.SenderOrgName}}{{if ne .Case.OwnerOrgName .Case.SenderOrgName}}<br><span class="muted">取りまとめ：{{.Case.OwnerOrgName}}</span>{{end}}</td>
-    <td>{{with .Case.RecipientDeadline .Recipient}}{{withWeekday .}}{{else}}－{{end}}{{if .Recipient.DeadlineOverride}}<br><span class="badge reviewing">例外期限</span>{{end}}</td>
-    <td><span class="badge {{.Recipient.Status}}">{{recipientLabel .Recipient.Status}}</span></td>
-    <td>{{if .Recipient.AssignedUserName}}{{.Recipient.AssignedUserName}}{{else}}<span class="badge returned">未担当</span>{{end}}</td>
-  </tr>
-  {{end}}
-</table>
-<p>{{if lt (len .Waiting) .WaitingTotal}}<span class="muted">全{{.WaitingTotal}}件中{{len .Waiting}}件を表示しています。</span> {{end}}<a href="{{.WaitingURL}}">自部署の対応待ちを一覧で見る</a></p>
+{{if .Returned}}<h3>その他の対応待ち</h3>{{end}}
+{{template "waitingTable" .Waiting}}
+{{end}}
+<p>{{if lt .WaitingShown .WaitingTotal}}<span class="muted">全{{.WaitingTotal}}件中{{.WaitingShown}}件を表示しています。</span> {{end}}<a href="{{.WaitingURL}}">自部署の対応待ちを一覧で見る</a></p>
 {{else}}
 <p class="muted">自部署が対応すべき未提出の照会はありません。</p>
 {{end}}

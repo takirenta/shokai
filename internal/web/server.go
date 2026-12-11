@@ -221,6 +221,10 @@ func (srv *Server) handler() http.Handler {
 	mux.HandleFunc("GET /cases/new", srv.newCaseForm)
 	mux.HandleFunc("POST /cases", srv.createCase)
 	mux.HandleFunc("GET /cases/{id}", srv.caseDetail)
+	// The shared submission link of the copy-ready texts: resolves
+	// the logged-in user's own unit to its answer screen
+	// (submit_link.go).
+	mux.HandleFunc("GET /cases/{id}/submit", srv.submitLink)
 	// Case editing, deadline changes and extension requests
 	// (handlers in case_edit.go; C-01/C-02, D-05).
 	mux.HandleFunc("GET /cases/{id}/edit", srv.editCaseForm)

@@ -15,7 +15,7 @@
   {{range .Data.Notifications}}
   <div class="activity-item">
     <p class="activity-head">
-      <span class="badge {{if not .IsRead}}sent{{end}}">{{.KindLabel}}</span>
+      <span class="badge {{if eq .Kind "answer_returned"}}returned{{else if not .IsRead}}sent{{end}}">{{.KindLabel}}</span>
       {{if .IsRead}}<span class="muted">既読</span>{{else}}<strong>未読</strong>{{end}}
       <span class="muted">{{jstTime .CreatedAt}}</span>
     </p>
@@ -23,11 +23,11 @@
     {{if .CaseID}}
     <p class="muted">案件：{{.CaseTitle}} <span class="uid">{{.CaseUID}}</span>
       {{if .IsRead}}
-      <a data-kbd-item href="/cases/{{.CaseID}}">案件を開く</a>
+      <a data-kbd-item href="{{.Destination}}">{{.ActionLabel}}</a>
       {{else}}
       <form method="post" action="/notifications/{{.ID}}/open" class="inline-form">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <button data-kbd-item class="btn small" type="submit">案件を開く</button>
+        <button data-kbd-item class="btn small" type="submit">{{.ActionLabel}}</button>
       </form>
       {{end}}
     </p>

@@ -230,3 +230,49 @@ func (s *Store) WatcherIDs(caseID int64) ([]int64, error) {
 	}
 	return out, rows.Err()
 }
+
+// ActionWaitingCaseIDs reports, for a bounded set of cases a page
+// already holds, which ones the given unit still has to record a
+// submission for: its own recipient row is sent / drafting /
+// returned on a case that is neither draft, terminal nor archived
+// (the dashboard waiting set, dashboard.go). It exists so a
+// notification can open the submission screen only while there is
+// still something to record — a row since answered, completed,
+// excepted or taken off the case falls back to the case itself.
+// Scoped to the unit's own row, so it can never say anything about
+// another unit's work, and a legacy external-outgoing record is
+// never in it (its recipients are outside; /submit sends those to
+// the case page anyway). Duplicate and unknown IDs are harmless.
+func (s *Store) ActionWaitingCaseIDs(orgID int64, caseIDs []int64) (map[int64]bool, error) {
+	out := map[int64]bool{}
+	seen := map[int64]bool{}
+	var ids []int64
+	for _, id := range caseIDs {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	marks, args := inMarks(ids)
+	args = append([]any{orgID}, args...)
+	rows, err := s.db.Query(`SELECT c.id FROM cases c JOIN case_recipients r ON r.case_id = c.id
+		WHERE r.org_id = ? AND c.id IN (`+marks+`)
+		  AND c.archived_at IS NULL AND c.status NOT IN `+terminalCaseStatuses+` AND c.status <> 'draft'
+		  AND c.kind <> 'external_outgoing'
+		  AND r.status IN ('sent', 'drafting', 'returned')`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
