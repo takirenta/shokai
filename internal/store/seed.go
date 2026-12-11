@@ -71,6 +71,15 @@ func (s *Store) writeSeedFile(caseID int64, name, body string) (model.Submission
 	return model.SubmissionFile{FileName: name, ContentType: "text/csv; charset=utf-8", Size: int64(len(body)), StorageName: storage, SHA256: hex.EncodeToString(sum[:])}, nil
 }
 
+// seedReference makes fictional declared metadata for a file that
+// stays in an existing system. The body is used only to give the demo
+// a coherent size/hash; it is not written to Shokai.
+func seedReference(route, doc, location, name, body string) model.ExternalFileReference {
+	sum := sha256.Sum256([]byte(body))
+	return model.ExternalFileReference{Route: route, DocumentNumber: doc, Location: location,
+		FileName: name, Size: int64(len(body)), SHA256: hex.EncodeToString(sum[:])}
+}
+
 // seedGovernment inserts one prefectural office: an internal
 // 部門・課・チーム tree, external counterparty records, and the three
 // Phase 1 case kinds. Municipalities never log in; staff record and
@@ -118,7 +127,7 @@ func (s *Store) seedGovernment() (bool, error) {
 	owner := ids["env-planning"]
 	yamada := users["yamada@aozora-city.example.com"]
 	case1, err := s.CreateCase(NewCase{Kind: model.CaseKindInternal, Title: "令和8年度 組織内食品ロス削減取組状況調査",
-		Description: "添付の様式で関係部署の昨年度実績と今年度計画を回収します。ファイル提出が標準で、共有フォルダの保存先リンクも使えます。", SenderOrgID: owner, OwnerOrgID: owner,
+		Description: "既存の様式で関係部署の昨年度実績と今年度計画を回収します。ファイルは決裁システム等で受け渡し、Shokaiには文書番号・ハッシュ等の参照を記録します。", SenderOrgID: owner, OwnerOrgID: owner,
 		OwnerUserID: yamada, Deadline: seedDate(14), Status: model.CaseSent, ResponseMethod: model.ResponseFile, Cadence: model.CadenceAnnual,
 		RecipientOrg: []int64{ids["waste"], ids["food"], ids["personnel"]}})
 	if err != nil {
@@ -130,22 +139,20 @@ func (s *Store) seedGovernment() (bool, error) {
 			_ = s.AssignRecipientUser(r.ID, users["suzuki@aozora-city.example.com"])
 		}
 	}
-	if tmpl, err := s.writeSeedFile(case1, "食品ロス削減取組状況調査_様式.csv", "取組の有無,昨年度の実績量（トン）,関連予算額（円）,概要・課題\n"); err == nil {
-		_, _ = s.CreateAttachment(model.Attachment{CaseID: case1, FileName: tmpl.FileName, ContentType: tmpl.ContentType, Size: tmpl.Size, StorageName: tmpl.StorageName, SHA256: tmpl.SHA256, UploadedBy: yamada, Kind: model.AttachmentTemplate, TemplateState: model.TemplateCurrent})
-	}
+	tmplRef := seedReference(model.ReferenceSharedFolder, "", `\\fileserver\環境部\食品ロス調査\様式.xlsx`, "食品ロス削減取組状況調査_様式.xlsx", "demo template")
+	_, _ = s.CreateAttachment(model.Attachment{CaseID: case1, FileName: tmplRef.FileName, Size: tmplRef.Size, SHA256: tmplRef.SHA256, UploadedBy: yamada, Kind: model.AttachmentTemplate, TemplateState: model.TemplateCurrent, Route: tmplRef.Route, Location: tmplRef.Location})
 	for _, rec := range recs {
 		switch rec.OrgID {
 		case ids["waste"]:
-			if f, err := s.writeSeedFile(case1, "廃棄物対策課_回答.csv", "取組の有無,昨年度の実績量（トン）,関連予算額（円）,概要・課題\n実施している,128.5,1500000,組織内食堂と連携\n"); err == nil {
-				_, _ = s.CreateSubmission(rec.ID, users["suzuki@aozora-city.example.com"], "デモ提出", false, []model.SubmissionFile{f}, nil)
-			}
+			ref := seedReference(model.ReferenceApprovalSystem, "デモ決裁-食品ロス-1", "", "廃棄物対策課_回答.xlsx", "demo waste answer")
+			_, _ = s.CreateSubmission(rec.ID, users["suzuki@aozora-city.example.com"], "決裁システムで提出済み（デモ）", false, nil, []model.SubmissionLink{{ExternalFileReference: ref}})
 		case ids["food"]:
-			_, _ = s.CreateSubmission(rec.ID, users["takahashi@aozora-city.example.com"], "共有フォルダで共同編集したため保存先を提出（デモ）", false, nil,
-				[]model.SubmissionLink{{Location: `\\fileserver\環境部\食品ロス調査\食の安全・地産地消課.xlsx`, Label: "共有フォルダ"}})
+			ref := seedReference(model.ReferenceSharedFolder, "", `\\fileserver\環境部\食品ロス調査\食の安全・地産地消課.xlsx`, "食の安全・地産地消課.xlsx", "demo food answer")
+			_, _ = s.CreateSubmission(rec.ID, users["takahashi@aozora-city.example.com"], "共有フォルダで提出済み（デモ）", false, nil, []model.SubmissionLink{{ExternalFileReference: ref}})
 		}
 	}
 	case2, err := s.CreateCase(NewCase{Kind: model.CaseKindExternalIncoming, Title: "地域循環共生圏の取組状況について（照会）",
-		Description: "環境省からの照会。原本は添付し、関係部署で分担して企画係が取りまとめます。",
+		Description: "環境省からの照会。原本の所在を記録し、関係部署で分担して企画係が取りまとめます。",
 		SenderOrgID: ids["moe"], OwnerOrgID: owner, OwnerUserID: yamada, Deadline: seedDate(10), InternalDeadline: seedDate(5),
 		Status: model.CaseInProgress, Questions: []model.Question{{Label: "担当分野の取組件数", Type: model.QuestionNumber, Required: true, DecimalPlaces: 0}, {Label: "代表的な取組の概要", Type: model.QuestionFree}},
 		RecipientOrg: []int64{owner, ids["waste"], ids["food"]}})
@@ -153,7 +160,7 @@ func (s *Store) seedGovernment() (bool, error) {
 		return false, err
 	}
 	case3, err := s.CreateCase(NewCase{Kind: model.CaseKindExternalOutgoing, Title: "令和8年度 市町村食品ロス削減取組状況調査（記録）",
-		Description: "市町村へ文書・メールで照会。相手はログインせず、返ってきたファイルを担当者が代理登録します。",
+		Description: "市町村へ文書・メールで照会。相手はログインせず、返ってきたメールの文書番号・ハッシュ等を担当者が代理記録します。",
 		SenderOrgID: owner, OwnerOrgID: owner, OwnerUserID: yamada, Deadline: seedDate(21), Status: model.CaseSent, ResponseMethod: model.ResponseFile, Cadence: model.CadenceAnnual,
 		RecipientOrg: []int64{ids["aozora-city"], ids["kitakyushu-city"], ids["midori-city"]}})
 	if err != nil {
@@ -162,9 +169,8 @@ func (s *Store) seedGovernment() (bool, error) {
 	if recs3, _ := s.ListRecipients(case3); true {
 		for _, rec := range recs3 {
 			if rec.OrgID == ids["aozora-city"] {
-				if f, err := s.writeSeedFile(case3, "さくら市_回答.csv", "取組の有無,昨年度の実績量（トン）\n実施している,210.0\n"); err == nil {
-					_, _ = s.CreateSubmissionRecord(rec.ID, yamada, "メールで受領（デモ）", true, time.Now().Add(-26*time.Hour), model.ReceivedByMail, []model.SubmissionFile{f}, nil)
-				}
+				ref := seedReference(model.ReferenceEmail, "デモメール-さくら市-1", "", "さくら市_回答.xlsx", "demo city answer")
+				_, _ = s.CreateSubmissionRecord(rec.ID, yamada, "メールで受領（デモ）", true, time.Now().Add(-26*time.Hour), model.ReceivedByMail, nil, []model.SubmissionLink{{ExternalFileReference: ref}})
 			}
 		}
 	}
@@ -175,7 +181,7 @@ func (s *Store) seedGovernment() (bool, error) {
 		RecipientOrg: []int64{ids["waste"], ids["personnel"]}})
 	_ = s.Audit(yamada, "case.create", "case", case1, "組織内照会を作成（シードデータ）")
 	_ = s.Audit(yamada, "case.create", "case", case2, "外部からの受照会を登録（シードデータ）")
-	_ = s.Audit(yamada, "recipient.answer", "case", case3, "取りまとめ部署の担当者が「さくら市」から受け取ったファイル・リンクを代理登録（第1版）")
+	_ = s.Audit(yamada, "recipient.answer", "case", case3, "取りまとめ部署の担当者が「さくら市」から受け取った提出を代理記録（第1版）")
 	return true, nil
 }
 
@@ -291,11 +297,35 @@ func (s *Store) seedCompany() (bool, error) {
 		return err
 	}
 
-	// (a) Annual periodic file collection: one file, one shared-folder
-	// link, one site still missing.
+	submitReference := func(caseID int64, org string, by int64, note string, proxy bool, ref model.ExternalFileReference) error {
+		r, err := recipient(caseID, org)
+		if err != nil {
+			return err
+		}
+		received, method := time.Time{}, ""
+		if proxy {
+			received, method = time.Now().Add(-26*time.Hour), model.ReceivedByMail
+		}
+		_, err = s.CreateSubmissionRecord(r.ID, by, note, proxy, received, method, nil,
+			[]model.SubmissionLink{{ExternalFileReference: ref}})
+		return err
+	}
+	attachReference := func(caseID int64, kind string, ref model.ExternalFileReference) error {
+		a := model.Attachment{CaseID: caseID, FileName: ref.FileName, Size: ref.Size, SHA256: ref.SHA256,
+			UploadedBy: aoki, Kind: kind, Route: ref.Route, DocumentNumber: ref.DocumentNumber,
+			Location: ref.Location, Note: ref.Note}
+		if kind == model.AttachmentTemplate {
+			a.TemplateState = model.TemplateCurrent
+		}
+		_, err := s.CreateAttachment(a)
+		return err
+	}
+
+	// (a) Annual periodic collection: approval-system and
+	// shared-folder references, one site still missing.
 	security, err := s.CreateCase(NewCase{Kind: model.CaseKindInternal,
 		Title:       fmt.Sprintf("%d年度 情報セキュリティ点検（支店・工場）", year),
-		Description: "本社 経営企画部から支店・工場へ、毎年の情報セキュリティ点検を依頼します。添付の様式に記入してファイルで提出してください。共有フォルダで作成した場合は保存先リンクでも構いません。実在しないデモ案件です。",
+		Description: "本社 経営企画部から支店・工場へ、毎年の情報セキュリティ点検を依頼します。既存の様式に記入し、承認システムまたは共有フォルダで提出して、Shokaiには参照を記録してください。実在しないデモ案件です。",
 		SenderOrgID: owner, OwnerOrgID: owner, OwnerUserID: aoki, Deadline: seedDate(14),
 		Status: model.CaseSent, ResponseMethod: model.ResponseFile, Cadence: model.CadenceAnnual, RecipientOrg: sites})
 	if err != nil {
@@ -304,17 +334,13 @@ func (s *Store) seedCompany() (bool, error) {
 	if err := assignSiteUsers(security); err != nil {
 		return false, err
 	}
-	if err := attach(security, model.AttachmentTemplate, "情報セキュリティ点検_様式.csv", "点検項目,実施状況,未実施の理由・対応予定\n端末の棚卸し,,\nアクセス権の確認,,\n"); err != nil {
+	if err := attachReference(security, model.AttachmentTemplate, seedReference(model.ReferenceSharedFolder, "", `\\fileserver\経営企画部\情報セキュリティ点検\様式.xlsx`, "情報セキュリティ点検_様式.xlsx", "demo security template")); err != nil {
 		return false, err
 	}
-	if err := submitFile(security, "east", users["east"], "デモ提出", false, "東日本支店_情報セキュリティ点検.csv",
-		"点検項目,実施状況,未実施の理由・対応予定\n端末の棚卸し,実施済み,\nアクセス権の確認,実施済み,\n"); err != nil {
+	if err := submitReference(security, "east", users["east"], "承認システムで提出済み（デモ）", false, seedReference(model.ReferenceApprovalSystem, "デモ承認-点検-東-1", "", "東日本支店_情報セキュリティ点検.xlsx", "demo east security")); err != nil {
 		return false, err
 	}
-	if r, err := recipient(security, "west"); err != nil {
-		return false, err
-	} else if _, err := s.CreateSubmission(r.ID, users["west"], "共有フォルダで共同編集したため保存先を提出（デモ）", false, nil,
-		[]model.SubmissionLink{{Location: `\\fileserver\経営企画部\情報セキュリティ点検\西日本支店.xlsx`, Label: "共有フォルダ"}}); err != nil {
+	if err := submitReference(security, "west", users["west"], "共有フォルダで提出済み（デモ）", false, seedReference(model.ReferenceSharedFolder, "", `\\fileserver\経営企画部\情報セキュリティ点検\西日本支店.xlsx`, "西日本支店.xlsx", "demo west security")); err != nil {
 		return false, err
 	}
 	// 北関東工場 stays unsubmitted, so the missing-site view has content.
@@ -328,10 +354,10 @@ func (s *Store) seedCompany() (bool, error) {
 	previousMonth, _ := time.Parse("2006-01-02", previousDeadline)
 	monthlyPrev, err := s.CreateCase(NewCase{Kind: model.CaseKindInternal,
 		Title:       fmt.Sprintf("%d年%d月分 支店・工場 月次業務報告", previousMonth.Year(), int(previousMonth.Month())),
-		Description: "月次業務報告を添付の様式で回収します。実在しないデモ案件です。",
+		Description: "月次業務報告を添付の様式で回収します。これは既存の受け渡し経路がない場合の、Shokaiへ実体も置く例外例です。実在しないデモ案件です。",
 		SenderOrgID: owner, OwnerOrgID: owner, OwnerUserID: aoki, Deadline: previousDeadline,
 		DeadlineAnchorDay: dateAnchorDay(currentDeadline),
-		Status:            model.CaseSent, ResponseMethod: model.ResponseFile, Cadence: model.CadenceMonthly, RecipientOrg: sites})
+		Status:            model.CaseSent, ResponseMethod: model.ResponseFile, FileHandoff: model.FileHandoffUpload, Cadence: model.CadenceMonthly, RecipientOrg: sites})
 	if err != nil {
 		return false, fmt.Errorf("seed company monthly previous: %w", err)
 	}
@@ -378,11 +404,10 @@ func (s *Store) seedCompany() (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("seed company audit: %w", err)
 	}
-	if err := attach(audit, model.AttachmentOriginal, "監査証憑依頼リスト.csv", "依頼番号,証憑,担当部門\n1,売上明細（デモ）,経理部\n2,システム利用者一覧（デモ）,情報システム部\n"); err != nil {
+	if err := attachReference(audit, model.AttachmentOriginal, seedReference(model.ReferenceEmail, "デモ監査依頼-1", "", "監査証憑依頼リスト.xlsx", "demo audit request")); err != nil {
 		return false, err
 	}
-	if err := submitFile(audit, "accounting", users["accounting"], "デモ提出", false, "経理部_監査証憑.csv",
-		"依頼番号,証憑,備考\n1,売上明細（デモ）,デモ数値\n"); err != nil {
+	if err := submitReference(audit, "accounting", users["accounting"], "承認システムで提出済み（デモ）", false, seedReference(model.ReferenceApprovalSystem, "デモ承認-監査-1", "", "経理部_監査証憑.xlsx", "demo accounting evidence")); err != nil {
 		return false, err
 	}
 
@@ -390,15 +415,14 @@ func (s *Store) seedCompany() (bool, error) {
 	// usual mail, and what comes back is proxy-registered here.
 	external, err := s.CreateCase(NewCase{Kind: model.CaseKindExternalOutgoing,
 		Title:       fmt.Sprintf("%d年度 子会社・仕入先 連絡先・体制確認調査（記録）", year),
-		Description: "子会社・仕入先へメールで照会。相手はログインせず、返ってきたファイルを担当者が代理登録します。実在しないデモ案件です。",
+		Description: "子会社・仕入先へメールで照会。相手はログインせず、返ってきたメールの参照を担当者が代理記録します。実在しないデモ案件です。",
 		SenderOrgID: owner, OwnerOrgID: owner, OwnerUserID: aoki, Deadline: seedDate(21),
 		Status: model.CaseSent, ResponseMethod: model.ResponseFile, Cadence: model.CadenceAnnual,
 		RecipientOrg: []int64{ids["subsidiary"], ids["supplier"]}})
 	if err != nil {
 		return false, fmt.Errorf("seed company external: %w", err)
 	}
-	if err := submitFile(external, "subsidiary", aoki, "メールで受領（デモ）", true, "デモ子会社_回答.csv",
-		"窓口部門,連絡先,体制の変更\n総務部,subsidiary@example.com,なし\n"); err != nil {
+	if err := submitReference(external, "subsidiary", aoki, "メールで受領（デモ）", true, seedReference(model.ReferenceEmail, "デモメール-子会社-1", "", "デモ子会社_回答.xlsx", "demo subsidiary answer")); err != nil {
 		return false, err
 	}
 
@@ -438,6 +462,6 @@ func (s *Store) seedCompany() (bool, error) {
 
 	_ = s.Audit(aoki, "case.create", "case", security, "組織内照会を作成（会社デモ）")
 	_ = s.Audit(aoki, "case.create", "case", audit, "外部からの受照会を登録（会社デモ）")
-	_ = s.Audit(aoki, "recipient.answer", "case", external, "取りまとめ部署の担当者が「デモ子会社株式会社」から受け取ったファイル・リンクを代理登録（第1版）")
+	_ = s.Audit(aoki, "recipient.answer", "case", external, "取りまとめ部署の担当者が「デモ子会社株式会社」から受け取った提出を代理記録（第1版）")
 	return true, nil
 }

@@ -9,11 +9,16 @@ import (
 	"shokai/internal/model"
 )
 
-// Recipient file/link submissions. File bytes are written by the web
+// Recipient submissions: external references ordinarily; exception
+// file bytes are written by the web
 // layer before CreateSubmission (slow I/O stays outside the write
 // transaction); if this returns an error the caller removes them.
 
-var ErrEmptySubmission = errors.New("submission has no files or links")
+var ErrEmptySubmission = errors.New("submission has no files or external references")
+
+// ErrFileBytesNotAllowed is the reference-case rule at the store
+// boundary, not merely a hidden form field.
+var ErrFileBytesNotAllowed = errors.New("reference case does not accept submission or final file bytes")
 
 // CreateSubmission records a direct (or metadata-less) version.
 func (s *Store) CreateSubmission(recipientID, submittedBy int64, note string, proxy bool, files []model.SubmissionFile, links []model.SubmissionLink) (model.Submission, error) {
@@ -38,11 +43,28 @@ func (s *Store) CreateSubmissionRecord(recipientID, submittedBy int64, note stri
 			return model.Submission{}, errors.New("submission file has no stored bytes")
 		}
 	}
+	for i := range links {
+		if links[i].IsHidden() {
+			return model.Submission{}, errors.New("hidden external reference cannot be carried")
+		}
+		ref, err := model.NormalizeExternalFileReference(links[i].ExternalFileReference)
+		if err != nil {
+			return model.Submission{}, err
+		}
+		links[i].ExternalFileReference = ref
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return model.Submission{}, err
 	}
 	defer tx.Rollback()
+	var handoff string
+	if err := tx.QueryRow(`SELECT c.file_handoff FROM cases c JOIN case_recipients r ON r.case_id=c.id WHERE r.id=?`, recipientID).Scan(&handoff); err != nil {
+		return model.Submission{}, err
+	}
+	if len(files) > 0 && handoff != model.FileHandoffUpload {
+		return model.Submission{}, ErrFileBytesNotAllowed
+	}
 	var version int
 	if err := tx.QueryRow(`SELECT COALESCE(MAX(version),0)+1 FROM submissions WHERE case_recipient_id=?`, recipientID).Scan(&version); err != nil {
 		return model.Submission{}, err
@@ -78,7 +100,7 @@ func (s *Store) CreateSubmissionRecord(recipientID, submittedBy int64, note stri
 		files[i].SubmissionID = id
 	}
 	for i := range links {
-		r, err := tx.Exec(`INSERT INTO submission_links (submission_id,location,label,carried) VALUES (?,?,?,?)`, id, links[i].Location, links[i].Label, boolInt(links[i].Carried))
+		r, err := tx.Exec(`INSERT INTO submission_links (submission_id,location,label,carried,route,document_number,file_name,size,sha256,note) VALUES (?,?,?,?,?,?,?,?,?,?)`, id, links[i].Location, links[i].Label, boolInt(links[i].Carried), links[i].Route, links[i].DocumentNumber, links[i].FileName, links[i].Size, links[i].SHA256, links[i].Note)
 		if err != nil {
 			return model.Submission{}, err
 		}
@@ -133,9 +155,13 @@ func (s *Store) listSubmissions(where string, args ...any) ([]model.Submission, 
 	if len(out) == 0 {
 		return out, nil
 	}
-	// LAN-scale data: fetch child rows and attach only selected IDs.
-	frows, err := s.db.Query(`SELECT f.id,f.submission_id,f.file_name,f.content_type,f.size,f.storage_name,f.sha256,f.carried, ` + hidingSelect("f") + `
-		FROM submission_files f LEFT JOIN users hu ON hu.id = f.hidden_by ORDER BY f.id`)
+	// Child rows use the same case/recipient scope. Fetching every
+	// file in a years-old ledger to render one case was the obvious
+	// scale failure at hundreds of thousands of recipient rows.
+	frows, err := s.db.Query(`SELECT f.id,f.submission_id,f.file_name,f.content_type,f.size,f.storage_name,f.sha256,f.carried, `+hidingSelect("f")+`
+		FROM submission_files f JOIN submissions s ON s.id=f.submission_id
+		JOIN case_recipients r ON r.id=s.case_recipient_id
+		LEFT JOIN users hu ON hu.id = f.hidden_by WHERE `+where+` ORDER BY f.id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +184,10 @@ func (s *Store) listSubmissions(where string, args ...any) ([]model.Submission, 
 	if err := frows.Err(); err != nil {
 		return nil, err
 	}
-	lrows, err := s.db.Query(`SELECT id,submission_id,location,label,carried FROM submission_links ORDER BY id`)
+	lrows, err := s.db.Query(`SELECT l.id,l.submission_id,l.route,l.document_number,l.location,l.label,l.file_name,l.size,l.sha256,l.note,l.carried, `+hidingSelect("l")+`
+		FROM submission_links l JOIN submissions s ON s.id=l.submission_id
+		JOIN case_recipients r ON r.id=s.case_recipient_id
+		LEFT JOIN users hu ON hu.id=l.hidden_by WHERE `+where+` ORDER BY l.id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -166,10 +195,14 @@ func (s *Store) listSubmissions(where string, args ...any) ([]model.Submission, 
 	for lrows.Next() {
 		var l model.SubmissionLink
 		var carried int
-		if err := lrows.Scan(&l.ID, &l.SubmissionID, &l.Location, &l.Label, &carried); err != nil {
+		var hs hidingScan
+		if err := lrows.Scan(&l.ID, &l.SubmissionID, &l.Route, &l.DocumentNumber, &l.Location, &l.Label, &l.FileName, &l.Size, &l.SHA256, &l.Note, &carried,
+			&hs.hidden, &l.HiddenBy, &l.HiddenReasonCategory, &hs.purged, &l.HiddenByName); err != nil {
 			return nil, err
 		}
 		l.Carried = carried != 0
+		hs.apply(&l.AccidentHiding)
+		maskHiddenReference(&l.ExternalFileReference, l.AccidentHiding)
 		if i, ok := index[l.SubmissionID]; ok {
 			out[i].Links = append(out[i].Links, l)
 		}

@@ -306,7 +306,10 @@ func orgNameMatch(alias string) string {
 //     time. An accident-hidden file (0018) never matches anyone,
 //     consolidating unit included.
 //
-// Comments and Q&A bodies, submission notes, links and hashes are
+// External-reference filenames follow exactly the submission
+// rule above; final-reference filenames are consolidating-unit
+// only. Hidden references never match. Comments and Q&A bodies,
+// submission notes, document numbers, locations and hashes are
 // deliberately not searched: the private threads stay private, a
 // hidden comment has nothing to leak through, and this stays a
 // ledger search, not full-text infrastructure.
@@ -336,9 +339,20 @@ func keywordTermCondition(term string, orgID, userID int64) (string, []any) {
 			CROSS JOIN submission_files qf ON qf.submission_id = qs.id
 			WHERE qsr.case_id = c.id AND qf.hidden_at IS NULL
 			  AND (COALESCE(NULLIF(c.owner_org_id, 0), c.sender_org_id) = ? OR qsr.org_id = ?)
-			  AND qf.file_name LIKE ? ESCAPE '\'))`
+			  AND qf.file_name LIKE ? ESCAPE '\')
+		OR EXISTS (SELECT 1 FROM case_recipients qrr
+			CROSS JOIN submissions qrs ON qrs.case_recipient_id = qrr.id
+			CROSS JOIN submission_links ql ON ql.submission_id = qrs.id
+			WHERE qrr.case_id = c.id AND ql.hidden_at IS NULL
+			  AND (COALESCE(NULLIF(c.owner_org_id, 0), c.sender_org_id) = ? OR qrr.org_id = ?)
+			  AND ql.file_name LIKE ? ESCAPE '\')
+		OR EXISTS (SELECT 1 FROM final_submissions qv
+			CROSS JOIN final_submission_links qfl ON qfl.final_submission_id = qv.id
+			WHERE qv.case_id = c.id AND qfl.hidden_at IS NULL
+			  AND COALESCE(NULLIF(c.owner_org_id, 0), c.sender_org_id) = ?
+			  AND qfl.file_name LIKE ? ESCAPE '\'))`
 	args := []any{p, p, orgID, orgID, userID, p, p, p, p,
-		p, p, p, p, p, p, p, p, p, orgID, orgID, p}
+		p, p, p, p, p, p, p, p, p, orgID, orgID, p, orgID, orgID, p, orgID, p}
 	return q, args
 }
 
@@ -481,20 +495,34 @@ func (p CasePage) Last() int {
 	return p.First() + len(p.Cases) - 1
 }
 
-// SearchCasesPage is SearchCases counted and paged in the database:
-// one COUNT over the bare cases table, then one limited page of the
-// full case rows, so the progress subqueries of caseSelect run for
-// a page of cases, not for five years of them, and the list handler
-// needs no per-row query at all.
+// SearchCasesPage is SearchCases counted and paged without running
+// an expensive keyword condition twice: one bare-ID query gives the
+// total and order (20,000 IDs are trivial), then caseSelect and its
+// progress subqueries run only for the page actually shown.
 func (s *Store) SearchCasesPage(f CaseFilter, orgID, userID int64, page, perPage int) (CasePage, error) {
 	if perPage <= 0 {
 		perPage = CaseListPerPage
 	}
 	where, args := caseFilterWhere(f, orgID, userID)
-	var total int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM cases c WHERE `+where, args...).Scan(&total); err != nil {
+	rows, err := s.db.Query(`SELECT c.id FROM cases c WHERE `+where+` ORDER BY c.id DESC`, args...)
+	if err != nil {
 		return CasePage{}, err
 	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return CasePage{}, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return CasePage{}, err
+	}
+	rows.Close()
+	total := len(ids)
 	pages := (total + perPage - 1) / perPage
 	if pages < 1 {
 		pages = 1
@@ -509,8 +537,15 @@ func (s *Store) SearchCasesPage(f CaseFilter, orgID, userID int64, page, perPage
 	if total == 0 {
 		return out, nil
 	}
-	cases, err := s.queryCases(caseSelect+` WHERE `+where+` ORDER BY c.id DESC LIMIT ? OFFSET ?`,
-		append(args, perPage, (page-1)*perPage)...)
+	start := (page - 1) * perPage
+	end := min(start+perPage, total)
+	pageIDs := ids[start:end]
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(pageIDs)), ",")
+	pageArgs := make([]any, len(pageIDs))
+	for i, id := range pageIDs {
+		pageArgs[i] = id
+	}
+	cases, err := s.queryCases(caseSelect+` WHERE c.id IN (`+marks+`) ORDER BY c.id DESC`, pageArgs...)
 	if err != nil {
 		return CasePage{}, err
 	}

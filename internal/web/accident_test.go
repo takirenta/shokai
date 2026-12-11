@@ -50,7 +50,7 @@ func noSecrets(t *testing.T, what, body string) {
 func TestAccidentHidingOutputsRestoreAndReassign(t *testing.T) {
 	f := newExcFixture(t)
 	accAdmin(t, f)
-	id, rec := f.caseTo(t, "件名SECRETTITLE", "b", "c")
+	id, rec := f.caseToUpload(t, "件名SECRETTITLE", "b", "c")
 	path := answerPath(id, rec["b"].ID)
 	code, body := f.upload(t, "b", path, nil, []excFile{{"files", "SECRETNAME.csv", "SECRETBODY\n"}, {"files", "normal.csv", "ok\n"}})
 	want(t, "v1", code, 200, body)
@@ -94,7 +94,7 @@ func TestAccidentHidingOutputsRestoreAndReassign(t *testing.T) {
 	if strings.Contains(body, "SECRETTITLE") || strings.Contains(body, secretHash) || strings.Contains(body, secretStorage) {
 		t.Fatal("admin lookup shows title/hash/storage")
 	}
-	if !strings.Contains(body, "同一内容のファイル（提出・最終提出）は 2 行") {
+	if !strings.Contains(body, "一致するファイル・外部参照（提出・最終提出）は 2 行") {
 		t.Fatalf("lookup affected rows: %s", body)
 	}
 	// No category, no hide.

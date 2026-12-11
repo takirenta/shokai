@@ -100,21 +100,24 @@ func TestFormVersionsScopesAndLinkPolicy(t *testing.T) {
 		t.Fatalf("all scope must exclude returned/excluded:\n%s", body)
 	}
 
-	// Link policy: files-only case refuses links; allowed case
-	// labels every link 内容未固定.
+	// Old files-only policy becomes the explicit upload exception,
+	// which may still record an external reference.
 	no := false
-	fileID, _ := f.store.CreateCase(store.NewCase{Kind: "internal", Title: "ファイルのみ", SenderOrgID: f.org["a"],
+	fileID, _ := f.store.CreateCase(store.NewCase{Kind: "internal", Title: "アップロード例外", SenderOrgID: f.org["a"],
 		OwnerOrgID: f.org["a"], OwnerUserID: f.user["a"], Status: "sent", ResponseMethod: "file",
 		LinksAllowed: &no, RecipientOrg: []int64{f.org["b"]}})
+	if c, _ := f.store.GetCase(fileID); c.FileHandoff != model.FileHandoffUpload {
+		t.Fatalf("old files-only policy = %s", c.FileHandoff)
+	}
 	frec := f.recs(t, fileID)
 	code, body = f.post(t, "b", answerPath(fileID, frec["b"].ID),
 		url.Values{"link_location": {"https://example.jp/x.xlsx"}})
-	want(t, "link on files-only", code, 400, body)
+	want(t, "reference on upload exception", code, 200, body)
 	_, body = get(t, f.cl["b"], f.base+answerPath(fileID, frec["b"].ID))
-	if !strings.Contains(body, "受け付けていません") {
+	if !strings.Contains(body, "アップロード例外") {
 		t.Fatal("policy not stated")
 	}
-	okID, rec2 := f.caseTo(t, "リンク可", "b")
+	okID, rec2 := f.caseTo(t, "参照標準", "b")
 	f.post(t, "b", answerPath(okID, rec2["b"].ID), url.Values{"link_location": {"https://example.jp/x.xlsx"}})
 	for _, path := range []string{fmt.Sprintf("/cases/%d", okID), fmt.Sprintf("/cases/%d/aggregate", okID),
 		answerPath(okID, rec2["b"].ID)} {
@@ -149,7 +152,7 @@ func TestFormVersionsScopesAndLinkPolicy(t *testing.T) {
 func TestFinalSubmissionAndCaseZIP(t *testing.T) {
 	f := newExcFixture(t)
 	id, err := f.store.CreateCase(store.NewCase{Kind: "external_incoming", Title: "省照会", SenderOrgID: f.org["x"],
-		OwnerOrgID: f.org["a"], OwnerUserID: f.user["a"], Status: "in_progress", ResponseMethod: "file",
+		OwnerOrgID: f.org["a"], OwnerUserID: f.user["a"], Status: "in_progress", ResponseMethod: "file", FileHandoff: model.FileHandoffUpload,
 		Deadline: "2027-01-31", DeadlineTime: "17:00", InternalDeadline: "2027-01-20", InternalDeadlineTime: "12:00",
 		RecipientOrg: []int64{f.org["b"], f.org["c"]}})
 	if err != nil {

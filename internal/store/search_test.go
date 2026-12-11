@@ -76,7 +76,7 @@ func TestSearchKeywordFieldsAndPrivacy(t *testing.T) {
 	id := w.mk(t, NewCase{Kind: "internal", Title: "環境調査タイトル",
 		Description: "説明デルタの本文", Basis: "根拠イプシロン", DocNumber: "環政第123号",
 		SenderOrgID: w.org["a"], OwnerOrgID: w.org["a"], OwnerUserID: w.user["a"],
-		Deadline: "2026-06-15", Status: "sent", RecipientOrg: []int64{w.org["b"], w.org["c"]}})
+		Deadline: "2026-06-15", Status: "sent", FileHandoff: model.FileHandoffUpload, RecipientOrg: []int64{w.org["b"], w.org["c"]}})
 	other := w.mk(t, NewCase{Kind: "internal", Title: "環境の別案件",
 		SenderOrgID: w.org["a"], OwnerOrgID: w.org["a"], Status: "sent",
 		RecipientOrg: []int64{w.org["c"]}})
@@ -114,7 +114,7 @@ func TestSearchKeywordFieldsAndPrivacy(t *testing.T) {
 			{FileName: "提出シータ.xlsx", StorageName: "s3", SHA256: "hashsigma123"},
 			{FileName: "非表示イオタ.xlsx", StorageName: "s4", SHA256: "h2"},
 		},
-		[]model.SubmissionLink{{Location: "https://example.jp/kappa", Label: "リンクカッパ"}})
+		[]model.SubmissionLink{{ExternalFileReference: model.ExternalFileReference{Location: "https://example.jp/kappa", Label: "リンクカッパ"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestSearchKeywordFieldsAndPrivacy(t *testing.T) {
 	// A proxy-registered external submission is the consolidating
 	// unit's file: a watcher of the record does not find its name.
 	proxy := w.mk(t, NewCase{Kind: "external_outgoing", Title: "外部記録",
-		SenderOrgID: w.org["a"], OwnerOrgID: w.org["a"], Status: "sent",
+		SenderOrgID: w.org["a"], OwnerOrgID: w.org["a"], Status: "sent", FileHandoff: model.FileHandoffUpload,
 		RecipientOrg: []int64{w.org["e"]}})
 	if _, err := w.st.AddWatcher(proxy, w.user["w"], w.user["a"]); err != nil {
 		t.Fatal(err)
@@ -476,8 +476,9 @@ func TestSearchMigration0021(t *testing.T) {
 	}
 }
 
-// Five years in one file: 5,000 cases, 100,000 recipient rows, an
-// attachment each and a submitted file on every recipient row. Not a benchmark — the assertions are the right
+// Real ledger scale: 20,000 cases, 400,000 recipient rows, an
+// external template each and an external submission reference on
+// every recipient row. Not a benchmark — the assertions are the right
 // sets and indexed plans, with a bound loose enough for a slow
 // machine and tight enough to catch a per-case scan coming back.
 func TestSearchScaleSanity(t *testing.T) {
@@ -488,7 +489,7 @@ func TestSearchScaleSanity(t *testing.T) {
 		 SELECT x, '部署' || x, 'o' || x, 'internal', '部署' || x FROM n`,
 		`INSERT INTO users (id, org_id, name, email, role, password_hash)
 		 VALUES (1, 1, '担当', 'a@x', 'staff', 'x')`,
-		`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000)
+		`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 20000)
 		 INSERT INTO cases (id, direction, kind, owner_org_id, title, description,
 			sender_org_id, owner_user_id, deadline, status)
 		 SELECT x, 'outgoing', 'internal', 1, '案件' || x,
@@ -497,20 +498,29 @@ func TestSearchScaleSanity(t *testing.T) {
 		`INSERT INTO case_recipients (case_id, org_id, status)
 		 SELECT c.id, o.id, 'sent' FROM cases c
 		 JOIN organizations o ON o.id BETWEEN 2 AND 21`,
-		`INSERT INTO attachments (case_id, file_name, storage_name)
-		 SELECT id, '様式' || id || '.xlsx', 's' || id FROM cases`,
+		`INSERT INTO attachments (case_id, file_name, storage_name, route, location)
+		 SELECT id, '様式' || id || '.xlsx', '', 'shared_folder', 'https://example.jp/' || id FROM cases`,
 		`INSERT INTO submissions (case_recipient_id, version)
 		 SELECT id, 1 FROM case_recipients`,
-		`INSERT INTO submission_files (submission_id, file_name, storage_name, sha256)
-		 SELECT id, '提出物' || id || '.xlsx', 'f' || id, 'h' || id FROM submissions`,
+		`INSERT INTO submission_links (submission_id, location, route, document_number, file_name, size, sha256)
+		 SELECT s.id, '', 'approval_system', 'D' || s.id,
+		 printf('提出参照%05d-%02d.xlsx', r.case_id, r.org_id), 10, printf('%064d', s.id)
+		 FROM submissions s JOIN case_recipients r ON r.id=s.case_recipient_id`,
+	}
+	tx, err := st.db.Begin()
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, q := range stmts {
-		if _, err := st.db.Exec(q); err != nil {
+		if _, err := tx.Exec(q); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 	var recipients int
-	if err := st.db.QueryRow(`SELECT COUNT(*) FROM case_recipients`).Scan(&recipients); err != nil || recipients != 100000 {
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM case_recipients`).Scan(&recipients); err != nil || recipients != 400000 {
 		t.Fatalf("recipients %d %v", recipients, err)
 	}
 	for _, tc := range []struct {
@@ -519,14 +529,15 @@ func TestSearchScaleSanity(t *testing.T) {
 		total int
 	}{
 		{"rare keyword", CaseFilter{Query: "オメガ"}, 1},
-		{"unit name", CaseFilter{Query: "部署21"}, 5000},
+		{"unit name", CaseFilter{Query: "部署21"}, 20000},
 		{"filename", CaseFilter{Query: "様式4321"}, 1},
+		{"reference filename", CaseFilter{Query: "提出参照04321-02"}, 1},
 		{"two keywords", CaseFilter{Query: "オメガ 部署21"}, 1},
 		{"open and period", CaseFilter{OpenOnly: true,
-			DeadlineFrom: "2026-06-01", DeadlineTo: "2026-06-30"}, 4000},
-		{"recipient unit", CaseFilter{RecipientOrgID: 21}, 5000},
+			DeadlineFrom: "2026-06-01", DeadlineTo: "2026-06-30"}, 16000},
+		{"recipient unit", CaseFilter{RecipientOrgID: 21}, 20000},
 		{"no such recipient", CaseFilter{RecipientOrgID: 22}, 0},
-		{"plain list", CaseFilter{}, 5000},
+		{"plain list", CaseFilter{}, 20000},
 	} {
 		start := time.Now()
 		p, err := st.SearchCasesPage(tc.f, 1, 1, 1, CaseListPerPage)
@@ -539,7 +550,7 @@ func TestSearchScaleSanity(t *testing.T) {
 		}
 		t.Logf("%s: %s", tc.name, elapsed)
 		if elapsed > 10*time.Second {
-			t.Errorf("%s took %s at 5,000 cases / 100,000 recipients", tc.name, elapsed)
+			t.Errorf("%s took %s at 20,000 cases / 400,000 recipients", tc.name, elapsed)
 		}
 	}
 	// A page carries its progress counts without a query per row.
@@ -548,7 +559,53 @@ func TestSearchScaleSanity(t *testing.T) {
 		p.Cases[0].ProgressUnsubmitted != 20 {
 		t.Fatalf("progress on the page %+v %v", p.Cases, err)
 	}
-	// The directions 0021 added are the ones the plans take.
+	timed := func(name string, fn func() error) {
+		t.Helper()
+		start := time.Now()
+		if err := fn(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		elapsed := time.Since(start)
+		t.Logf("%s: %s", name, elapsed)
+		if elapsed > 10*time.Second {
+			t.Errorf("%s took %s at 20,000 cases / 400,000 recipients", name, elapsed)
+		}
+	}
+	timed("dashboard sections", func() error {
+		if rows, total, err := st.ListActionWaiting(2); err != nil || total != 16000 || len(rows) != DashboardSectionLimit {
+			return err
+		}
+		for _, fn := range []func() ([]model.Case, int, error){
+			func() ([]model.Case, int, error) { return st.ListMyCases(1, 1) },
+			func() ([]model.Case, int, error) { return st.ListOverdueCases(1, 1, "2026-06-16") },
+			func() ([]model.Case, int, error) { return st.ListUpcomingCases(1, 1, "2026-06-01", "2026-06-15") },
+			func() ([]model.Case, int, error) { return st.ListSentProgress(1) },
+		} {
+			rows, total, err := fn()
+			if err != nil || total != 16000 || len(rows) != DashboardSectionLimit {
+				t.Errorf("dashboard rows=%d total=%d err=%v", len(rows), total, err)
+			}
+		}
+		_, _, err := st.ListPendingApprovals(1, 1)
+		return err
+	})
+	timed("board columns", func() error {
+		for _, status := range []string{model.CaseDraft, model.CaseSent, model.CaseClosed, model.CaseCancelled} {
+			p, err := st.SearchCasesPage(CaseFilter{Kind: model.CaseKindInternal, Status: status}, 1, 1, 1, BoardPerColumn)
+			if err != nil || len(p.Cases) > BoardPerColumn {
+				return err
+			}
+		}
+		return nil
+	})
+	timed("one case references", func() error {
+		subs, err := st.ListSubmissionsForCase(4321)
+		if err == nil && (len(subs) != 20 || len(subs[0].Links) != 1) {
+			t.Errorf("one case submissions %d", len(subs))
+		}
+		return err
+	})
+	// The directions 0021/0024 added are the ones the plans take.
 	plan := func(q string, args ...any) string {
 		rows, err := st.db.Query("EXPLAIN QUERY PLAN "+q, args...)
 		if err != nil {
@@ -574,7 +631,8 @@ func TestSearchScaleSanity(t *testing.T) {
 	for _, line := range strings.Split(got, "\n") {
 		if strings.HasPrefix(line, "SCAN case_recipients") ||
 			strings.HasPrefix(line, "SCAN attachments") ||
-			strings.HasPrefix(line, "SCAN submission_files") {
+			strings.HasPrefix(line, "SCAN submission_files") ||
+			strings.HasPrefix(line, "SCAN submission_links") || strings.HasPrefix(line, "SCAN final_submission_links") {
 			t.Errorf("unindexed leg %q in plan:\n%s", line, got)
 		}
 	}

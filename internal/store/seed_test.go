@@ -116,10 +116,10 @@ func TestSeedCompany(t *testing.T) {
 		}
 	}
 
-	// Annual periodic file collection: template, one file, one UNC
-	// link, one site still missing.
+	// Annual periodic collection: external template, approval and
+	// shared-folder references, one site still missing.
 	security := seedCaseByTitle(t, cases, "情報セキュリティ点検")
-	if security.Kind != model.CaseKindInternal || security.ResponseMethod != model.ResponseFile || !security.IsPeriodic {
+	if security.Kind != model.CaseKindInternal || security.ResponseMethod != model.ResponseFile || security.FileHandoff != model.FileHandoffReference || !security.IsPeriodic {
 		t.Errorf("security case = kind %s method %s periodic %v", security.Kind, security.ResponseMethod, security.IsPeriodic)
 	}
 	if atts, _ := st.ListAttachments(security.ID); len(atts) != 1 || !strings.Contains(atts[0].FileName, "様式") {
@@ -134,7 +134,7 @@ func TestSeedCompany(t *testing.T) {
 		byRecipient[s.CaseRecipientID] = s
 	}
 	east := seedRecipient(t, st, security.ID, orgs["east"].ID)
-	if east.Status != model.RecipientAnswered || len(byRecipient[east.ID].Files) != 1 || byRecipient[east.ID].Proxy {
+	if east.Status != model.RecipientAnswered || len(byRecipient[east.ID].Files) != 0 || len(byRecipient[east.ID].Links) != 1 || byRecipient[east.ID].Links[0].Route != model.ReferenceApprovalSystem || byRecipient[east.ID].Links[0].SHA256 == "" || byRecipient[east.ID].Proxy {
 		t.Errorf("east security submission = status %s %+v", east.Status, byRecipient[east.ID])
 	}
 	west := seedRecipient(t, st, security.ID, orgs["west"].ID)
@@ -154,7 +154,7 @@ func TestSeedCompany(t *testing.T) {
 	// the next edition of a closed last month with submissions.
 	monthly := seedCaseByTitle(t, cases, "月次業務報告")
 	if monthly.Kind != model.CaseKindInternal || monthly.ResponseMethod != model.ResponseFile ||
-		monthly.Cadence != model.CadenceMonthly || monthly.PreviousCaseID == 0 || monthly.Status != model.CaseSent {
+		monthly.FileHandoff != model.FileHandoffUpload || monthly.Cadence != model.CadenceMonthly || monthly.PreviousCaseID == 0 || monthly.Status != model.CaseSent {
 		t.Errorf("monthly case = %+v", monthly)
 	}
 	if prev, err := st.GetCase(monthly.PreviousCaseID); err != nil || prev.Cadence != model.CadenceMonthly || prev.Status != model.CaseClosed {
@@ -198,7 +198,7 @@ func TestSeedCompany(t *testing.T) {
 		t.Errorf("external case = kind %s method %s", external.Kind, external.ResponseMethod)
 	}
 	subs, _ = st.ListSubmissionsForCase(external.ID)
-	if len(subs) != 1 || !subs[0].Proxy || subs[0].SubmittedBy != owner.ID || len(subs[0].Files) != 1 {
+	if len(subs) != 1 || !subs[0].Proxy || subs[0].SubmittedBy != owner.ID || len(subs[0].Files) != 0 || len(subs[0].Links) != 1 || subs[0].Links[0].Route != model.ReferenceEmail {
 		t.Errorf("external proxy submission = %+v", subs)
 	}
 	if r := seedRecipient(t, st, external.ID, orgs["supplier"].ID); r.Status != model.RecipientSent {

@@ -31,7 +31,7 @@ import (
 
 // exportFormatVersion is the version of the JSON export formats
 // produced by this file. Bump it when the shape changes.
-const exportFormatVersion = 9
+const exportFormatVersion = 10
 
 // jst is used for human-facing CSV timestamps. Japan has no DST, so
 // a fixed zone is exact and avoids a tzdata dependency.
@@ -152,7 +152,9 @@ type caseJSON struct {
 	ProgressExcluded      int    `json:"progress_excluded"`
 	DeadlineTime          string `json:"deadline_time"`          // 0022; "" = none stated
 	InternalDeadlineTime  string `json:"internal_deadline_time"` // 0022
-	LinksAllowed          bool   `json:"links_allowed"`          // 0022
+	LinksAllowed          bool   `json:"links_allowed"`          // retired 0022 compatibility; not policy
+	FileHandoff           string `json:"file_handoff"`           // reference (standard) / upload (exception)
+	FileHandoffLabel      string `json:"file_handoff_label"`
 }
 
 type recipientJSON struct {
@@ -215,8 +217,8 @@ type answerJSON struct {
 
 // attachmentJSON is attachment METADATA only (C-05): the export
 // formats never embed file bytes. The file itself travels with the
-// data directory (attachments/<case_id>/<storage_name>) and, in a
-// federation package, as a bundled file — see architecture §2.3/§4.
+// data directory when uploaded; an external reference has no
+// Shokai bytes to travel at all.
 // DeletedAt is empty for live attachments; deleted ones are
 // included so the deletion state can propagate (requirements §9).
 type attachmentJSON struct {
@@ -241,9 +243,25 @@ type attachmentJSON struct {
 	TemplateState        string `json:"template_state"` // current / old / ""
 	SupersededReason     string `json:"superseded_reason"`
 	ReplacesAttachmentID int64  `json:"replaces_attachment_id"`
+	// External reference (0024). BytesInShokai distinguishes the
+	// two rows without inference; an external hash is declared and
+	// was not verified by the server against bytes it never received.
+	BytesInShokai      bool   `json:"bytes_in_shokai"`
+	Route              string `json:"route"`
+	RouteLabel         string `json:"route_label"`
+	DocumentNumber     string `json:"document_number"`
+	Location           string `json:"location"`
+	Label              string `json:"label"`
+	Note               string `json:"note"`
+	ContentStatus      string `json:"content_status,omitempty"`
+	HashServerVerified bool   `json:"hash_server_verified"`
 }
 
 func toAttachmentJSON(a model.Attachment) attachmentJSON {
+	status := ""
+	if a.IsExternal() {
+		status = a.Reference().ContentStatus()
+	}
 	return attachmentJSON{
 		ID: a.ID, CaseID: a.CaseID, FileName: a.FileName, ContentType: a.ContentType,
 		Size: a.Size, StorageName: a.StorageName, SHA256: a.SHA256, UploadedBy: a.UploadedBy,
@@ -251,6 +269,9 @@ func toAttachmentJSON(a model.Attachment) attachmentJSON {
 		DeletedAt: formatTimeJSON(a.DeletedAt),
 		Kind:      a.Kind, TemplateState: a.TemplateState, SupersededReason: a.SupersededReason,
 		ReplacesAttachmentID: a.ReplacesAttachmentID,
+		BytesInShokai:        !a.IsExternal(), Route: a.Route, RouteLabel: model.ReferenceRouteLabel(a.Route),
+		DocumentNumber: a.DocumentNumber, Location: a.Location, Label: a.Label, Note: a.Note,
+		ContentStatus: status, HashServerVerified: !a.IsExternal() && a.SHA256 != "",
 	}
 }
 
@@ -285,12 +306,35 @@ type submissionFileJSON struct {
 	hidingJSON
 }
 type submissionLinkJSON struct {
-	ID             int64  `json:"id"`
-	Location       string `json:"location"`
-	Label          string `json:"label"`
-	ContentsFrozen bool   `json:"contents_frozen"`
-	Carried        bool   `json:"carried_from_previous_version"`
+	ID                 int64  `json:"id"`
+	Route              string `json:"route"`
+	RouteLabel         string `json:"route_label"`
+	DocumentNumber     string `json:"document_number"`
+	Location           string `json:"location"`
+	Label              string `json:"label"`
+	FileName           string `json:"file_name"`
+	Size               int64  `json:"declared_size"`
+	SHA256             string `json:"declared_sha256"`
+	Note               string `json:"note"`
+	ContentStatus      string `json:"content_status,omitempty"`
+	ContentsFrozen     bool   `json:"contents_frozen"`
+	BytesInShokai      bool   `json:"bytes_in_shokai"`
+	HashServerVerified bool   `json:"hash_server_verified"`
+	Carried            bool   `json:"carried_from_previous_version"`
+	hidingJSON
 }
+
+func toReferenceJSON(id int64, ref model.ExternalFileReference, carried bool, h model.AccidentHiding) submissionLinkJSON {
+	if h.IsHidden() {
+		return submissionLinkJSON{ID: id, Carried: carried, hidingJSON: toHidingJSON(h)}
+	}
+	return submissionLinkJSON{ID: id, Route: ref.Route, RouteLabel: ref.RouteLabel(),
+		DocumentNumber: ref.DocumentNumber, Location: ref.Location, Label: ref.Label,
+		FileName: ref.FileName, Size: ref.Size, SHA256: ref.SHA256, Note: ref.Note,
+		ContentStatus: ref.ContentStatus(), ContentsFrozen: false, BytesInShokai: false,
+		HashServerVerified: false, Carried: carried}
+}
+
 type submissionJSON struct {
 	ID              int64                `json:"id"`
 	CaseRecipientID int64                `json:"case_recipient_id"`
@@ -312,7 +356,7 @@ func toSubmissionJSON(v model.Submission) submissionJSON {
 		out.Files = append(out.Files, submissionFileJSON{f.ID, f.FileName, f.ContentType, f.Size, f.StorageName, f.SHA256, f.Carried, toHidingJSON(f.AccidentHiding)})
 	}
 	for _, l := range v.Links {
-		out.Links = append(out.Links, submissionLinkJSON{l.ID, l.Location, l.Label, false, l.Carried})
+		out.Links = append(out.Links, toReferenceJSON(l.ID, l.ExternalFileReference, l.Carried, l.AccidentHiding))
 	}
 	return out
 }
@@ -397,7 +441,7 @@ func finalSubmissionJSONs(c model.Case, all []model.FinalSubmission, user model.
 			j.Files = append(j.Files, submissionFileJSON{f.ID, f.FileName, f.ContentType, f.Size, f.StorageName, f.SHA256, false, toHidingJSON(f.AccidentHiding)})
 		}
 		for _, l := range v.Links {
-			j.Links = append(j.Links, submissionLinkJSON{l.ID, l.Location, l.Label, false, false})
+			j.Links = append(j.Links, toReferenceJSON(l.ID, l.ExternalFileReference, false, l.AccidentHiding))
 		}
 		out = append(out, j)
 	}
@@ -460,7 +504,7 @@ func toCaseJSON(c model.Case) caseJSON {
 		RecipientApplicable: c.ApplicableRecipients(), ProgressUnsubmitted: c.ProgressUnsubmitted, ProgressSubmitted: c.ProgressSubmitted,
 		ProgressReviewing: c.ProgressReviewing, ProgressReturned: c.ProgressReturned, ProgressCompleted: c.ProgressCompleted,
 		ProgressNotApplicable: c.ProgressNotApplicable, ProgressExcluded: c.ProgressExcluded,
-		DeadlineTime: c.DeadlineTime, InternalDeadlineTime: c.InternalDeadlineTime, LinksAllowed: c.LinksAllowed,
+		DeadlineTime: c.DeadlineTime, InternalDeadlineTime: c.InternalDeadlineTime, LinksAllowed: c.LinksAllowed, FileHandoff: c.FileHandoff, FileHandoffLabel: c.FileHandoffLabel(),
 	}
 }
 
@@ -958,7 +1002,7 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 	rows := [][]string{
 		{"案件ID", "UID", "種類", "回答方法", "件名", "説明", "発出元", "取りまとめ部署", "担当者", "内部期限", "回答・提出期限", "ステータス",
 			"宛先数", "提出済み数（確認中・完了を含む）", "作成日時", "更新日時",
-			"文書・依頼番号", "根拠・参考", "発出日", "承認者（記録）", "定期区分", "前回案件ID", "シリーズID", "ステータス理由", "対象担当先数", "該当なし数", "対象外数", "進捗内訳"},
+			"文書・依頼番号", "根拠・参考", "発出日", "承認者（記録）", "定期区分", "前回案件ID", "シリーズID", "ステータス理由", "対象担当先数", "該当なし数", "対象外数", "進捗内訳", "ファイルの受け渡し", "ファイル受け渡しコード"},
 	}
 	for _, c := range cases {
 		rows = append(rows, []string{
@@ -980,7 +1024,7 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 			c.CadenceLabel(),
 			visibleID(c.PreviousCaseID, visible), visibleID(c.SeriesID, visible),
 			c.StatusReason, fmt.Sprint(c.ApplicableRecipients()), fmt.Sprint(c.ProgressNotApplicable),
-			fmt.Sprint(c.ProgressExcluded), c.ProgressBreakdown(),
+			fmt.Sprint(c.ProgressExcluded), c.ProgressBreakdown(), c.FileHandoffLabel(), c.FileHandoff,
 		})
 	}
 	_ = srv.store.Audit(user.ID, "export.cases_csv", "export", 0,
@@ -1033,24 +1077,32 @@ func (srv *Server) exportCaseAnswersCSV(w http.ResponseWriter, r *http.Request) 
 		user := currentUser(r)
 		all, _ := srv.store.ListSubmissionsForCase(id)
 		by := visibleSubmissions(c, recipients, all, user)
-		rows := [][]string{{"UID", "種類", "回答方法", "担当部署・外部組織", "ステータス", "版", "提出者・登録者", "提出・登録日時", "代理登録", "メモ", "種別", "ファイル名・保存先", "表示名", "サイズ", "SHA-256", "ステータス理由", "受領日時", "受領手段", "前版から引き継ぎ"}}
+		rows := [][]string{{"UID", "種類", "回答方法", "担当部署・外部組織", "ステータス", "版", "提出者・登録者", "提出・登録日時", "代理記録", "メモ", "種別", "ファイル名・保存先", "表示名", "サイズ", "SHA-256", "ステータス理由", "受領日時", "受領手段", "前版から引き継ぎ", "経路", "文書・受付番号", "保存先", "参照の備考", "実体"}}
 		for _, rec := range recipients {
 			subs := by[rec.ID]
 			if len(subs) == 0 {
-				rows = append(rows, []string{c.UID(), c.KindLabel(), c.ResponseMethodLabel(), rec.OrgName, model.RecipientStatusLabel(rec.Status), "", "", "", "", "", "", "", "", "", "", rec.StatusReason, "", "", ""})
+				rows = append(rows, []string{c.UID(), c.KindLabel(), c.ResponseMethodLabel(), rec.OrgName, model.RecipientStatusLabel(rec.Status), "", "", "", "", "", "", "", "", "", "", rec.StatusReason, "", "", "", "", "", "", "", ""})
 				continue
 			}
 			for _, v := range subs {
-				base := []string{c.UID(), c.KindLabel(), c.ResponseMethodLabel(), rec.OrgName, model.RecipientStatusLabel(rec.Status), fmt.Sprint(v.Version), v.SubmittedByName, formatTimeCSV(v.CreatedAt), map[bool]string{true: "代理登録", false: ""}[v.Proxy], v.Note}
+				base := []string{c.UID(), c.KindLabel(), c.ResponseMethodLabel(), rec.OrgName, model.RecipientStatusLabel(rec.Status), fmt.Sprint(v.Version), v.SubmittedByName, formatTimeCSV(v.CreatedAt), map[bool]string{true: "代理記録", false: ""}[v.Proxy], v.Note}
 				for _, f := range v.Files {
 					if f.IsHidden() {
-						rows = append(rows, append(append([]string{}, base...), "ファイル（"+hiddenText(f.AccidentHiding)+"）", "", "", "", "", rec.StatusReason, formatTimeCSV(v.ReceivedAt), v.ReceivedMethodLabel(), ""))
+						rows = append(rows, append(append([]string{}, base...), "ファイル（"+hiddenText(f.AccidentHiding)+"）", "", "", "", "", rec.StatusReason, formatTimeCSV(v.ReceivedAt), v.ReceivedMethodLabel(), "", "", "", "", "", ""))
 						continue
 					}
-					rows = append(rows, append(append([]string{}, base...), "ファイル", f.FileName, "", fmt.Sprint(f.Size), f.SHA256, rec.StatusReason, formatTimeCSV(v.ReceivedAt), v.ReceivedMethodLabel(), map[bool]string{true: "引き継ぎ", false: ""}[f.Carried]))
+					rows = append(rows, append(append([]string{}, base...), "ファイル", f.FileName, "", fmt.Sprint(f.Size), f.SHA256, rec.StatusReason, formatTimeCSV(v.ReceivedAt), v.ReceivedMethodLabel(), map[bool]string{true: "引き継ぎ", false: ""}[f.Carried], "", "", "", "", "Shokaiに保存された例外アップロード"))
 				}
 				for _, l := range v.Links {
-					rows = append(rows, append(append([]string{}, base...), "保存先リンク（内容未固定：内容は固定されません）", l.Location, l.Label, "", "", rec.StatusReason, formatTimeCSV(v.ReceivedAt), v.ReceivedMethodLabel(), map[bool]string{true: "引き継ぎ", false: ""}[l.Carried]))
+					if l.IsHidden() {
+						rows = append(rows, append(append([]string{}, base...), "外部ファイル参照（"+hiddenText(l.AccidentHiding)+"）", "", "", "", "", rec.StatusReason, formatTimeCSV(v.ReceivedAt), v.ReceivedMethodLabel(), "", "", "", "", "", ""))
+						continue
+					}
+					name := l.FileName
+					if name == "" {
+						name = l.Location
+					}
+					rows = append(rows, append(append([]string{}, base...), externalReferenceKind(l.ExternalFileReference), name, l.Label, fmt.Sprint(l.Size), l.SHA256, rec.StatusReason, formatTimeCSV(v.ReceivedAt), v.ReceivedMethodLabel(), map[bool]string{true: "引き継ぎ", false: ""}[l.Carried], l.RouteLabel(), l.DocumentNumber, l.Location, l.Note, "実体はShokaiにありません"))
 				}
 			}
 		}

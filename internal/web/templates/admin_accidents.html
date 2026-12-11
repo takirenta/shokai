@@ -4,15 +4,17 @@
 {{if .Data.Notice}}<p class="card">{{.Data.Notice}}</p>{{end}}
 {{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
 
-<h2>提出ファイル・コメント・質疑の非表示</h2>
+<h2>提出ファイル・外部参照・コメント・質疑の非表示</h2>
 <div class="card">
-<p class="muted">個人情報や機密情報を含む誤提出・誤投稿を非表示にします。項目の横に表示されている「提出ファイルID」または「コメントID」と案件IDを、報告されたとおりに入力してください。非表示にすると画面・ダウンロード・ZIP・CSV・JSONからは、理由分類・管理者・日時だけの墓標が見えます。元に戻す操作はありません。物理削除はサーバコマンドでのみ行えます。</p>
+<p class="muted">個人情報や機密情報を含む誤提出・誤投稿を非表示にします。項目の横に表示されている「提出ファイルID」「提出外部参照ID」「最終提出外部参照ID」または「コメントID」と案件IDを、報告されたとおりに入力してください。非表示にすると画面・ダウンロード・ZIP・CSV・JSONからは、理由分類・管理者・日時だけの墓標が見えます。元に戻す操作はありません。物理削除はサーバコマンドでのみ行えます。外部参照の物理削除はShokaiのメタデータを空にするだけで、決裁システム・メール・共有フォルダや古いバックアップの複製は消しません。</p>
 <form method="post" action="/admin/accidents/lookup">
 <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
 <label>種別</label>
 <select name="item_type">
 <option value="submission_file">提出ファイル</option>
 <option value="final_submission_file">最終提出ファイル</option>
+<option value="submission_reference">提出外部参照</option>
+<option value="final_submission_reference">最終提出外部参照</option>
 <option value="comment">コメント・質疑投稿</option>
 </select>
 <label>項目ID</label>
@@ -23,11 +25,11 @@
 </form>
 {{with .Data.Item}}
 <hr>
-<p><strong>{{if eq .Type "submission_file"}}提出ファイル{{else if eq .Type "final_submission_file"}}最終提出ファイル{{else if .Thread}}質疑スレッド投稿{{else}}案件コメント{{end}} ID {{.ID}}</strong>／案件ID {{.CaseID}}{{if .Version}}／第{{.Version}}版{{end}}／作成 {{jstTime .CreatedAt}}</p>
+<p><strong>{{if eq .Type "submission_file"}}提出ファイル{{else if eq .Type "final_submission_file"}}最終提出ファイル{{else if eq .Type "submission_reference"}}提出外部参照{{else if eq .Type "final_submission_reference"}}最終提出外部参照{{else if .Thread}}質疑スレッド投稿{{else}}案件コメント{{end}} ID {{.ID}}</strong>／案件ID {{.CaseID}}{{if .Version}}／第{{.Version}}版{{end}}／作成 {{jstTime .CreatedAt}}</p>
 {{if .IsHidden}}
 <p>{{hiddenText .AccidentHiding}}</p>
 {{else}}
-{{if ne .Type "comment"}}<p class="muted">この案件で同一内容のファイル（提出・最終提出）は {{.AffectedRows}} 行あります（前版から引き継いだ分・同一内容の再提出を含む）。すべて同時に非表示になります。</p>{{end}}
+{{if ne .Type "comment"}}<p class="muted">この案件で一致するファイル・外部参照（提出・最終提出）は {{.AffectedRows}} 行あります（前版から引き継いだ分・同一申告ハッシュ・完全一致の参照を含む）。すべて同時に非表示になります。</p>{{end}}
 <form method="post" action="/admin/accidents/hide">
 <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
 <input type="hidden" name="item_type" value="{{.Type}}">

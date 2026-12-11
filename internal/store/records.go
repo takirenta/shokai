@@ -177,17 +177,35 @@ func (s *Store) CreateFinalSubmission(caseID, recordedBy int64, submittedAt time
 	if !model.ValidFinalMethod(method) || submittedAt.IsZero() {
 		return model.FinalSubmission{}, errors.New("final submission needs a submitted date/time and method")
 	}
+	for _, f := range files {
+		if f.IsHidden() || f.StorageName == "" {
+			return model.FinalSubmission{}, errors.New("final submission file has no stored bytes")
+		}
+	}
+	for i := range links {
+		if links[i].IsHidden() {
+			return model.FinalSubmission{}, errors.New("hidden external reference cannot be recorded again")
+		}
+		ref, err := model.NormalizeExternalFileReference(links[i].ExternalFileReference)
+		if err != nil {
+			return model.FinalSubmission{}, err
+		}
+		links[i].ExternalFileReference = ref
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return model.FinalSubmission{}, err
 	}
 	defer tx.Rollback()
-	var kind string
-	if err := tx.QueryRow(`SELECT kind FROM cases WHERE id=?`, caseID).Scan(&kind); err != nil {
+	var kind, handoff string
+	if err := tx.QueryRow(`SELECT kind,file_handoff FROM cases WHERE id=?`, caseID).Scan(&kind, &handoff); err != nil {
 		return model.FinalSubmission{}, err
 	}
 	if kind != model.CaseKindExternalIncoming {
 		return model.FinalSubmission{}, errors.New("final submission is for external incoming cases only")
+	}
+	if len(files) > 0 && handoff != model.FileHandoffUpload {
+		return model.FinalSubmission{}, ErrFileBytesNotAllowed
 	}
 	var version int
 	if err := tx.QueryRow(`SELECT COALESCE(MAX(version),0)+1 FROM final_submissions WHERE case_id=?`, caseID).Scan(&version); err != nil {
@@ -214,8 +232,8 @@ func (s *Store) CreateFinalSubmission(caseID, recordedBy int64, submittedAt time
 		files[i].FinalSubmissionID = id
 	}
 	for i := range links {
-		r, err := tx.Exec(`INSERT INTO final_submission_links (final_submission_id,location,label) VALUES (?,?,?)`,
-			id, links[i].Location, links[i].Label)
+		r, err := tx.Exec(`INSERT INTO final_submission_links (final_submission_id,location,label,route,document_number,file_name,size,sha256,note) VALUES (?,?,?,?,?,?,?,?,?)`,
+			id, links[i].Location, links[i].Label, links[i].Route, links[i].DocumentNumber, links[i].FileName, links[i].Size, links[i].SHA256, links[i].Note)
 		if err != nil {
 			return model.FinalSubmission{}, err
 		}
@@ -296,16 +314,20 @@ func (s *Store) listFinalSubmissions(where string, args ...any) ([]model.FinalSu
 	if err := frows.Err(); err != nil {
 		return nil, err
 	}
-	lrows, err := s.db.Query(`SELECT l.id,l.final_submission_id,l.location,l.label FROM final_submission_links l JOIN final_submissions v ON v.id=l.final_submission_id WHERE `+where+` ORDER BY l.id`, args...)
+	lrows, err := s.db.Query(`SELECT l.id,l.final_submission_id,l.route,l.document_number,l.location,l.label,l.file_name,l.size,l.sha256,l.note, `+hidingSelect("l")+` FROM final_submission_links l JOIN final_submissions v ON v.id=l.final_submission_id LEFT JOIN users hu ON hu.id=l.hidden_by WHERE `+where+` ORDER BY l.id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer lrows.Close()
 	for lrows.Next() {
 		var l model.FinalSubmissionLink
-		if err := lrows.Scan(&l.ID, &l.FinalSubmissionID, &l.Location, &l.Label); err != nil {
+		var hs hidingScan
+		if err := lrows.Scan(&l.ID, &l.FinalSubmissionID, &l.Route, &l.DocumentNumber, &l.Location, &l.Label, &l.FileName, &l.Size, &l.SHA256, &l.Note,
+			&hs.hidden, &l.HiddenBy, &l.HiddenReasonCategory, &hs.purged, &l.HiddenByName); err != nil {
 			return nil, err
 		}
+		hs.apply(&l.AccidentHiding)
+		maskHiddenReference(&l.ExternalFileReference, l.AccidentHiding)
 		if i, ok := index[l.FinalSubmissionID]; ok {
 			out[i].Links = append(out[i].Links, l)
 		}

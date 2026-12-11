@@ -128,7 +128,7 @@ func (srv *Server) notifyRecipientException(c model.Case, rec model.Recipient, s
 // received date and channel. Proxy entry that the named unit never
 // hears about is exactly how a ledger starts lying quietly.
 func (srv *Server) notifyProxySubmission(c model.Case, rec model.Recipient, version int, received, method string, actorID int64) {
-	body := fmt.Sprintf("照会「%s」で%sの提出（第%d版）が代理登録されました（%sに%sで受領）",
+	body := fmt.Sprintf("照会「%s」で%sの提出（第%d版）が代理記録されました（%sに%sで受領）",
 		c.Title, rec.OrgName, version, received, model.ReceivedMethodLabel(method))
 	srv.notifyUsers(srv.orgWorkers(rec.OrgID), c.ID, model.NotifyProxySubmission, body, actorID)
 }

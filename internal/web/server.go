@@ -98,6 +98,13 @@ func NewWithDeployment(st *store.Store, deployment Deployment) (*Server, error) 
 			return store.ContactLine(o.ContactName, o.ContactDepartment, o.ContactEmail, o.ContactPhone)
 		},
 		"add1": func(n int) int { return n + 1 }, "sub1": func(n int) int { return n - 1 },
+		"rowNumbers": func(n int) []int {
+			out := make([]int, n)
+			for i := range out {
+				out[i] = i + 1
+			}
+			return out
+		},
 		"hiddenText": hiddenText, "hideCategoryLabel": model.HideReasonCategoryLabel,
 		"caseStatusLabel": model.CaseStatusLabel,
 		"fileSize": func(n int64) string {
@@ -123,7 +130,7 @@ func NewWithDeployment(st *store.Store, deployment Deployment) (*Server, error) 
 	tmpl := map[string]*template.Template{}
 	for _, page := range pages {
 		t, err := template.New(page).Funcs(funcs).ParseFS(templatesFS,
-			"templates/layout.html", "templates/"+page)
+			"templates/layout.html", "templates/file_reference.html", "templates/"+page)
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", page, err)
 		}

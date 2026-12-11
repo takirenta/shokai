@@ -92,8 +92,11 @@ type BackupManifest struct {
 	Problems        []string `json:"problems,omitempty"`
 	OrphansExcluded int      `json:"orphans_excluded"`
 	SkippedEmpty    int      `json:"skipped_empty_storage_name"`
-	FilesCopied     int      `json:"files_copied"`
-	FilesHardlinked int      `json:"files_hardlinked"`
+	// ExternalReferences are in the database snapshot as metadata;
+	// their bytes were never in Shokai and are not in this backup.
+	ExternalReferences int `json:"external_references_bytes_not_included"`
+	FilesCopied        int `json:"files_copied"`
+	FilesHardlinked    int `json:"files_hardlinked"`
 }
 
 // ManifestFile is one file in the snapshot, database included.
@@ -245,7 +248,7 @@ func fillSnapshot(tmp, dataDir string, previous *previousBackup, inv *fileInvent
 		SourceDBName:  filepath.Base(realDB),
 		Migrations:    state.Applied,
 		Problems:      append([]string{}, inv.Problems...),
-		SkippedEmpty:  inv.SkippedEmpty,
+		SkippedEmpty:  inv.SkippedEmpty, ExternalReferences: inv.ExternalReferences,
 	}
 	dbSum, dbSize, err := hashFile(filepath.Join(tmp, "shokai.db"))
 	if err != nil {

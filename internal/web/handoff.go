@@ -19,7 +19,7 @@ import (
 // Privacy rule: the texts are built from the case's own public
 // fields (title, UID, kind, response method, deadlines, request
 // text) and, for the reminder, missing recipients' organization
-// names and statuses only. Submitted filenames, storage links,
+// names and statuses only. Submitted filenames, external references,
 // notes and hashes are never inputs here, so they cannot leak into
 // a pasted message. The section is shown only to case managers
 // (CanManageCase: the consolidating unit's staff/admin).
@@ -131,25 +131,21 @@ func buildHandoffTexts(c model.Case, recipients []model.Recipient, caseURL strin
 	switch c.Kind {
 	case model.CaseKindExternalOutgoing:
 		a = append(a, "外部への発照会をShokaiに記録しました。",
-			"外部組織はShokaiにログインしません。送付と催促はメール・電話などで行い、返ってきた回答は担当者が代理登録します。")
+			"外部組織はShokaiにログインしません。送付と催促はメール・電話などで行い、返ってきた回答は担当者が代理記録します。")
 	case model.CaseKindExternalIncoming:
 		by := "期限"
 		if c.InternalDeadline != "" {
 			by = "内部期限"
 		}
-		a = append(a, "外部からの受照会をShokaiに登録しました。担当先のみなさんは、"+by+"までに案件ページから提出してください。")
+		a = append(a, "外部からの受照会をShokaiに登録しました。担当先のみなさんは、"+by+"までに提出し、案件ページに記録してください。")
 	default:
-		a = append(a, "Shokaiに照会を登録しました。担当先のみなさんは、期限までに案件ページから提出してください。")
+		a = append(a, "Shokaiに照会を登録しました。担当先のみなさんは、期限までに提出し、案件ページに記録してください。")
 	}
 	a = append(a, handoffHead(c, caseURL)...)
 	if c.IsForm() {
 		a = append(a, "回答は案件ページの画面入力でお願いします。")
 	} else if c.Kind != model.CaseKindExternalOutgoing {
-		if c.LinksAllowed {
-			a = append(a, "様式・原本は案件ページにあります。記入したファイル（または保存先リンク。リンクは内容未固定です）を案件ページから提出してください。")
-		} else {
-			a = append(a, "様式・原本は案件ページにあります。この案件はファイルのみです。記入したファイルを案件ページから提出してください。")
-		}
+		a = append(a, fileHandoffInstruction(c))
 	}
 	if desc := strings.TrimSpace(c.Description); desc != "" {
 		a = append(a, "", "依頼内容：", desc)
@@ -164,9 +160,12 @@ func buildHandoffTexts(c model.Case, recipients []model.Recipient, caseURL strin
 		r = append(r, "外部への発照会で、まだ回答が返っていない相手先です。",
 			"外部組織はShokaiにログインしません。メール・電話などで催促し、結果を案件ページに記録してください。")
 	} else {
-		r = append(r, "次の照会がまだそろっていません。担当先のみなさんは、期限までに案件ページから提出してください。")
+		r = append(r, "次の照会がまだそろっていません。担当先のみなさんは、期限までに提出し、案件ページに記録してください。")
 	}
 	r = append(r, handoffHead(c, caseURL)...)
+	if !c.IsForm() && c.Kind != model.CaseKindExternalOutgoing {
+		r = append(r, fileHandoffInstruction(c))
+	}
 	r = append(r, "", "未提出・対応中：")
 	for _, rec := range missing {
 		line := fmt.Sprintf("- %s（%s）", rec.OrgName, model.RecipientStatusLabel(rec.Status))
@@ -177,4 +176,11 @@ func buildHandoffTexts(c model.Case, recipients []model.Recipient, caseURL strin
 	}
 	out.Reminder = strings.Join(r, "\n")
 	return out
+}
+
+func fileHandoffInstruction(c model.Case) string {
+	if c.AllowsFileUpload() {
+		return "様式・原本の参照は案件ページにあります。この案件はアップロード例外です。既存経路で提出した分は文書・受付番号または保存先とハッシュを記録し、経路がない分だけ実体をShokaiへ置いてください。"
+	}
+	return "様式・原本の参照は案件ページにあります。記入したファイルは決裁・承認システム、メール、共有フォルダ、国・相手先システムなど実際の既存経路で提出し、その後、経路・文書・受付番号または保存先・ファイル名・ハッシュを案件ページに記録してください。Shokaiは提出ファイルの実体を受け取りません。"
 }

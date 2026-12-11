@@ -34,8 +34,8 @@ func TestFileSubmissionMigrationAndDefaults(t *testing.T) {
 	u, _ := st.CreateUser(a, "u", "u@x", "staff", "x", false)
 	id, _ := st.CreateCase(NewCase{Kind: "internal", Title: "令和8年度", SenderOrgID: a, OwnerOrgID: a, OwnerUserID: u, Status: "sent", RecipientOrg: []int64{b}})
 	c, _ := st.GetCase(id)
-	if c.ResponseMethod != model.ResponseFile {
-		t.Fatal("default not file")
+	if c.ResponseMethod != model.ResponseFile || c.FileHandoff != model.FileHandoffReference {
+		t.Fatal("default not reference file case")
 	}
 	next, _ := st.CreateNextEdition(id, u)
 	nc, _ := st.GetCase(next)
@@ -48,12 +48,15 @@ func TestFileSubmissionMigrationAndDefaults(t *testing.T) {
 	if _, err := st.CreateSubmission(recs[0].ID, u, "", false, nil, nil); err == nil {
 		t.Fatal("empty submission")
 	}
-	v1, err := st.CreateSubmission(recs[0].ID, u, "one", false, nil, []model.SubmissionLink{{Location: `\\s\share\a.xlsx`}})
+	v1, err := st.CreateSubmission(recs[0].ID, u, "one", false, nil, []model.SubmissionLink{{ExternalFileReference: model.ExternalFileReference{Location: `\\s\share\a.xlsx`}}})
 	if err != nil || v1.Version != 1 {
 		t.Fatalf("v1 %+v %v", v1, err)
 	}
 	_ = st.UpdateRecipientStatus(recs[0].ID, model.RecipientReturned)
-	v2, _ := st.CreateSubmission(recs[0].ID, u, "two", false, []model.SubmissionFile{{FileName: "a.csv", StorageName: "x", SHA256: "abc"}}, nil)
+	if _, err := st.CreateSubmission(recs[0].ID, u, "bytes", false, []model.SubmissionFile{{FileName: "a.csv", StorageName: "x", SHA256: "abc"}}, nil); err != ErrFileBytesNotAllowed {
+		t.Fatalf("reference bytes err=%v", err)
+	}
+	v2, _ := st.CreateSubmission(recs[0].ID, u, "two", false, nil, []model.SubmissionLink{{ExternalFileReference: model.ExternalFileReference{Route: model.ReferenceApprovalSystem, DocumentNumber: "決裁-2", FileName: "a.csv"}}})
 	subs, _ := st.ListSubmissionsForRecipient(recs[0].ID)
 	if v2.Version != 2 || len(subs) != 2 || subs[0].Note != "one" {
 		t.Fatalf("versions %+v", subs)

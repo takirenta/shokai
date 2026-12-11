@@ -6,6 +6,7 @@
 <table>
 <tr><th>次回分の件名</th><td>{{$p.Title}}</td></tr>
 <tr><th>回答期限</th><td>{{if $p.Deadline}}{{$p.DeadlineText}}{{else}}－{{end}}{{if $p.InternalDeadline}}（組織内期限 {{$p.InternalDeadlineText}}）{{end}}</td></tr>
+<tr><th>ファイルの受け渡し</th><td>{{$p.Source.FileHandoffLabel}}</td></tr>
 <tr><th>取りまとめ部署</th><td>{{$p.OwnerOrg.DisplayName}}</td></tr>
 </table>
 <p class="muted">調査項目・根拠と、下で選んだ現行様式・担当先・担当者・関係者を引き継ぎます。旧様式・原本・参考資料、提出物・回答・コメント・質疑・催促・履歴は引き継ぎません。件名と期限は作成後の下書きで直せます。</p>
@@ -43,9 +44,9 @@
 <h2>現行様式</h2>
 {{if $p.Templates}}
 {{range $p.Templates}}
-<label style="font-weight:normal"><input type="checkbox" name="template_id" value="{{.Attachment.ID}}" {{if .Missing}}disabled{{else}}checked{{end}}> {{.Attachment.FileName}}（{{fileSize .Attachment.Size}}）{{if .Missing}}<strong>ファイルが見つからない、または大きさが記録と違うため引き継げません</strong>{{end}}</label>
+<label style="font-weight:normal"><input type="checkbox" name="template_id" value="{{.Attachment.ID}}" {{if .Missing}}disabled{{else}}checked{{end}}> {{if .Attachment.IsExternal}}{{template "externalReference" .Attachment.Reference}}{{else}}{{.Attachment.FileName}}（{{fileSize .Attachment.Size}}／Shokaiに保存された実体）{{end}}{{if .Missing}}<strong>ファイルが見つからない、または大きさが記録と違うため引き継げません</strong>{{end}}</label>
 {{end}}
-<p class="muted">ファイルは次回分へ複写します。前回分の様式を差し替えても、次回分は変わりません。</p>
+<p class="muted">外部参照はメタデータだけを、Shokaiに保存された様式は実体を次回分へ引き継ぎます。外部の実体が変わってもShokaiは検知できません。</p>
 {{else}}<p class="muted">前回分に現行様式はありません。</p>{{end}}
 
 <h2>関係者</h2>

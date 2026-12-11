@@ -1,0 +1,87 @@
+{{define "referenceRows"}}
+{{range .}}
+<fieldset data-reference-row data-no-shortcuts>
+<legend>外部ファイル参照{{.}}</legend>
+<p class="muted">文書・受付番号または保存先の少なくとも一方が必要です。実体はShokaiへ送られません。</p>
+<label>受け渡し・保管経路</label>
+<select name="ref_route">
+<option value="approval_system">決裁・承認システム</option>
+<option value="email">メール</option>
+<option value="shared_folder">共有フォルダ・ストレージ</option>
+<option value="national_system">国・相手先システム</option>
+<option value="other">その他</option>
+</select>
+<label>文書・受付番号</label><input type="text" name="ref_document_number" maxlength="200">
+<label>保存先（任意。https://…、\\サーバ\共有\…、file://…）</label><input type="text" name="ref_location" maxlength="2048">
+<div class="dropzone" data-reference-drop tabindex="0" role="group" aria-label="ハッシュ計算だけに使うローカルファイルのドロップ先">
+<p><strong>ローカルファイルをここにドロップ</strong>するか選ぶと、このブラウザ内だけでSHA-256・ファイル名・サイズを計算します。ファイル入力には送信名がなく、実体はアップロードされません。</p>
+<label>ハッシュ計算用のローカルファイル（送信されません）</label>
+<input type="file" data-reference-file>
+<p class="muted" data-reference-hash-status aria-live="polite"></p>
+</div>
+<label>ファイル名（手入力も可）</label><input type="text" name="ref_file_name" maxlength="255" data-reference-name>
+<label>サイズ（バイト、手入力も可）</label><input type="number" name="ref_size" min="0" data-reference-size>
+<label>SHA-256（任意、64桁。手入力も可）</label><input type="text" name="ref_sha256" maxlength="64" data-reference-sha256>
+<p class="muted">ハッシュは記録する側の申告です。サーバは実体を受け取っていないため、実体と一致するか検証できません。空欄の参照は<strong>内容未固定</strong>です。</p>
+<label>表示名（任意）</label><input type="text" name="ref_label" maxlength="200">
+<label>備考（任意）</label><input type="text" name="ref_note" maxlength="1000">
+</fieldset>
+{{end}}
+{{end}}
+
+{{define "externalReference"}}
+<span class="badge {{if not .HasHash}}returned{{end}}">{{.ContentStatus}}</span>
+<strong>{{if .FileName}}{{.FileName}}{{else if .Label}}{{.Label}}{{else}}外部ファイル参照{{end}}</strong>
+<span class="muted">経路：{{.RouteLabel}}{{if .DocumentNumber}}／文書・受付番号：{{.DocumentNumber}}{{end}}{{if .Label}}／表示名：{{.Label}}{{end}}／申告サイズ：{{fileSize .Size}}{{if .SHA256}}／申告SHA-256：{{.SHA256}}（サーバ未検証）{{end}}／実体はShokaiにありません{{if .Note}}／備考：{{.Note}}{{end}}</span>
+{{if .Location}}<br>{{if .IsWeb}}<a href="{{.Location}}" rel="noopener noreferrer">{{.Location}}</a>{{else}}<code>{{.Location}}</code>{{end}}{{end}}
+{{end}}
+
+{{define "referenceHashScript"}}
+<script>
+// Local hashing only. The file input deliberately has no name, so a
+// browser cannot include its bytes in the form submission. Web
+// Crypto fills metadata fields; where crypto.subtle is unavailable
+// (for example a non-secure LAN origin), manual entry remains.
+(function () {
+  document.querySelectorAll("[data-reference-row]").forEach(function (row) {
+    var input = row.querySelector("[data-reference-file]");
+    var zone = row.querySelector("[data-reference-drop]");
+    var status = row.querySelector("[data-reference-hash-status]");
+    if (!input || !zone) return;
+    async function hash(file) {
+      if (!file) return;
+      row.querySelector("[data-reference-name]").value = file.name;
+      row.querySelector("[data-reference-size]").value = file.size;
+      if (!window.crypto || !window.crypto.subtle) {
+        status.textContent = "この接続ではWeb Cryptoを使えないため、SHA-256は手入力してください。ファイル名とサイズだけ入れました。実体は送信されません。";
+        return;
+      }
+      status.textContent = "ブラウザ内でSHA-256を計算中です。実体は送信されません。";
+      try {
+        var digest = await window.crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+        row.querySelector("[data-reference-sha256]").value = Array.from(new Uint8Array(digest), function (b) {
+          return b.toString(16).padStart(2, "0");
+        }).join("");
+        status.textContent = "SHA-256を計算しました。送信されるのはメタデータだけです。";
+      } catch (e) {
+        status.textContent = "SHA-256を計算できませんでした。手入力してください。実体は送信されません。";
+      }
+    }
+    input.addEventListener("change", function () { hash(input.files[0]); });
+    ["dragenter", "dragover"].forEach(function (t) {
+      zone.addEventListener(t, function (e) { e.preventDefault(); zone.classList.add("dragover"); });
+    });
+    zone.addEventListener("dragleave", function (e) {
+      if (!zone.contains(e.relatedTarget)) zone.classList.remove("dragover");
+    });
+    zone.addEventListener("drop", function (e) {
+      e.preventDefault(); zone.classList.remove("dragover");
+      if (e.dataTransfer && e.dataTransfer.files.length) hash(e.dataTransfer.files[0]);
+    });
+    zone.addEventListener("keydown", function (e) {
+      if (e.target === zone && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); input.click(); }
+    });
+  });
+})();
+</script>
+{{end}}

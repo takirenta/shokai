@@ -68,7 +68,7 @@ func TestBuildHandoffTexts(t *testing.T) {
 		{OrgName: "甲社", Status: model.RecipientSent, AssignedUserName: "SECRET-ASSIGNEE"},
 		{OrgName: "乙社", Status: model.RecipientDone},
 	}, "http://intranet/cases/5")
-	for _, want := range []string{"取引先調査", "SHK-000005", "2027-01-31", "http://intranet/cases/5", "ログインしません", "代理登録"} {
+	for _, want := range []string{"取引先調査", "SHK-000005", "2027-01-31", "http://intranet/cases/5", "ログインしません", "代理記録"} {
 		if !strings.Contains(h.Announcement, want) {
 			t.Errorf("external announcement missing %q:\n%s", want, h.Announcement)
 		}
@@ -280,21 +280,27 @@ func TestFastCreationSubmissionAndHandoff(t *testing.T) {
 		}
 	}
 
-	// Submission screen: drop zone over the plain input, link fields
-	// folded away, shortcut guard present in the layout script.
+	// Reference-standard screen: local hashing input has no name,
+	// and there is no named submission-file input at all.
 	_, body = get(t, bee, fmt.Sprintf("%s/cases/%d/recipients/%d/answer", ts.URL, caseID, recB.ID))
-	for _, want := range []string{"data-dropzone", "data-no-shortcuts", "data-file-list",
-		"data-file-clear", "data-file-status", "data-link-fields", `name="files"`,
-		`closest("[data-no-shortcuts]")`, "DataTransfer", "ここにファイルをドロップ"} {
+	for _, want := range []string{"data-reference-row", "data-reference-drop", "data-reference-file",
+		`name="ref_route"`, `name="ref_document_number"`, `name="ref_sha256"`,
+		`closest("[data-no-shortcuts]")`, "crypto.subtle.digest", "実体はアップロードされません",
+		"サーバは実体を受け取っていないため", "内容未固定", "提出を記録する"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("submission missing %q", want)
 		}
 	}
+	if strings.Contains(body, `name="files"`) || strings.Contains(body, `data-reference-file" name=`) {
+		t.Fatal("reference screen has a named submission file input")
+	}
 
 	secretBody := "SECRET-BODY,1\n"
+	secretSum := sha256.Sum256([]byte(secretBody))
 	code, _ = postMultipart(bee, fmt.Sprintf("/cases/%d/recipients/%d/answer", caseID, recB.ID),
-		url.Values{"note": {"SECRET-NOTE"}, "link_location": {`\\server\share\SECRET.xlsx`}},
-		[]upload{{"files", "SECRET-answer.csv", secretBody}})
+		url.Values{"note": {"SECRET-NOTE"}, "ref_route": {"approval_system"},
+			"ref_document_number": {"SECRET.xlsx"}, "ref_file_name": {"SECRET-answer.csv"},
+			"ref_size": {fmt.Sprint(len(secretBody))}, "ref_sha256": {hex.EncodeToString(secretSum[:])}}, nil)
 	if code != 200 {
 		t.Fatalf("submit %d", code)
 	}
@@ -313,7 +319,7 @@ func TestFastCreationSubmissionAndHandoff(t *testing.T) {
 		t.Fatal("manager handoff texts missing")
 	}
 	for _, want := range []string{"四半期の売上集計", cases[0].UID(), "2027-01-20",
-		fmt.Sprintf("%s/cases/%d", ts.URL, caseID), "様式に記入して提出してください", "ファイル・リンク提出"} {
+		fmt.Sprintf("%s/cases/%d", ts.URL, caseID), "様式に記入して提出してください", "ファイル提出", "実際の既存経路で提出", "Shokaiは提出ファイルの実体を受け取りません"} {
 		if !strings.Contains(announcement, want) {
 			t.Errorf("announcement missing %q:\n%s", want, announcement)
 		}
@@ -341,7 +347,7 @@ func TestFastCreationSubmissionAndHandoff(t *testing.T) {
 
 	// Once everyone is in, the reminder folds to a plain note.
 	postMultipart(cee, fmt.Sprintf("/cases/%d/recipients/%d/answer", caseID, recC.ID),
-		nil, []upload{{"files", "osaka.csv", "x\n"}})
+		url.Values{"ref_route": {"email"}, "ref_document_number": {"大阪-1"}, "ref_file_name": {"osaka.csv"}}, nil)
 	_, body = get(t, owner, fmt.Sprintf("%s/cases/%d", ts.URL, caseID))
 	if !strings.Contains(body, "data-handoff-no-reminder") || textarea(body, "handoff-reminder") != "" {
 		t.Error("empty reminder should be a note, not a textarea")

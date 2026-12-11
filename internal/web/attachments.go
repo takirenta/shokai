@@ -285,26 +285,51 @@ func (srv *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	_, header, err := r.FormFile("file")
-	if err != nil {
-		fail(w, http.StatusBadRequest, "ファイルが選択されていません")
-		return
-	}
-	saved, err := srv.saveUploadedFile(caseID, header)
-	if err != nil {
-		fail(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	att := model.Attachment{CaseID: caseID, FileName: saved.FileName,
-		ContentType: saved.ContentType, Size: saved.Size, StorageName: saved.StorageName,
-		SHA256: saved.SHA256, UploadedBy: user.ID, Kind: kind}
-	if kind == model.AttachmentTemplate {
-		att.TemplateState = model.TemplateCurrent
+	var att model.Attachment
+	savedPath := ""
+	if r.FormValue("attachment_mode") == "reference" {
+		if r.MultipartForm != nil {
+			for _, headers := range r.MultipartForm.File {
+				if len(presentUploads(headers)) > 0 {
+					fail(w, http.StatusBadRequest, "外部参照の登録ではファイルの実体を受け付けません")
+					return
+				}
+			}
+		}
+		refs, err := parseExternalReferences(r)
+		if err != nil || len(refs) != 1 {
+			if err == nil {
+				err = errors.New("外部ファイル参照を1件入力してください")
+			}
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		att = attachmentFromReference(caseID, user.ID, kind, refs[0])
+	} else {
+		_, header, err := r.FormFile("file")
+		if err != nil {
+			fail(w, http.StatusBadRequest, "ファイルが選択されていません")
+			return
+		}
+		saved, err := srv.saveUploadedFile(caseID, header)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		savedPath = saved.Path
+		att = model.Attachment{CaseID: caseID, FileName: saved.FileName,
+			ContentType: saved.ContentType, Size: saved.Size, StorageName: saved.StorageName,
+			SHA256: saved.SHA256, UploadedBy: user.ID, Kind: kind}
+		if kind == model.AttachmentTemplate {
+			att.TemplateState = model.TemplateCurrent
+		}
 	}
 	if replacesID > 0 {
 		_, old, err := srv.store.CreateTemplateReplacement(att, replacesID, reason)
 		if err != nil {
-			_ = os.Remove(saved.Path)
+			if savedPath != "" {
+				_ = os.Remove(savedPath)
+			}
 			if errors.Is(err, store.ErrTemplateNotCurrent) {
 				fail(w, http.StatusBadRequest, "差し替え先の状況が変わっています。何も登録していません。画面を再読み込みしてください")
 				return
@@ -312,16 +337,28 @@ func (srv *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusInternalServerError, "添付の登録に失敗しました")
 			return
 		}
-		_ = srv.store.Audit(user.ID, "attachment.upload", "case", caseID,
-			fmt.Sprintf("現行様式「%s」を追加し、「%s」を旧様式にした（理由：%s）", saved.FileName, old.FileName, reason))
+		if att.IsExternal() {
+			_ = srv.store.Audit(user.ID, "attachment.reference", "case", caseID,
+				fmt.Sprintf("現行様式の外部参照を記録し、「%s」を旧様式にした（理由：%s・実体はShokaiにありません）", old.FileName, reason))
+		} else {
+			_ = srv.store.Audit(user.ID, "attachment.upload", "case", caseID,
+				fmt.Sprintf("現行様式「%s」を追加し、「%s」を旧様式にした（理由：%s）", att.FileName, old.FileName, reason))
+		}
 	} else {
 		if _, err := srv.store.CreateAttachment(att); err != nil {
-			_ = os.Remove(saved.Path)
+			if savedPath != "" {
+				_ = os.Remove(savedPath)
+			}
 			fail(w, http.StatusInternalServerError, "添付の登録に失敗しました")
 			return
 		}
-		_ = srv.store.Audit(user.ID, "attachment.upload", "case", caseID,
-			fmt.Sprintf("添付ファイル「%s」を追加（%s）", saved.FileName, att.KindLabel()))
+		if att.IsExternal() {
+			_ = srv.store.Audit(user.ID, "attachment.reference", "case", caseID,
+				fmt.Sprintf("%sの外部参照を記録（実体はShokaiにありません）", att.KindLabel()))
+		} else {
+			_ = srv.store.Audit(user.ID, "attachment.upload", "case", caseID,
+				fmt.Sprintf("添付ファイル「%s」を追加（%s）", att.FileName, att.KindLabel()))
+		}
 	}
 	if att.IsCurrentTemplate() {
 		srv.notifyTemplateUpdated(c, user.ID)
@@ -426,7 +463,7 @@ func (srv *Server) downloadAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	att, err := srv.store.GetAttachment(attID)
-	if err != nil || att.CaseID != caseID || !att.DeletedAt.IsZero() {
+	if err != nil || att.CaseID != caseID || !att.DeletedAt.IsZero() || att.IsExternal() {
 		fail(w, http.StatusNotFound, "添付ファイルが見つかりません")
 		return
 	}
@@ -543,4 +580,35 @@ func (srv *Server) attachCreatedCaseFiles(caseID, userID int64, kind string, hea
 			fmt.Sprintf("添付ファイル「%s」を追加（案件作成時）", s.FileName))
 	}
 	return nil
+}
+
+// attachCreatedCaseReferences registers validated external
+// template/original/reference metadata. No bytes rode along: the
+// browser's hashing input has no form name.
+func (srv *Server) attachCreatedCaseReferences(caseID, userID int64, kind string, refs []model.ExternalFileReference) error {
+	var registered []int64
+	for _, ref := range refs {
+		att := attachmentFromReference(caseID, userID, kind, ref)
+		id, err := srv.store.CreateAttachment(att)
+		if err != nil {
+			for _, rid := range registered {
+				_ = srv.store.DeleteAttachment(rid)
+			}
+			return err
+		}
+		registered = append(registered, id)
+		_ = srv.store.Audit(userID, "attachment.reference", "case", caseID,
+			fmt.Sprintf("%sの外部参照を記録（案件作成時・実体はShokaiにありません）", att.KindLabel()))
+	}
+	return nil
+}
+
+func attachmentFromReference(caseID, userID int64, kind string, ref model.ExternalFileReference) model.Attachment {
+	att := model.Attachment{CaseID: caseID, FileName: ref.FileName, Size: ref.Size, SHA256: ref.SHA256,
+		UploadedBy: userID, Kind: kind, Route: ref.Route, DocumentNumber: ref.DocumentNumber,
+		Location: ref.Location, Note: ref.Note, Label: ref.Label}
+	if kind == model.AttachmentTemplate {
+		att.TemplateState = model.TemplateCurrent
+	}
+	return att
 }

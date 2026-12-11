@@ -52,7 +52,7 @@ func (w *accWorld) caseTo(t *testing.T, st *Store, owner string, recs ...string)
 	}
 	id, err := st.CreateCase(NewCase{Kind: model.CaseKindInternal, Title: "秘密の件名XYZ",
 		SenderOrgID: w.org[owner], OwnerOrgID: w.org[owner], Status: model.CaseSent,
-		ResponseMethod: model.ResponseFile, RecipientOrg: ids})
+		ResponseMethod: model.ResponseFile, FileHandoff: model.FileHandoffUpload, RecipientOrg: ids})
 	if err != nil {
 		t.Fatal(err)
 	}

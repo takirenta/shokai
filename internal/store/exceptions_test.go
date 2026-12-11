@@ -92,7 +92,7 @@ func TestExceptionStoreRecords(t *testing.T) {
 	c, _ := st.CreateOrganization("C", "c")
 	u, _ := st.CreateUser(a, "u", "u@x", "staff", "x", false)
 	id, _ := st.CreateCase(NewCase{Kind: "internal", Title: "照会", SenderOrgID: a, OwnerOrgID: a,
-		OwnerUserID: u, Status: "sent", RecipientOrg: []int64{b}})
+		OwnerUserID: u, Status: "sent", FileHandoff: model.FileHandoffUpload, RecipientOrg: []int64{b}})
 	recs, _ := st.ListRecipients(id)
 
 	// Added after issuance, once only, in one transaction.
@@ -111,7 +111,7 @@ func TestExceptionStoreRecords(t *testing.T) {
 	// them; a proxy one keeps exactly what it was given.
 	received := time.Date(2026, 12, 10, 0, 30, 0, 0, time.UTC)
 	v, err := st.CreateSubmissionRecord(recs[0].ID, u, "", false, received, model.ReceivedByMail,
-		nil, []model.SubmissionLink{{Location: "https://example.jp/a.xlsx"}})
+		nil, []model.SubmissionLink{{ExternalFileReference: model.ExternalFileReference{Location: "https://example.jp/a.xlsx"}}})
 	if err != nil || !v.ReceivedAt.IsZero() || v.ReceivedMethod != "" {
 		t.Fatalf("direct facts %+v %v", v, err)
 	}

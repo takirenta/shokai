@@ -10,20 +10,21 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"shokai/internal/model"
+	"shokai/internal/store"
 )
 
-// File/link submissions are the standard response method. Shokai is
-// the case and submission-status ledger; Excel/Word/PDF work stays
-// in those files. Submitted contents are visible only to the
-// consolidating unit and the submitting unit. Watchers and other
-// recipients see status, never files, links, notes, or hashes.
+// Existing-format files are the standard response, but their bytes
+// ordinarily stay on the existing route: Shokai records an external
+// reference. Upload is an explicit case exception. Submitted
+// contents are visible only to the consolidating unit and the
+// submitting unit. Watchers and other recipients see status, never
+// files, references, notes, or hashes.
 
 func canSeeSubmission(c model.Case, rec model.Recipient, user model.User) bool {
 	return caseOwnedByOrg(c, nil, user.OrgID) || rec.OrgID == user.OrgID
@@ -50,44 +51,8 @@ func latestSubmission(v []model.Submission) *model.Submission {
 	return &v[len(v)-1]
 }
 
-var uncPathRe = regexp.MustCompile(`^\\\\[^\\/:*?"<>|]+\\[^\\/:*?"<>|]+(?:\\[^\\/:*?"<>|]*)*$`)
-
-// validateStorageLocation accepts the locations used inside offices:
-// http(s), UNC shared-folder paths, and file URLs. It does not fetch
-// or otherwise verify the target; the server may have no access to it.
 func validateStorageLocation(raw string) (string, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" || len(s) > 2048 {
-		return "", fmt.Errorf("保存先が不正です")
-	}
-	for _, r := range s {
-		if unicode.IsControl(r) {
-			return "", fmt.Errorf("保存先が不正です")
-		}
-	}
-	if uncPathRe.MatchString(s) {
-		return s, nil
-	}
-	if strings.ContainsAny(s, " \t\r\n") {
-		return "", fmt.Errorf("保存先URLに空白は使えません")
-	}
-	u, err := url.Parse(s)
-	if err != nil || u.User != nil {
-		return "", fmt.Errorf("保存先が不正です（認証情報を含むURLは登録できません）")
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "http", "https":
-		if u.Host == "" {
-			return "", fmt.Errorf("保存先URLが不正です")
-		}
-	case "file":
-		if u.Host == "" && !strings.HasPrefix(u.Path, "/") {
-			return "", fmt.Errorf("保存先URLが不正です")
-		}
-	default:
-		return "", fmt.Errorf("保存先は http(s) URL、UNCパス（\\\\サーバ\\共有\\…）、file URLのいずれかにしてください")
-	}
-	return s, nil
+	return model.ValidateStorageLocation(raw)
 }
 
 type submissionData struct {
@@ -185,8 +150,8 @@ func duplicateWarnings(final []model.SubmissionFile, uploaded map[int]bool, prev
 // kept files carry forward by default (same storage name and hash,
 // no bytes copied), a replacement upload takes a file's place, an
 // unchecked item is removed, and new files and links are added.
-// Links carry the same way, but only their locations do — the
-// contents behind them were never frozen. A post without the
+// External references carry their exact metadata; their bytes
+// were never in Shokai. A post without the
 // screen's submission_set marker also carries everything, so no
 // caller can silently drop half a set by uploading one file.
 func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answerData) {
@@ -203,7 +168,7 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 		var err error
 		receivedAt, err = parseReceivedAt(r.FormValue("received_at"))
 		if err != nil {
-			fail(w, http.StatusBadRequest, "代理登録には、実際に受け取った日時が必要です")
+			fail(w, http.StatusBadRequest, "代理記録には、実際に受け取った日時が必要です")
 			return
 		}
 		if receivedAt.After(time.Now().Add(5 * time.Minute)) {
@@ -212,8 +177,22 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 		}
 		receivedMethod = r.FormValue("received_method")
 		if !model.ValidReceivedMethod(receivedMethod) {
-			fail(w, http.StatusBadRequest, "代理登録には、受け取った手段（メール・共有フォルダ・紙など）が必要です")
+			fail(w, http.StatusBadRequest, "代理記録には、受け取った手段（メール・共有フォルダ・紙など）が必要です")
 			return
+		}
+	}
+
+	newRefs, err := parseExternalReferences(r)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !data.Case.AllowsFileUpload() && r.MultipartForm != nil {
+		for _, headers := range r.MultipartForm.File {
+			if len(presentUploads(headers)) > 0 {
+				fail(w, http.StatusBadRequest, "この案件は既存経路で受け渡し、Shokaiには参照だけを記録します。提出ファイルの実体は受け付けません")
+				return
+			}
 		}
 	}
 
@@ -307,6 +286,9 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 	var links []model.SubmissionLink
 	if previous != nil {
 		for _, old := range previous.Links {
+			if old.IsHidden() {
+				continue // hidden reference metadata never carries
+			}
 			if !setPresent || keepLinks[old.ID] {
 				carried := old
 				carried.ID, carried.SubmissionID, carried.Carried = 0, 0, true
@@ -314,38 +296,18 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 			}
 		}
 	}
-	locs := r.Form["link_location"]
-	labels := r.Form["link_label"]
-	for i, raw := range locs {
-		if strings.TrimSpace(raw) == "" {
-			continue
-		}
-		loc, err := validateStorageLocation(raw)
-		if err != nil {
-			cleanup()
-			fail(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		label := ""
-		if i < len(labels) {
-			label = strings.TrimSpace(labels[i])
-		}
-		links = append(links, model.SubmissionLink{Location: loc, Label: label})
-	}
-	if !data.Case.LinksAllowed && len(links) > 0 {
-		cleanup()
-		fail(w, http.StatusBadRequest, "この案件は保存先リンクでの提出を受け付けていません（内容未固定のため）。ファイルを提出してください。前版のリンクがある場合は外してください")
-		return
+	for _, ref := range newRefs {
+		links = append(links, model.SubmissionLink{ExternalFileReference: ref})
 	}
 	if len(files) == 0 && len(links) == 0 {
 		cleanup()
-		fail(w, http.StatusBadRequest, "提出物が空です。前版のファイル・リンクをすべて外す場合は、代わりの提出物を入れてください（提出が不要なら該当なし・対象外を使ってください）")
+		fail(w, http.StatusBadRequest, "提出物が空です。前版の参照・ファイルをすべて外す場合は、代わりの提出参照を入れてください（提出が不要なら該当なし・対象外を使ってください）")
 		return
 	}
 	if warnings := duplicateWarnings(files, uploaded, previous); len(warnings) > 0 && r.FormValue("confirm_duplicates") == "" {
 		cleanup()
 		fail(w, http.StatusBadRequest, "同じ内容のファイルがあります："+strings.Join(warnings, "。")+
-			"。このまま提出してよい場合は、提出画面で「同じ内容のファイルがあっても提出する」にチェックし、ファイルを選直して提出してください")
+			"。このまま提出してよい場合は、提出画面で「同じ内容の保存ファイルがあっても記録する」にチェックし、ファイルを選直して提出してください")
 		return
 	}
 
@@ -353,7 +315,11 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 		strings.TrimSpace(r.FormValue("note")), data.Proxy, receivedAt, receivedMethod, files, links)
 	if err != nil {
 		cleanup()
-		fail(w, http.StatusInternalServerError, "提出の保存に失敗しました")
+		if err == store.ErrFileBytesNotAllowed {
+			fail(w, http.StatusBadRequest, "この案件は既存経路で受け渡し、Shokaiには参照だけを記録します")
+		} else {
+			fail(w, http.StatusInternalServerError, "提出記録の保存に失敗しました")
+		}
 		return
 	}
 	if data.Case.Direction == model.DirectionIncoming && data.Case.Status == model.CaseNotStarted {
@@ -362,12 +328,12 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 	// Audit text is deliberately generic about contents: case
 	// activity is visible to watchers and other recipients, submitted
 	// filenames/links are not. The proxy facts are in it on purpose.
-	text := fmt.Sprintf("%s がファイル・リンクを提出（第%d版）", data.Recipient.OrgName, sub.Version)
+	text := fmt.Sprintf("%s が提出を記録（第%d版）", data.Recipient.OrgName, sub.Version)
 	if data.Recipient.Status == model.RecipientAnswered && previous != nil && !data.Proxy {
 		text = fmt.Sprintf("%s が自己訂正として新しい版を提出（第%d版）", data.Recipient.OrgName, sub.Version)
 	}
 	if data.Proxy {
-		text = fmt.Sprintf("取りまとめ部署の担当者が「%s」から受け取ったファイル・リンクを代理登録（第%d版）。%sに%sで受領、登録者：%s",
+		text = fmt.Sprintf("取りまとめ部署の担当者が「%s」から受け取った提出を代理記録（第%d版）。%sに%sで受領、登録者：%s",
 			data.Recipient.OrgName, sub.Version, receivedAt.In(jst).Format("2006-01-02 15:04"),
 			model.ReceivedMethodLabel(receivedMethod), user.Name)
 	}
@@ -465,7 +431,7 @@ func (srv *Server) downloadSubmissionsZIP(w http.ResponseWriter, r *http.Request
 	byRec := visibleSubmissions(c, recipients, all, user)
 	var manifest bytes.Buffer
 	mw := csv.NewWriter(&manifest)
-	_ = mw.Write([]string{"UID", "担当部署・外部組織", "ステータス", "ステータス理由", "最新版", "提出者・登録者", "提出・登録日時", "代理登録", "受領日時", "受領手段", "種別", "前版から引き継ぎ", "ファイル名・保存先", "表示名", "SHA-256", "ZIP内パス"})
+	_ = mw.Write([]string{"UID", "担当部署・外部組織", "ステータス", "ステータス理由", "最新版", "提出者・登録者", "提出・登録日時", "代理記録", "受領日時", "受領手段", "種別", "前版から引き継ぎ", "ファイル名・保存先", "表示名", "SHA-256", "ZIP内パス", "経路", "文書・受付番号", "保存先", "申告サイズ", "備考", "実体"})
 	type item struct{ name, path string }
 	var items []item
 	for _, rec := range recipients {
@@ -479,25 +445,33 @@ func (srv *Server) downloadSubmissionsZIP(w http.ResponseWriter, r *http.Request
 			case rec.Status == model.RecipientDone:
 				kind = "提出物なしで完了"
 			}
-			_ = mw.Write(append(head, "", "", "", "", "", "", kind, "", "", "", "", ""))
+			_ = mw.Write(append(head, "", "", "", "", "", "", kind, "", "", "", "", "", "", "", "", "", "", ""))
 			continue
 		}
 		base := append(head, fmt.Sprint(latest.Version), latest.SubmittedByName,
-			formatTimeCSV(latest.CreatedAt), map[bool]string{true: "代理登録", false: ""}[latest.Proxy],
+			formatTimeCSV(latest.CreatedAt), map[bool]string{true: "代理記録", false: ""}[latest.Proxy],
 			formatTimeCSV(latest.ReceivedAt), latest.ReceivedMethodLabel())
 		for _, f := range latest.Files {
 			if f.IsHidden() {
 				// Tombstone in the manifest, no bytes, no name,
 				// no hash — and not a "missing file" failure.
-				_ = mw.Write(append(append([]string{}, base...), "ファイル（"+hiddenText(f.AccidentHiding)+"）", "", "", "", "", ""))
+				_ = mw.Write(append(append([]string{}, base...), "ファイル（"+hiddenText(f.AccidentHiding)+"）", "", "", "", "", "", "", "", "", "", "", ""))
 				continue
 			}
 			name := fmt.Sprintf("%s/%d_%s/v%d/%d_%s", c.UID(), rec.ID, safeZIPPart(rec.OrgName), latest.Version, f.ID, safeZIPPart(f.FileName))
 			items = append(items, item{name, srv.store.AttachmentFilePath(id, f.StorageName)})
-			_ = mw.Write(append(append([]string{}, base...), "ファイル", map[bool]string{true: "引き継ぎ", false: ""}[f.Carried], f.FileName, "", f.SHA256, name))
+			_ = mw.Write(append(append([]string{}, base...), "ファイル", map[bool]string{true: "引き継ぎ", false: ""}[f.Carried], f.FileName, "", f.SHA256, name, "", "", "", "", "", "Shokaiに保存された例外アップロード"))
 		}
 		for _, l := range latest.Links {
-			_ = mw.Write(append(append([]string{}, base...), "保存先リンク（内容未固定：内容は固定されません）", map[bool]string{true: "引き継ぎ", false: ""}[l.Carried], l.Location, l.Label, "", ""))
+			if l.IsHidden() {
+				_ = mw.Write(append(append([]string{}, base...), "外部ファイル参照（"+hiddenText(l.AccidentHiding)+"）", "", "", "", "", "", "", "", "", "", "", ""))
+				continue
+			}
+			name := l.FileName
+			if name == "" {
+				name = l.Location
+			}
+			_ = mw.Write(append(append([]string{}, base...), externalReferenceKind(l.ExternalFileReference), map[bool]string{true: "引き継ぎ", false: ""}[l.Carried], name, l.Label, l.SHA256, "", l.RouteLabel(), l.DocumentNumber, l.Location, fmt.Sprint(l.Size), l.Note, "実体はShokaiにもこのZIPにもありません"))
 		}
 	}
 	mw.Flush()
@@ -525,5 +499,5 @@ func (srv *Server) downloadSubmissionsZIP(w http.ResponseWriter, r *http.Request
 		body.Close()
 	}
 	_ = zw.Close()
-	_ = srv.store.Audit(user.ID, "submission.zip_download", "case", id, "最新提出ファイルのZIPをダウンロード")
+	_ = srv.store.Audit(user.ID, "submission.zip_download", "case", id, "最新提出記録のZIPをダウンロード（外部参照はマニフェストのみ）")
 }

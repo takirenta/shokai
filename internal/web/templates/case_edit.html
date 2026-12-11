@@ -7,12 +7,13 @@
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <div class="card">
     <label>回答方法</label>
-    <label style="font-weight:normal"><input type="radio" name="response_method" value="file" {{if not $c.IsForm}}checked{{end}}> ファイル・リンク提出（標準）</label>
-    <label style="font-weight:normal"><input type="radio" name="response_method" value="form" {{if $c.IsForm}}checked{{end}}> 画面入力（定型・自動集計向け）</label>
-    <p class="muted">回答・提出が始まった後は変更できません。ファイル・リンク提出では調査項目は使いません。</p>
-    <label>保存先リンクでの提出</label>
-    <label style="font-weight:normal"><input type="radio" name="links_allowed" value="1" {{if $c.LinksAllowed}}checked{{end}}> 許可する（内容未固定）</label>
-    <label style="font-weight:normal"><input type="radio" name="links_allowed" value="0" {{if not $c.LinksAllowed}}checked{{end}}> 許可しない（ファイルのみ）</label>
+    <label style="font-weight:normal"><input type="radio" name="response_method" value="file" {{if not $c.IsForm}}checked{{end}}> 既存様式のファイル提出（標準）</label>
+    <label style="font-weight:normal"><input type="radio" name="response_method" value="form" {{if $c.IsForm}}checked{{end}}> 画面入力（任意。少ない定型数値向け）</label>
+    <p class="muted">回答・提出が始まった後は回答方法を変更できません。ファイル提出では調査項目は使いません。</p>
+    <label>ファイルの受け渡し</label>
+    <label style="font-weight:normal"><input type="radio" name="file_handoff" value="reference" {{if not $c.AllowsFileUpload}}checked{{end}}> 既存経路で受け渡し、参照を記録（標準）</label>
+    <label style="font-weight:normal"><input type="radio" name="file_handoff" value="upload" {{if $c.AllowsFileUpload}}checked{{end}}> Shokaiへ実体も置ける（例外）</label>
+    <p class="muted">提出・最終提出の実体が既にShokaiにある案件は、実体を消したり宙に浮かせたりしないため参照標準へ戻せません。</p>
     <label>件名 *</label>
     <input type="text" name="title" value="{{$c.Title}}" required>
 

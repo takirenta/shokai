@@ -26,7 +26,7 @@ func ids(recs ...model.Recipient) []string {
 func (f *excFixture) submitRow(t *testing.T, rec model.Recipient, status string) {
 	t.Helper()
 	if _, err := f.store.CreateSubmission(rec.ID, f.user["a"], "", false, nil,
-		[]model.SubmissionLink{{Location: "https://example.jp/x.xlsx"}}); err != nil {
+		[]model.SubmissionLink{{ExternalFileReference: model.ExternalFileReference{Location: "https://example.jp/x.xlsx"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.store.UpdateRecipientStatus(rec.ID, status); err != nil {
@@ -326,7 +326,7 @@ func TestCommonNoticeAndTemplateNotifications(t *testing.T) {
 		t.Fatalf("replacing deleted %d", code)
 	}
 	_, body = get(t, f.cl["a"], fmt.Sprintf("%s/cases/%d/export/package.json", f.base, id))
-	for _, s := range []string{`"version": 9`, `"template_state": "old"`, `"superseded_reason": "列の誤りを修正"`, `"kind": "original"`} {
+	for _, s := range []string{`"version": 10`, `"template_state": "old"`, `"superseded_reason": "列の誤りを修正"`, `"kind": "original"`} {
 		if !strings.Contains(body, s) {
 			t.Fatalf("package missing %s", s)
 		}

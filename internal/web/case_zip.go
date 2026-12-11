@@ -71,7 +71,7 @@ type zipItem struct {
 	sha  string // computed over the bytes packaged
 	// recorded is the SHA-256 the row recorded at registration,
 	// "" when none was (generated files, pre-0023 attachments,
-	// tombstones and links).
+	// tombstones and external references, whose declared hash stays in the note).
 	recorded string
 	size     int64
 	note     string
@@ -113,7 +113,7 @@ func (srv *Server) downloadCaseZIP(w http.ResponseWriter, r *http.Request) {
 
 	pkg := caseZIPJSON{Format: "shokai-case-package-zip", Version: exportFormatVersion,
 		ExportedAt: time.Now().UTC().Format(time.RFC3339),
-		Note: "取りまとめ部署向け案件一式。下書きと送信元IPは含まれません。リンクは内容未固定です。" +
+		Note: "取りまとめ部署向け案件一式。下書きと送信元IPは含まれません。外部参照の実体はShokaiにもこのZIPにもありません。ハッシュなしは内容未固定、ハッシュは申告値でサーバ未検証です。" +
 			"事故対応で非表示の内容は墓標だけです。履歴は案件に記録された監査行です。",
 		Case:      toCaseJSON(c),
 		Questions: []questionJSON{}, Recipients: []recipientJSON{}, Answers: []answerJSON{},
@@ -190,9 +190,9 @@ func (srv *Server) downloadCaseZIP(w http.ResponseWriter, r *http.Request) {
 	}
 	addGenerated("case.json", "案件JSON（全記録）", caseJSONBody)
 	addGenerated("case.csv", "案件CSV", csvBytes([][]string{
-		{"UID", "種類", "回答方法", "件名", "発出元", "取りまとめ部署", "担当者", "内部期限", "回答・提出期限", "リンク提出", "ステータス", "ステータス理由", "文書・依頼番号", "根拠・参考", "発出日"},
+		{"UID", "種類", "回答方法", "件名", "発出元", "取りまとめ部署", "担当者", "内部期限", "回答・提出期限", "ファイルの受け渡し", "ステータス", "ステータス理由", "文書・依頼番号", "根拠・参考", "発出日"},
 		{c.UID(), c.KindLabel(), c.ResponseMethodLabel(), c.Title, c.SenderOrgName, c.OwnerOrgName, c.OwnerName,
-			c.InternalDeadlineText(), c.DeadlineText(), map[bool]string{true: "可（内容未固定）", false: "不可"}[c.LinksAllowed],
+			c.InternalDeadlineText(), c.DeadlineText(), c.FileHandoffLabel(),
 			model.CaseStatusLabel(c.Direction, c.Status), c.StatusReason, c.DocNumber, c.Basis, c.SentDate}}))
 
 	rows := [][]string{{"担当先ID", "担当部署・外部組織", "担当者", "ステータス", "ステータス理由", "回答日時", "例外期限", "例外期限の理由", "例外期限の記録者"}}
@@ -269,8 +269,16 @@ func (srv *Server) downloadCaseZIP(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, a := range attachments {
 		if !a.DeletedAt.IsZero() {
-			items = append(items, zipItem{kind: a.KindLabel() + "（削除済み・実体なし）",
-				note: fmt.Sprintf("添付ID %d／%s／削除 %s", a.ID, a.FileName, formatTimeCSV(a.DeletedAt))})
+			note := fmt.Sprintf("添付ID %d／%s／削除 %s", a.ID, a.FileName, formatTimeCSV(a.DeletedAt))
+			if a.IsExternal() {
+				note = fmt.Sprintf("添付ID %d／削除 %s／%s／実体はこのZIPにありません", a.ID, formatTimeCSV(a.DeletedAt), externalReferenceText(a.Reference()))
+			}
+			items = append(items, zipItem{kind: a.KindLabel() + "（削除済み・ZIPに実体なし）", note: note})
+			continue
+		}
+		if a.IsExternal() {
+			items = append(items, zipItem{kind: a.KindLabel() + "・" + externalReferenceKind(a.Reference()),
+				note: fmt.Sprintf("添付ID %d／%s／実体はこのZIPにありません", a.ID, externalReferenceText(a.Reference()))})
 			continue
 		}
 		dir := "attachments/reference"
@@ -298,8 +306,13 @@ func (srv *Server) downloadCaseZIP(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("%s 第%d版%s", rec.OrgName, v.Version, map[bool]string{true: "／前版から引き継ぎ", false: ""}[f.Carried]))
 		}
 		for _, l := range v.Links {
-			items = append(items, zipItem{kind: "保存先リンク（内容未固定）",
-				note: fmt.Sprintf("%s 第%d版 %s %s", rec.OrgName, v.Version, l.Label, l.Location)})
+			if l.IsHidden() {
+				items = append(items, zipItem{kind: "提出外部参照（" + hiddenText(l.AccidentHiding) + "）",
+					note: fmt.Sprintf("%s 第%d版 提出外部参照ID %d", rec.OrgName, v.Version, l.ID)})
+				continue
+			}
+			items = append(items, zipItem{kind: "提出・" + externalReferenceKind(l.ExternalFileReference),
+				note: fmt.Sprintf("%s 第%d版 提出外部参照ID %d%s／%s／実体はこのZIPにありません", rec.OrgName, v.Version, l.ID, map[bool]string{true: "／前版から引き継ぎ", false: ""}[l.Carried], externalReferenceText(l.ExternalFileReference))})
 		}
 	}
 	for _, v := range finals {
@@ -314,8 +327,13 @@ func (srv *Server) downloadCaseZIP(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("%sに%sで提出／文書・依頼番号 %s", formatTimeCSV(v.SubmittedAt), v.MethodLabel(), v.DocNumber))
 		}
 		for _, l := range v.Links {
-			items = append(items, zipItem{kind: "最終提出リンク（内容未固定）",
-				note: fmt.Sprintf("第%d版 %s %s", v.Version, l.Label, l.Location)})
+			if l.IsHidden() {
+				items = append(items, zipItem{kind: "最終提出外部参照（" + hiddenText(l.AccidentHiding) + "）",
+					note: fmt.Sprintf("第%d版 最終提出外部参照ID %d", v.Version, l.ID)})
+				continue
+			}
+			items = append(items, zipItem{kind: "最終提出・" + externalReferenceKind(l.ExternalFileReference),
+				note: fmt.Sprintf("第%d版 最終提出外部参照ID %d／%s／実体はこのZIPにありません", v.Version, l.ID, externalReferenceText(l.ExternalFileReference))})
 		}
 	}
 	if len(problems) > 0 {

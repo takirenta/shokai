@@ -38,6 +38,8 @@ import (
 const (
 	AccidentSubmissionFile = "submission_file"
 	AccidentFinalFile      = "final_submission_file" // 0022: same exit, consolidated file
+	AccidentSubmissionRef  = "submission_reference"  // 0024
+	AccidentFinalRef       = "final_submission_reference"
 	AccidentComment        = "comment"
 )
 
@@ -55,6 +57,12 @@ func maskHiddenFile(f *model.SubmissionFile) {
 	if f.IsHidden() {
 		f.FileName, f.ContentType, f.StorageName, f.SHA256 = "", "", "", ""
 		f.Size = 0
+	}
+}
+
+func maskHiddenReference(r *model.ExternalFileReference, h model.AccidentHiding) {
+	if h.IsHidden() {
+		*r = model.ExternalFileReference{}
 	}
 }
 
@@ -106,26 +114,60 @@ type rowQuerier interface {
 // storageName, storageName, sha256, sha256.
 const sameBytesCondition = `r.case_id = ? AND ((? <> '' AND f.storage_name = ?) OR (? <> '' AND f.sha256 = ?))`
 
-// countSameBytes counts same-bytes rows across BOTH file tables of
-// the case (0022): a consolidated final file is often a recipient
-// file re-uploaded, and hiding one must not leave the other
-// downloadable.
-func countSameBytes(q rowQuerier, caseID int64, storage, sha string, it *AccidentItem) error {
-	if storage == "" && sha == "" {
-		return nil
-	}
-	return q.QueryRow(`SELECT
-		(SELECT COUNT(*) FROM submission_files f
-			JOIN submissions s ON s.id = f.submission_id
-			JOIN case_recipients r ON r.id = s.case_recipient_id
-			WHERE `+sameBytesCondition+`) +
-		(SELECT COUNT(*) FROM final_submission_files f
-			JOIN final_submissions v ON v.id = f.final_submission_id
-			WHERE v.case_id = ? AND ((? <> '' AND f.storage_name = ?) OR (? <> '' AND f.sha256 = ?)))`,
-		caseID, storage, storage, sha, sha, caseID, storage, storage, sha, sha).Scan(&it.AffectedRows)
+type accidentRaw struct {
+	storage, sha, body, recipient string
+	ref                           *model.ExternalFileReference
 }
 
-func lookupAccidentItem(q rowQuerier, itemType string, id, caseID int64) (AccidentItem, string, string, error) {
+// referenceMatch is a condition on alias l. A declared hash ties a
+// reference to uploaded bytes and to other references; without one,
+// carried/exact copies are tied by route + document number +
+// location + filename. Nothing is guessed from a filename alone.
+func referenceMatch(raw accidentRaw) (string, []any) {
+	cond := `(? <> '' AND l.sha256 = ?)`
+	args := []any{raw.sha, raw.sha}
+	if raw.ref != nil {
+		cond = `(` + cond + ` OR (l.route=? AND l.document_number=? AND l.location=? AND l.file_name=?))`
+		args = append(args, raw.ref.Route, raw.ref.DocumentNumber, raw.ref.Location, raw.ref.FileName)
+	}
+	return cond, args
+}
+
+func accidentTableQueries(caseID int64, raw accidentRaw) []struct {
+	table, selectIDs string
+	args             []any
+} {
+	refCond, refArgs := referenceMatch(raw)
+	withCase := func(args []any) []any { return append([]any{caseID}, args...) }
+	return []struct {
+		table, selectIDs string
+		args             []any
+	}{
+		{"submission_files", `SELECT f.id FROM submission_files f JOIN submissions s ON s.id=f.submission_id JOIN case_recipients r ON r.id=s.case_recipient_id WHERE ` + sameBytesCondition,
+			[]any{caseID, raw.storage, raw.storage, raw.sha, raw.sha}},
+		{"final_submission_files", `SELECT f.id FROM final_submission_files f JOIN final_submissions v ON v.id=f.final_submission_id WHERE v.case_id=? AND ((?<>'' AND f.storage_name=?) OR (?<>'' AND f.sha256=?))`,
+			[]any{caseID, raw.storage, raw.storage, raw.sha, raw.sha}},
+		{"submission_links", `SELECT l.id FROM submission_links l JOIN submissions s ON s.id=l.submission_id JOIN case_recipients r ON r.id=s.case_recipient_id WHERE r.case_id=? AND ` + refCond, withCase(refArgs)},
+		{"final_submission_links", `SELECT l.id FROM final_submission_links l JOIN final_submissions v ON v.id=l.final_submission_id WHERE v.case_id=? AND ` + refCond, withCase(refArgs)},
+	}
+}
+
+func countSameBytes(q rowQuerier, caseID int64, raw accidentRaw, it *AccidentItem) error {
+	total := 0
+	for _, t := range accidentTableQueries(caseID, raw) {
+		var n int
+		if err := q.QueryRow(`SELECT COUNT(*) FROM (`+t.selectIDs+`)`, t.args...).Scan(&n); err != nil {
+			return err
+		}
+		total += n
+	}
+	if total > 0 {
+		it.AffectedRows = total
+	}
+	return nil
+}
+
+func lookupAccidentItem(q rowQuerier, itemType string, id, caseID int64) (AccidentItem, accidentRaw, error) {
 	// Returns the item plus, for internal use only, the file's raw
 	// storage name and hash (or the comment's raw body and "").
 	// Callers above the store get AccidentItem alone.
@@ -143,14 +185,14 @@ func lookupAccidentItem(q rowQuerier, itemType string, id, caseID int64) (Accide
 			WHERE f.id = ? AND r.case_id = ?`, id, caseID).
 			Scan(&created, &it.Version, &storage, &sha, &hs.hidden, &it.HiddenBy, &it.HiddenReasonCategory, &hs.purged, &it.HiddenByName)
 		if err != nil {
-			return it, "", "", err
+			return it, accidentRaw{}, err
 		}
 		it.CreatedAt = ParseTime(created)
 		hs.apply(&it.AccidentHiding)
-		if err := countSameBytes(q, caseID, storage, sha, &it); err != nil {
-			return it, "", "", err
+		if err := countSameBytes(q, caseID, accidentRaw{storage: storage, sha: sha}, &it); err != nil {
+			return it, accidentRaw{}, err
 		}
-		return it, storage, sha, nil
+		return it, accidentRaw{storage: storage, sha: sha}, nil
 	case AccidentFinalFile:
 		var storage, sha string
 		err := q.QueryRow(`SELECT v.created_at, v.version, f.storage_name, f.sha256, `+hidingSelect("f")+`
@@ -160,14 +202,38 @@ func lookupAccidentItem(q rowQuerier, itemType string, id, caseID int64) (Accide
 			WHERE f.id = ? AND v.case_id = ?`, id, caseID).
 			Scan(&created, &it.Version, &storage, &sha, &hs.hidden, &it.HiddenBy, &it.HiddenReasonCategory, &hs.purged, &it.HiddenByName)
 		if err != nil {
-			return it, "", "", err
+			return it, accidentRaw{}, err
 		}
 		it.CreatedAt = ParseTime(created)
 		hs.apply(&it.AccidentHiding)
-		if err := countSameBytes(q, caseID, storage, sha, &it); err != nil {
-			return it, "", "", err
+		if err := countSameBytes(q, caseID, accidentRaw{storage: storage, sha: sha}, &it); err != nil {
+			return it, accidentRaw{}, err
 		}
-		return it, storage, sha, nil
+		return it, accidentRaw{storage: storage, sha: sha}, nil
+	case AccidentSubmissionRef, AccidentFinalRef:
+		var ref model.ExternalFileReference
+		query := `SELECT s.created_at, s.version, l.route,l.document_number,l.location,l.label,l.file_name,l.size,l.sha256,l.note, ` + hidingSelect("l") + `
+			FROM submission_links l JOIN submissions s ON s.id=l.submission_id
+			JOIN case_recipients r ON r.id=s.case_recipient_id
+			LEFT JOIN users hu ON hu.id=l.hidden_by WHERE l.id=? AND r.case_id=?`
+		if itemType == AccidentFinalRef {
+			query = `SELECT v.created_at, v.version, l.route,l.document_number,l.location,l.label,l.file_name,l.size,l.sha256,l.note, ` + hidingSelect("l") + `
+				FROM final_submission_links l JOIN final_submissions v ON v.id=l.final_submission_id
+				LEFT JOIN users hu ON hu.id=l.hidden_by WHERE l.id=? AND v.case_id=?`
+		}
+		err := q.QueryRow(query, id, caseID).Scan(&created, &it.Version, &ref.Route, &ref.DocumentNumber,
+			&ref.Location, &ref.Label, &ref.FileName, &ref.Size, &ref.SHA256, &ref.Note,
+			&hs.hidden, &it.HiddenBy, &it.HiddenReasonCategory, &hs.purged, &it.HiddenByName)
+		if err != nil {
+			return it, accidentRaw{}, err
+		}
+		it.CreatedAt = ParseTime(created)
+		hs.apply(&it.AccidentHiding)
+		raw := accidentRaw{sha: ref.SHA256, ref: &ref}
+		if err := countSameBytes(q, caseID, raw, &it); err != nil {
+			return it, accidentRaw{}, err
+		}
+		return it, raw, nil
 	case AccidentComment:
 		var body string
 		var recipientID int64
@@ -176,14 +242,14 @@ func lookupAccidentItem(q rowQuerier, itemType string, id, caseID int64) (Accide
 			WHERE c.id = ? AND c.case_id = ?`, id, caseID).
 			Scan(&created, &recipientID, &body, &hs.hidden, &it.HiddenBy, &it.HiddenReasonCategory, &hs.purged, &it.HiddenByName)
 		if err != nil {
-			return it, "", "", err
+			return it, accidentRaw{}, err
 		}
 		it.CreatedAt = ParseTime(created)
 		it.Thread = recipientID != 0
 		hs.apply(&it.AccidentHiding)
-		return it, body, fmt.Sprint(recipientID), nil
+		return it, accidentRaw{body: body, recipient: fmt.Sprint(recipientID)}, nil
 	}
-	return it, "", "", sql.ErrNoRows
+	return it, accidentRaw{}, sql.ErrNoRows
 }
 
 // LookupAccidentItem resolves an exact reported (type, item ID,
@@ -191,7 +257,7 @@ func lookupAccidentItem(q rowQuerier, itemType string, id, caseID int64) (Accide
 // not-found as a wrong item ID: the administrator cannot probe
 // which case a row belongs to.
 func (s *Store) LookupAccidentItem(itemType string, id, caseID int64) (AccidentItem, error) {
-	it, _, _, err := lookupAccidentItem(s.db, itemType, id, caseID)
+	it, _, err := lookupAccidentItem(s.db, itemType, id, caseID)
 	return it, err
 }
 
@@ -222,7 +288,7 @@ func (s *Store) HideAccidentItem(actorID int64, itemType string, id, caseID int6
 		return 0, err
 	}
 	defer tx.Rollback()
-	it, raw1, raw2, err := lookupAccidentItem(tx, itemType, id, caseID)
+	it, raw, err := lookupAccidentItem(tx, itemType, id, caseID)
 	if err != nil {
 		return 0, err
 	}
@@ -232,42 +298,31 @@ func (s *Store) HideAccidentItem(actorID int64, itemType string, id, caseID int6
 	now := Now()
 	affected := 1
 	var detail string
-	if itemType == AccidentSubmissionFile || itemType == AccidentFinalFile {
-		storage, sha := raw1, raw2
-		res, err := tx.Exec(`UPDATE submission_files SET hidden_at = ?, hidden_by = ?, hidden_reason_category = ?
-			WHERE hidden_at IS NULL AND id IN (
-				SELECT f.id FROM submission_files f
-				JOIN submissions s ON s.id = f.submission_id
-				JOIN case_recipients r ON r.id = s.case_recipient_id
-				WHERE `+sameBytesCondition+`)`,
-			now, actorID, category, caseID, storage, storage, sha, sha)
-		if err != nil {
-			return 0, err
+	if itemType != AccidentComment {
+		affected = 0
+		for _, t := range accidentTableQueries(caseID, raw) {
+			// t.table is a literal from accidentTableQueries.
+			res, err := tx.Exec(`UPDATE `+t.table+` SET hidden_at=?, hidden_by=?, hidden_reason_category=?
+				WHERE hidden_at IS NULL AND id IN (`+t.selectIDs+`)`,
+				append([]any{now, actorID, category}, t.args...)...)
+			if err != nil {
+				return 0, err
+			}
+			n, _ := res.RowsAffected()
+			affected += int(n)
 		}
-		n, _ := res.RowsAffected()
-		res2, err := tx.Exec(`UPDATE final_submission_files SET hidden_at = ?, hidden_by = ?, hidden_reason_category = ?
-			WHERE hidden_at IS NULL AND id IN (
-				SELECT f.id FROM final_submission_files f
-				JOIN final_submissions v ON v.id = f.final_submission_id
-				WHERE v.case_id = ? AND ((? <> '' AND f.storage_name = ?) OR (? <> '' AND f.sha256 = ?)))`,
-			now, actorID, category, caseID, storage, storage, sha, sha)
-		if err != nil {
-			return 0, err
-		}
-		n2, _ := res2.RowsAffected()
-		affected = int(n + n2)
-		what := "提出ファイル"
-		if itemType == AccidentFinalFile {
-			what = "最終提出ファイル"
-		}
-		detail = fmt.Sprintf("%s（ID %d、案件ID %d）を事故対応で非表示（理由分類：%s、同一内容 %d 行）",
+		what := map[string]string{
+			AccidentSubmissionFile: "提出ファイル", AccidentFinalFile: "最終提出ファイル",
+			AccidentSubmissionRef: "提出の外部ファイル参照", AccidentFinalRef: "最終提出の外部ファイル参照",
+		}[itemType]
+		detail = fmt.Sprintf("%s（ID %d、案件ID %d）を事故対応で非表示（理由分類：%s、同一内容・同一参照 %d 行）",
 			what, id, caseID, model.HideReasonCategoryLabel(category), affected)
 	} else {
 		if _, err := tx.Exec(`UPDATE comments SET hidden_at = ?, hidden_by = ?, hidden_reason_category = ?
 			WHERE id = ? AND hidden_at IS NULL`, now, actorID, category, id); err != nil {
 			return 0, err
 		}
-		if err := scrubReturnReasonCopies(tx, caseID, raw1, raw2); err != nil {
+		if err := scrubReturnReasonCopies(tx, caseID, raw.body, raw.recipient); err != nil {
 			return 0, err
 		}
 		kind := "案件コメント"
@@ -352,6 +407,7 @@ type PurgeReport struct {
 	PhysicalFilesRemoved int
 	MissingFiles         int
 	CommentsPurged       int
+	ReferenceRowsPurged  int
 	SkippedShared        int
 }
 
@@ -360,7 +416,9 @@ type PurgeReport struct {
 func (s *Store) HiddenItemCounts() (files, comments int, err error) {
 	err = s.db.QueryRow(`SELECT
 		(SELECT COUNT(*) FROM submission_files WHERE hidden_at IS NOT NULL AND purged_at IS NULL) +
-		(SELECT COUNT(*) FROM final_submission_files WHERE hidden_at IS NOT NULL AND purged_at IS NULL),
+		(SELECT COUNT(*) FROM final_submission_files WHERE hidden_at IS NOT NULL AND purged_at IS NULL) +
+		(SELECT COUNT(*) FROM submission_links WHERE hidden_at IS NOT NULL AND purged_at IS NULL) +
+		(SELECT COUNT(*) FROM final_submission_links WHERE hidden_at IS NOT NULL AND purged_at IS NULL),
 		(SELECT COUNT(*) FROM comments WHERE hidden_at IS NOT NULL AND purged_at IS NULL)`).Scan(&files, &comments)
 	return files, comments, err
 }
@@ -484,6 +542,16 @@ func (s *Store) PurgeHiddenItems() (PurgeReport, error) {
 		n, _ := res.RowsAffected()
 		rep.FileRowsPurged += int(n)
 	}
+	for _, table := range []string{"submission_links", "final_submission_links"} {
+		res, err := tx.Exec(`UPDATE `+table+` SET route='other', document_number='', location='', label='',
+			file_name='', size=0, sha256='', note='', purged_at=?
+			WHERE hidden_at IS NOT NULL AND purged_at IS NULL`, now)
+		if err != nil {
+			return rep, err
+		}
+		n, _ := res.RowsAffected()
+		rep.ReferenceRowsPurged += int(n)
+	}
 	res, err := tx.Exec(`UPDATE comments SET body = '', purged_at = ?
 		WHERE hidden_at IS NOT NULL AND purged_at IS NULL`, now)
 	if err != nil {
@@ -491,10 +559,10 @@ func (s *Store) PurgeHiddenItems() (PurgeReport, error) {
 	}
 	n, _ := res.RowsAffected()
 	rep.CommentsPurged = int(n)
-	if rep.FileRowsPurged > 0 || rep.CommentsPurged > 0 {
+	if rep.FileRowsPurged > 0 || rep.ReferenceRowsPurged > 0 || rep.CommentsPurged > 0 {
 		if err := s.auditTx(tx, 0, "accident.purge", "accident", 0,
-			fmt.Sprintf("非表示項目をサーバコマンドで物理削除（提出ファイル %d 行・実ファイル %d 件、コメント・質疑 %d 件、共有のため見送り %d 行）",
-				rep.FileRowsPurged, rep.PhysicalFilesRemoved, rep.CommentsPurged, rep.SkippedShared)); err != nil {
+			fmt.Sprintf("非表示項目をサーバコマンドで物理削除（提出ファイル %d 行・実ファイル %d 件、外部参照 %d 行、コメント・質疑 %d 件、共有のため見送り %d 行）",
+				rep.FileRowsPurged, rep.PhysicalFilesRemoved, rep.ReferenceRowsPurged, rep.CommentsPurged, rep.SkippedShared)); err != nil {
 			return rep, err
 		}
 	}

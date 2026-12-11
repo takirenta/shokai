@@ -48,7 +48,7 @@ func TestNextEditionPreviewAndCarryOver(t *testing.T) {
 	// What must never cross.
 	qs, _ := st.ListQuestions(id)
 	_ = st.SaveAnswers(recs[0].ID, map[int64]string{qs[0].ID: "42"})
-	_, _ = st.CreateSubmission(recs[0].ID, bUser, "提出", false, nil, []model.SubmissionLink{{Location: "https://example.jp/x"}})
+	_, _ = st.CreateSubmission(recs[0].ID, bUser, "提出", false, nil, []model.SubmissionLink{{ExternalFileReference: model.ExternalFileReference{Location: "https://example.jp/x"}}})
 	_, _ = st.AddComment(id, creator, "コメント")
 	_, _ = st.AddNotice(id, creator, "共通連絡")
 	_, _ = st.AddAssignmentComment(id, recs[0].ID, bUser, "質疑")

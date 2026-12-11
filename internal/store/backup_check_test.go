@@ -42,6 +42,9 @@ func newOpsFixture(t *testing.T) opsFixture {
 	st := newTestStore(t)
 	f := newFixture(t, st, model.CaseSent)
 	o := opsFixture{st: st, f: f, attachment: "att-1", deleted: "att-deleted", submission: "sub-1"}
+	if _, err := st.db.Exec(`UPDATE cases SET file_handoff='upload' WHERE id=?`, f.caseID); err != nil {
+		t.Fatal(err)
+	}
 	writeStored(t, st, f.caseID, o.attachment, "template bytes")
 	writeStored(t, st, f.caseID, o.deleted, "deleted but kept")
 	subBody := "a,b\n1,2\n"

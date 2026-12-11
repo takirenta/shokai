@@ -53,15 +53,16 @@ type CheckReport struct {
 	// HashesVerified those whose SHA-256 was checked and matched,
 	// SizeOnly those with no recorded hash. SkippedEmpty counts rows
 	// whose bytes were deliberately purged (storage_name = '').
-	FilesReferenced int
-	FilesOK         int
-	HashesVerified  int
-	SizeOnly        int
-	SkippedEmpty    int
-	Orphans         int
-	IntegrityOK     bool
-	IntegrityRan    bool
-	Capacity        Capacity
+	FilesReferenced    int
+	FilesOK            int
+	HashesVerified     int
+	SizeOnly           int
+	SkippedEmpty       int
+	ExternalReferences int
+	Orphans            int
+	IntegrityOK        bool
+	IntegrityRan       bool
+	Capacity           Capacity
 }
 
 // OK reports whether no problem was found.
@@ -159,6 +160,7 @@ func checkDB(db *sql.DB, dbPath string, opts CheckOptions) (*CheckReport, error)
 	}
 	report.Problems = append(report.Problems, inv.Problems...)
 	report.SkippedEmpty = inv.SkippedEmpty
+	report.ExternalReferences = inv.ExternalReferences
 	report.FilesReferenced = len(inv.Refs)
 	for _, ref := range inv.sorted() {
 		if checkOneFile(report, dataDir, ref, opts.Quick) {
@@ -250,9 +252,10 @@ type SystemStatus struct {
 	// FilesUnhashed are referenced files no row recorded a SHA-256
 	// for (attachments registered before 0023): size is all check
 	// can ever verify for them, and the screen says how many.
-	FilesUnhashed int
-	Orphans       int
-	SkippedEmpty  int
+	FilesUnhashed      int
+	Orphans            int
+	SkippedEmpty       int
+	ExternalReferences int
 }
 
 // SystemStatus reads the light summary.
@@ -274,6 +277,7 @@ func (s *Store) SystemStatus() (SystemStatus, error) {
 	}
 	st.FilesReferenced = len(inv.Refs)
 	st.SkippedEmpty = inv.SkippedEmpty
+	st.ExternalReferences = inv.ExternalReferences
 	st.Orphans = len(orphansOf(inv, onDisk))
 	for _, ref := range inv.Refs {
 		if ref.SHA256 == "" {

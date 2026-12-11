@@ -147,6 +147,18 @@ func (f *excFixture) caseTo(t *testing.T, title string, orgs ...string) (int64, 
 	return id, f.recs(t, id)
 }
 
+func (f *excFixture) caseToUpload(t *testing.T, title string, orgs ...string) (int64, map[string]model.Recipient) {
+	t.Helper()
+	id, rec := f.caseTo(t, title, orgs...)
+	c, _ := f.store.GetCase(id)
+	b := store.CaseBasics{Title: c.Title, Description: c.Description, OwnerUserID: c.OwnerUserID,
+		ResponseMethod: c.ResponseMethod, FileHandoff: model.FileHandoffUpload, Cadence: c.EffectiveCadence()}
+	if err := f.store.UpdateCaseBasics(id, b); err != nil {
+		t.Fatal(err)
+	}
+	return id, rec
+}
+
 func (f *excFixture) recs(t *testing.T, caseID int64) map[string]model.Recipient {
 	t.Helper()
 	recs, err := f.store.ListRecipients(caseID)
@@ -247,7 +259,7 @@ func TestExceptionsAuthorityProgressAndClosure(t *testing.T) {
 	code, body = f.post(t, "a", statusPath(id, rec["d"].ID), url.Values{"status": {"done"}, "reason": {"電話でゼロ件を確認"}})
 	want(t, "empty done with reason", code, 200, body)
 	_, body = get(t, f.cl["a"], fmt.Sprintf("%s/cases/%d/export/package.json", f.base, id))
-	for _, s := range []string{`"version": 9`, `"progress_not_applicable": 1`, `"progress_excluded": 1`,
+	for _, s := range []string{`"version": 10`, `"progress_not_applicable": 1`, `"progress_excluded": 1`,
 		`"recipient_applicable": 1`, "電話でゼロ件を確認", `"status": "not_applicable"`} {
 		if !strings.Contains(body, s) {
 			t.Errorf("package JSON missing %s", s)
@@ -378,7 +390,7 @@ func TestCancelledReasonedClosureAndRecipientAddition(t *testing.T) {
 
 func TestSubmissionSetsSelfCorrectionDuplicateAndZIP(t *testing.T) {
 	f := newExcFixture(t)
-	id, rec := f.caseTo(t, "一式の照会", "b", "c", "d")
+	id, rec := f.caseToUpload(t, "一式の照会", "b", "c", "d")
 	_, _ = f.store.AddWatcher(id, f.user["w"], f.user["a"])
 	path := answerPath(id, rec["b"].ID)
 
@@ -527,7 +539,7 @@ func TestSubmissionSetsSelfCorrectionDuplicateAndZIP(t *testing.T) {
 
 func TestProxyInternalAndExternal(t *testing.T) {
 	f := newExcFixture(t)
-	id, rec := f.caseTo(t, "代理の照会", "b", "c")
+	id, rec := f.caseToUpload(t, "代理の照会", "b", "c")
 	path := answerPath(id, rec["b"].ID) + "?proxy=1"
 	proxy := url.Values{"received_at": {"2026-12-10T09:30"}, "received_method": {"mail"}}
 
@@ -543,7 +555,7 @@ func TestProxyInternalAndExternal(t *testing.T) {
 
 	code, body = f.upload(t, "a", path, proxy, []excFile{{"files", "mailed.csv", "m"}})
 	want(t, "internal proxy", code, 200, body)
-	for _, s := range []string{"代理登録", "登録者：担当a", "受領日時：2026-12-10 09:30（メール）", "mailed.csv"} {
+	for _, s := range []string{"代理記録", "登録者：担当a", "受領日時：2026-12-10 09:30（メール）", "mailed.csv"} {
 		if !strings.Contains(body, s) {
 			t.Errorf("proxy receipt missing %s", s)
 		}
@@ -553,11 +565,11 @@ func TestProxyInternalAndExternal(t *testing.T) {
 		t.Fatalf("proxy record %+v", subs[0])
 	}
 	_, body = get(t, f.cl["b"], f.base+"/notifications")
-	if !strings.Contains(body, "代理登録") || !strings.Contains(body, "2026-12-10 09:30") {
+	if !strings.Contains(body, "代理記録") || !strings.Contains(body, "2026-12-10 09:30") {
 		t.Fatal("named unit not told")
 	}
 	_, body = get(t, f.cl["a"], fmt.Sprintf("%s/cases/%d/export/answers.csv", f.base, id))
-	if !strings.Contains(body, "代理登録") || !strings.Contains(body, "2026-12-10 09:30") || !strings.Contains(body, "メール") {
+	if !strings.Contains(body, "代理記録") || !strings.Contains(body, "2026-12-10 09:30") || !strings.Contains(body, "メール") {
 		t.Fatal("proxy CSV")
 	}
 	_, body = get(t, f.cl["a"], fmt.Sprintf("%s/cases/%d/export/package.json", f.base, id))
@@ -585,11 +597,11 @@ func TestProxyInternalAndExternal(t *testing.T) {
 		t.Fatal(err)
 	}
 	erec := f.recs(t, extID)
-	code, body = f.upload(t, "a", answerPath(extID, erec["x"].ID),
-		url.Values{"received_at": {"2026-12-09T15:00"}, "received_method": {"paper"}},
-		[]excFile{{"files", "city.csv", "x"}})
+	code, body = f.post(t, "a", answerPath(extID, erec["x"].ID),
+		url.Values{"received_at": {"2026-12-09T15:00"}, "received_method": {"paper"},
+			"ref_route": {"other"}, "ref_document_number": {"市文書-1"}, "ref_file_name": {"city.csv"}})
 	want(t, "external proxy", code, 200, body)
-	if !strings.Contains(body, "紙・対面") || !strings.Contains(body, "代理登録") {
+	if !strings.Contains(body, "紙・対面") || !strings.Contains(body, "代理記録") {
 		t.Fatal("external proxy receipt")
 	}
 	code, body = f.post(t, "a", statusPath(extID, erec["y"].ID), url.Values{"status": {"not_applicable"}, "reason": {"対象事業なしと文書で回答"}})

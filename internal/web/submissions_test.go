@@ -105,8 +105,8 @@ func TestFileSubmissionFlowsAndPrivacy(t *testing.T) {
 	}
 
 	// Browser default: no questions required.
-	code, body := post(owner, "/cases", url.Values{"kind": {"internal"}, "response_method": {"file"}, "title": {"令和8年度 ファイル調査"}, "recipient_org_id": {itoa(b), itoa(cOrg)}, "is_periodic": {"1"}})
-	if code != 200 || !strings.Contains(body, "ファイルを提出") && !strings.Contains(body, "ファイル・リンク提出") {
+	code, body := post(owner, "/cases", url.Values{"kind": {"internal"}, "response_method": {"file"}, "file_handoff": {"upload"}, "title": {"令和8年度 ファイル調査"}, "recipient_org_id": {itoa(b), itoa(cOrg)}, "is_periodic": {"1"}})
+	if code != 200 || !strings.Contains(body, "Shokaiへ実体も置ける（例外）") {
 		t.Fatalf("create %d %s", code, body)
 	}
 	cases, _ := st.ListCases("", a, users["a@x.jp"])
@@ -244,7 +244,7 @@ func TestFileSubmissionFlowsAndPrivacy(t *testing.T) {
 	// Mode cannot change after responses (incoming remains editable state).
 	inID, _ := st.CreateCase(store.NewCase{Kind: "external_incoming", Title: "incoming", SenderOrgID: ext, OwnerOrgID: a, OwnerUserID: users["a@x.jp"], Status: "in_progress", ResponseMethod: "file", RecipientOrg: []int64{b}})
 	irecs, _ := st.ListRecipients(inID)
-	_, _ = st.CreateSubmission(irecs[0].ID, users["b@x.jp"], "", false, nil, []model.SubmissionLink{{Location: "https://example.jp/a.xlsx"}})
+	_, _ = st.CreateSubmission(irecs[0].ID, users["b@x.jp"], "", false, nil, []model.SubmissionLink{{ExternalFileReference: model.ExternalFileReference{Location: "https://example.jp/a.xlsx"}}})
 	if code, _ := post(owner, fmt.Sprintf("/cases/%d/edit", inID), url.Values{"title": {"incoming"}, "response_method": {"form"}, "q1_label": {"q"}, "q1_type": {"text"}, "recipient_org_id": {itoa(b)}}); code != 400 {
 		t.Fatalf("mode change %d", code)
 	}
@@ -260,10 +260,10 @@ func TestFileSubmissionFlowsAndPrivacy(t *testing.T) {
 	// Proxy file registration and audit.
 	extID, _ := st.CreateCase(store.NewCase{Kind: "external_outgoing", Title: "市調査", SenderOrgID: a, OwnerOrgID: a, OwnerUserID: users["a@x.jp"], Status: "sent", ResponseMethod: "file", RecipientOrg: []int64{ext}})
 	erecs, _ := st.ListRecipients(extID)
-	upload(owner, fmt.Sprintf("/cases/%d/recipients/%d/answer", extID, erecs[0].ID), map[string]string{"received_at": "2026-12-10T09:30", "received_method": "mail"}, map[string]string{"city.csv": "x"})
+	post(owner, fmt.Sprintf("/cases/%d/recipients/%d/answer", extID, erecs[0].ID), url.Values{"received_at": {"2026-12-10T09:30"}, "received_method": {"mail"}, "ref_route": {"email"}, "ref_document_number": {"市メール-1"}, "ref_file_name": {"city.csv"}})
 	esubs, _ := st.ListSubmissionsForRecipient(erecs[0].ID)
 	_, body = get(t, owner, fmt.Sprintf("%s/cases/%d", ts.URL, extID))
-	if len(esubs) != 1 || !esubs[0].Proxy || !strings.Contains(body, "代理登録（第1版）") {
+	if len(esubs) != 1 || !esubs[0].Proxy || !strings.Contains(body, "代理記録（第1版）") {
 		t.Fatal("proxy")
 	}
 }

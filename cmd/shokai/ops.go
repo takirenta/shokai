@@ -42,8 +42,8 @@ func runBackup(args []string) error {
 	if result != nil {
 		m := result.Manifest
 		fmt.Printf("バックアップしました: %s\n", result.Dir)
-		fmt.Printf("ファイル %d 件（コピー %d、ハードリンク %d）、孤立ファイル %d 件は含めていません、中身を破棄済みの行 %d 件\n",
-			len(m.Files), m.FilesCopied, m.FilesHardlinked, m.OrphansExcluded, m.SkippedEmpty)
+		fmt.Printf("ファイル %d 件（コピー %d、ハードリンク %d）、孤立ファイル %d 件は含めていません、中身を破棄済みの行 %d 件、外部参照 %d 件（メタデータのみ。実体はShokaiにもこのバックアップにもありません）\n",
+			len(m.Files), m.FilesCopied, m.FilesHardlinked, m.OrphansExcluded, m.SkippedEmpty, m.ExternalReferences)
 		for _, p := range m.Problems {
 			fmt.Printf("問題: %s\n", p)
 		}
@@ -102,8 +102,8 @@ func printCheckReport(r *store.CheckReport, quick bool) {
 	} else {
 		fmt.Println("integrity_check: 省略（-quick）")
 	}
-	fmt.Printf("ファイル: 参照 %d 件、問題なし %d 件、SHA-256 照合済み %d 件、サイズのみ照合 %d 件（ハッシュ未記録の旧添付など。中身は照合できていません）、中身を破棄済みの行 %d 件、孤立 %d 件\n",
-		r.FilesReferenced, r.FilesOK, r.HashesVerified, r.SizeOnly, r.SkippedEmpty, r.Orphans)
+	fmt.Printf("ファイル: 参照 %d 件、問題なし %d 件、SHA-256 照合済み %d 件、サイズのみ照合 %d 件（ハッシュ未記録の旧添付など。中身は照合できていません）、中身を破棄済みの行 %d 件、外部参照 %d 件（実体は検査していません）、孤立 %d 件\n",
+		r.FilesReferenced, r.FilesOK, r.HashesVerified, r.SizeOnly, r.SkippedEmpty, r.ExternalReferences, r.Orphans)
 	if quick {
 		fmt.Println("SHA-256: 省略（-quick）")
 	}
@@ -160,7 +160,7 @@ func runPurgeHidden(args []string) error {
 	confirm := fs.String("confirm", "", "type PURGE-HIDDEN to physically delete hidden content")
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "使い方: shokai purge-hidden [-db shokai.db] -confirm PURGE-HIDDEN\n\n"+
-			"事故対応で非表示にした提出ファイルの実体とコメント本文を物理削除します。\n"+
+			"事故対応で非表示にした提出ファイルの実体、外部参照のメタデータ、コメント本文を物理削除します。\n"+
 			"墓標と監査ログは残ります。既存のバックアップやスナップショットは消えません。\n"+
 			"-confirm PURGE-HIDDEN がなければ件数だけを表示して実行しません。\n\n")
 		fs.PrintDefaults()
@@ -178,7 +178,7 @@ func runPurgeHidden(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("非表示で未破棄: 提出ファイル行 %d 件、コメント %d 件\n", files, comments)
+	fmt.Printf("非表示で未破棄: 提出ファイル・外部参照行 %d 件、コメント %d 件\n", files, comments)
 	if *confirm != "PURGE-HIDDEN" {
 		return fmt.Errorf("実行していません。物理削除するには -confirm PURGE-HIDDEN が必要です（既存バックアップは消えません）")
 	}
@@ -186,8 +186,8 @@ func runPurgeHidden(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("破棄しました: ファイル行 %d、物理ファイル %d、既に欠落 %d、コメント %d、共有中のため見送り %d\n",
-		rep.FileRowsPurged, rep.PhysicalFilesRemoved, rep.MissingFiles, rep.CommentsPurged, rep.SkippedShared)
+	fmt.Printf("破棄しました: ファイル行 %d、外部参照行 %d、物理ファイル %d、既に欠落 %d、コメント %d、共有中のため見送り %d\n",
+		rep.FileRowsPurged, rep.ReferenceRowsPurged, rep.PhysicalFilesRemoved, rep.MissingFiles, rep.CommentsPurged, rep.SkippedShared)
 	if rep.SkippedShared > 0 {
 		fmt.Println("注意: 表示中の行と実体を共有するグループは削除していません。")
 	}

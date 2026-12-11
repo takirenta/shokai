@@ -92,7 +92,7 @@ func TestMonthlyNextEditionFileAndQuarterlyForm(t *testing.T) {
 	id, err := st.CreateCase(NewCase{Kind: model.CaseKindInternal, Title: "2027年1月分 支店報告",
 		SenderOrgID: f.senderOrg, OwnerOrgID: f.senderOrg, OwnerUserID: f.senderUser,
 		Deadline: "2027-01-31", InternalDeadline: "2027-01-30", Status: model.CaseSent,
-		ResponseMethod: model.ResponseFile, Cadence: model.CadenceMonthly, RecipientOrg: []int64{f.recipientOrg}})
+		ResponseMethod: model.ResponseFile, FileHandoff: model.FileHandoffUpload, Cadence: model.CadenceMonthly, RecipientOrg: []int64{f.recipientOrg}})
 	if err != nil {
 		t.Fatal(err)
 	}

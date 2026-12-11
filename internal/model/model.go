@@ -28,7 +28,7 @@ const (
 	OrgKindInternal = "internal"
 	OrgKindExternal = "external"
 
-	ResponseFile = "file" // ファイル・リンク提出（標準）
+	ResponseFile = "file" // 既存様式のファイル（参照記録が標準、実体は例外）
 	ResponseForm = "form" // 画面入力（定型・自動集計向け）
 
 	// Periodic cadences. "" is a one-off case. The UID deliberately
@@ -282,9 +282,13 @@ type Case struct {
 	// never have to parse them out of a timestamp.
 	DeadlineTime         string
 	InternalDeadlineTime string
-	// LinksAllowed is the one case-level link choice (0022).
-	// Existing cases migrated as allowed, which is what they had.
-	LinksAllowed   bool
+	// LinksAllowed is the retired 0022 link choice, retained in the
+	// database and exports for compatibility. FileHandoff (0024)
+	// decides policy now.
+	LinksAllowed bool
+	// FileHandoff is reference (ordinary) or upload (explicit
+	// exception); see file_reference.go.
+	FileHandoff    string
 	ResponseMethod string // ResponseFile (standard) or ResponseForm
 	Status         string
 	CreatedAt      time.Time
@@ -409,10 +413,12 @@ func ResponseMethodLabel(m string) string {
 	if m == ResponseForm {
 		return "画面入力"
 	}
-	return "ファイル・リンク提出"
+	return "ファイル提出"
 }
 func (c Case) ResponseMethodLabel() string { return ResponseMethodLabel(c.ResponseMethod) }
 func (c Case) IsForm() bool                { return c.ResponseMethod == ResponseForm }
+func (c Case) FileHandoffLabel() string    { return FileHandoffLabel(c.FileHandoff) }
+func (c Case) AllowsFileUpload() bool      { return c.FileHandoff == FileHandoffUpload }
 
 // EffectiveDeadline is the date internal work should be chased by.
 func (c Case) EffectiveDeadline() string {
@@ -747,7 +753,7 @@ const (
 	NotifyAssignmentChanged = "assignment_changed"  // 案件担当者・担当先担当者が変更された
 	NotifyRecipientAdded    = "recipient_added"     // 発出後に担当先が追加された
 	NotifyRecipientExcepted = "recipient_exception" // 該当なし・対象外になった
-	NotifyProxySubmission   = "proxy_submission"    // 取りまとめ部署が代理登録した
+	NotifyProxySubmission   = "proxy_submission"    // 取りまとめ部署が代理記録した
 	NotifyCaseCancelled     = "case_cancelled"      // 案件が中止・無効になった
 	NotifyCommonNotice      = "common_notice"       // 取りまとめ部署の共通連絡
 	NotifyTemplateUpdated   = "template_updated"    // 現行様式の追加・差し替え
@@ -782,7 +788,7 @@ func NotificationKindLabel(kind string) string {
 	case NotifyRecipientExcepted:
 		return "該当なし・対象外"
 	case NotifyProxySubmission:
-		return "代理登録"
+		return "代理記録"
 	case NotifyCaseCancelled:
 		return "中止・無効"
 	case NotifyCommonNotice:
@@ -957,6 +963,16 @@ type Attachment struct {
 	// template it superseded; 0 = it replaced nothing in particular.
 	ReplacesAttachmentID int64
 
+	// External reference fields (0024). Route != "" and
+	// StorageName == "" means the bytes are not in Shokai; FileName,
+	// Size and SHA256 are then declared metadata, not server-verified
+	// facts. Uploaded attachments leave all four empty.
+	Route          string
+	DocumentNumber string
+	Location       string
+	Note           string
+	Label          string
+
 	UploaderName string // joined
 	// ReplacesFileName is joined only while the replaced row is
 	// live: a deleted attachment's name does not come back through
@@ -969,6 +985,11 @@ func (a Attachment) IsCurrentTemplate() bool {
 }
 func (a Attachment) IsOldTemplate() bool {
 	return a.Kind == AttachmentTemplate && a.TemplateState == TemplateOld
+}
+func (a Attachment) IsExternal() bool { return a.Route != "" && a.StorageName == "" }
+func (a Attachment) Reference() ExternalFileReference {
+	return ExternalFileReference{Route: a.Route, DocumentNumber: a.DocumentNumber,
+		Location: a.Location, Label: a.Label, FileName: a.FileName, Size: a.Size, SHA256: a.SHA256, Note: a.Note}
 }
 
 // KindLabel is the badge on the case page: current and old templates
@@ -1018,7 +1039,7 @@ func ValidReceivedMethod(m string) bool {
 	return false
 }
 
-// Submission is one immutable recipient version in a file/link case,
+// Submission is one immutable recipient version in a file case,
 // always the complete set: a resubmission carries the previous
 // version's files and links forward unless the submitter replaced
 // or removed them, so the latest version alone is what was
@@ -1069,19 +1090,18 @@ type SubmissionFile struct {
 	AccidentHiding
 }
 
+// SubmissionLink keeps its pre-0024 table/type name, but is an
+// external file reference: route, document number and/or location,
+// and declared file metadata. Its bytes are never in Shokai.
 type SubmissionLink struct {
 	ID           int64
 	SubmissionID int64
-	Location     string // http(s) URL, UNC path, or file URL
-	Label        string
-	// Carried marks a link brought forward from the previous
-	// version. Only the location carries: the contents behind a
-	// link were never frozen, in either version.
+	ExternalFileReference
+	// Carried marks a reference brought forward from the previous
+	// version. The metadata carries exactly; no bytes were ever
+	// frozen or verified by the server.
 	Carried bool
-}
-
-func (l SubmissionLink) IsWeb() bool {
-	return strings.HasPrefix(strings.ToLower(l.Location), "http://") || strings.HasPrefix(strings.ToLower(l.Location), "https://")
+	AccidentHiding
 }
 
 // AuditEntry is one row of the audit log （監査証跡）.

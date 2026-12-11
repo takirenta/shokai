@@ -1,9 +1,6 @@
 package model
 
-import (
-	"strings"
-	"time"
-)
+import "time"
 
 // Auditable records (migration 0022): direct-form versions and the
 // final external submission. Both are immutable version rows, the
@@ -112,16 +109,13 @@ type FinalSubmissionFile struct {
 	AccidentHiding    // 0018 tombstone, same as a submitted file
 }
 
+// FinalSubmissionLink keeps its pre-0024 name, but is an external
+// file reference whose bytes are not in Shokai.
 type FinalSubmissionLink struct {
 	ID                int64
 	FinalSubmissionID int64
-	Location          string
-	Label             string
-}
-
-func (l FinalSubmissionLink) IsWeb() bool {
-	return strings.HasPrefix(strings.ToLower(l.Location), "http://") ||
-		strings.HasPrefix(strings.ToLower(l.Location), "https://")
+	ExternalFileReference
+	AccidentHiding
 }
 
 // ValidClock reports whether s is "" or a 24-hour "15:04" time.

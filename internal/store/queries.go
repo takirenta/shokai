@@ -57,7 +57,7 @@ SELECT c.id, c.direction, c.kind, COALESCE(c.owner_org_id,0), c.title, c.descrip
        (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status = 'not_applicable'),
        (SELECT COUNT(*) FROM case_recipients r WHERE r.case_id = c.id AND r.status = 'excluded'),
        c.status_reason, COALESCE(c.status_set_by, 0), COALESCE(su.name, ''), COALESCE(c.status_set_at, ''),
-       c.deadline_time, c.internal_deadline_time, c.links_allowed
+       c.deadline_time, c.internal_deadline_time, c.links_allowed, c.file_handoff
 FROM cases c
 LEFT JOIN organizations o ON o.id = c.sender_org_id
 LEFT JOIN organizations oo ON oo.id = c.owner_org_id
@@ -76,7 +76,7 @@ func scanCase(row interface{ Scan(...any) error }) (model.Case, error) {
 		&c.PreviousCaseID, &c.SeriesID, &periodic, &c.ResponseMethod, &c.Cadence, &c.DeadlineAnchorDay, &c.InternalDeadlineAnchorDay,
 		&c.ProgressUnsubmitted, &c.ProgressSubmitted, &c.ProgressReviewing, &c.ProgressReturned, &c.ProgressCompleted,
 		&c.ProgressNotApplicable, &c.ProgressExcluded, &c.StatusReason, &c.StatusSetBy, &c.StatusSetByName, &statusSetAt,
-		&c.DeadlineTime, &c.InternalDeadlineTime, &links)
+		&c.DeadlineTime, &c.InternalDeadlineTime, &links, &c.FileHandoff)
 	c.IsPeriodic = periodic != 0
 	c.LinksAllowed = links != 0
 	c.CreatedAt = ParseTime(created)
@@ -132,9 +132,12 @@ type NewCase struct {
 	InternalDeadline     string
 	DeadlineTime         string
 	InternalDeadlineTime string
-	// LinksAllowed nil = allowed, which is what cases had before
-	// 0022; the creation screen always states it explicitly.
+	// LinksAllowed is retired compatibility only (0024). A legacy
+	// internal caller that states false and no FileHandoff meant
+	// uploaded files, so normalizeNewCase reads it as upload.
 	LinksAllowed *bool
+	// FileHandoff "" = reference, the ordinary new case.
+	FileHandoff  string
 	Status       string
 	Questions    []model.Question
 	RecipientOrg []int64 // organization IDs to address the case to
@@ -194,7 +197,7 @@ func normalizeNewCase(nc NewCase) (NewCase, error) {
 		nc.Direction = model.DirectionForKind(nc.Kind)
 	}
 	if nc.ResponseMethod == "" {
-		// New cases are file/link by default. The questions fallback
+		// New cases use existing file formats by default. The questions fallback
 		// keeps older internal callers that supplied a form definition
 		// without naming the method working as form cases.
 		nc.ResponseMethod = model.ResponseFile
@@ -204,6 +207,15 @@ func normalizeNewCase(nc NewCase) (NewCase, error) {
 	}
 	if nc.ResponseMethod == model.ResponseFile {
 		nc.Questions = nil
+	}
+	if nc.FileHandoff == "" {
+		nc.FileHandoff = model.FileHandoffReference
+		if nc.LinksAllowed != nil && !*nc.LinksAllowed {
+			nc.FileHandoff = model.FileHandoffUpload
+		}
+	}
+	if !model.ValidFileHandoff(nc.FileHandoff) {
+		return nc, fmt.Errorf("invalid file handoff %q", nc.FileHandoff)
 	}
 	// A time without its date is not a deadline.
 	if nc.Deadline == "" || !model.ValidClock(nc.DeadlineTime) {
@@ -270,11 +282,11 @@ func insertCaseQ(tx querier, nc NewCase) (int64, error) {
 	}
 	res, err := tx.Exec(`INSERT INTO cases (direction, kind, owner_org_id, title, description, sender_org_id, owner_user_id, deadline, internal_deadline, status,
 			basis, doc_number, sent_date, approver_user_id, previous_case_id, series_id, is_periodic, response_method, cadence, deadline_anchor_day, internal_deadline_anchor_day,
-			deadline_time, internal_deadline_time, links_allowed)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			deadline_time, internal_deadline_time, links_allowed, file_handoff)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		nc.Direction, nc.Kind, nc.OwnerOrgID, nc.Title, nc.Description, nc.SenderOrgID, owner, deadline, internalDeadline, nc.Status,
 		nc.Basis, nc.DocNumber, sentDate, approver, previous, series, periodic, nc.ResponseMethod, nc.Cadence, nc.DeadlineAnchorDay, nc.InternalDeadlineAnchorDay,
-		nc.DeadlineTime, nc.InternalDeadlineTime, links)
+		nc.DeadlineTime, nc.InternalDeadlineTime, links, nc.FileHandoff)
 	if err != nil {
 		return 0, fmt.Errorf("insert case: %w", err)
 	}

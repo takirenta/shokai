@@ -54,9 +54,10 @@ func safeStorageName(name string) bool {
 }
 
 type fileInventory struct {
-	Refs         map[string]*fileRef
-	SkippedEmpty int      // rows with storage_name = '' (purged bytes)
-	Problems     []string // unsafe names, rows disagreeing about a file
+	Refs               map[string]*fileRef
+	SkippedEmpty       int      // uploaded rows with storage_name = '' (purged bytes)
+	ExternalReferences int      // metadata rows whose bytes were never in Shokai
+	Problems           []string // unsafe names, rows disagreeing about a file
 }
 
 func (inv *fileInventory) add(caseID int64, storageName string, size int64, sha, row string) {
@@ -127,16 +128,26 @@ func collectFileRefs(db *sql.DB) (*fileInventory, error) {
 		} else if has {
 			shaExpr = "sha256"
 		}
-		rows, err := db.Query(`SELECT id, case_id, size, storage_name, ` + shaExpr + ` FROM attachments ORDER BY id`)
+		routeExpr := `''`
+		if has, err := columnExists(db, "attachments", "route"); err != nil {
+			return nil, err
+		} else if has {
+			routeExpr = "route"
+		}
+		rows, err := db.Query(`SELECT id, case_id, size, storage_name, ` + shaExpr + `, ` + routeExpr + ` FROM attachments ORDER BY id`)
 		if err != nil {
 			return nil, fmt.Errorf("read attachments: %w", err)
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var id, caseID, size int64
-			var name, sha string
-			if err := rows.Scan(&id, &caseID, &size, &name, &sha); err != nil {
+			var name, sha, route string
+			if err := rows.Scan(&id, &caseID, &size, &name, &sha, &route); err != nil {
 				return nil, err
+			}
+			if route != "" && name == "" {
+				inv.ExternalReferences++
+				continue
 			}
 			inv.add(caseID, name, size, strings.ToLower(strings.TrimSpace(sha)), fmt.Sprintf("添付 #%d", id))
 		}
@@ -192,6 +203,17 @@ func collectFileRefs(db *sql.DB) (*fileInventory, error) {
 		}
 		if err := rows.Err(); err != nil {
 			return nil, err
+		}
+	}
+	for _, table := range []string{"submission_links", "final_submission_links"} {
+		if ok, err := tableExists(db, table); err != nil {
+			return nil, err
+		} else if ok {
+			var n int
+			if err := db.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n); err != nil {
+				return nil, err
+			}
+			inv.ExternalReferences += n
 		}
 	}
 	return inv, nil

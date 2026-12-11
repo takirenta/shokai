@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"strings"
 
 	"shokai/internal/model"
 )
@@ -63,20 +64,49 @@ func (s *Store) queryDashboardCases(where string, args []any) ([]model.Case, int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM cases c WHERE `+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.db.Query(caseSelect+` WHERE `+where+deadlineOrder+fmt.Sprintf(` LIMIT %d`, DashboardSectionLimit), args...)
+	// IDs first: sorting 16,000 open cases must not run caseSelect's
+	// progress subqueries for every one before LIMIT.
+	rows, err := s.db.Query(`SELECT c.id FROM cases c WHERE `+where+deadlineOrder+fmt.Sprintf(` LIMIT %d`, DashboardSectionLimit), args...)
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
-	var out []model.Case
+	var ids []int64
 	for rows.Next() {
-		c, err := scanCase(rows)
-		if err != nil {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
 			return nil, 0, err
 		}
-		out = append(out, c)
+		ids = append(ids, id)
 	}
-	return out, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, 0, err
+	}
+	rows.Close()
+	if len(ids) == 0 {
+		return nil, total, nil
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	idArgs := make([]any, len(ids))
+	for i, id := range ids {
+		idArgs[i] = id
+	}
+	found, err := s.queryCases(caseSelect+` WHERE c.id IN (`+marks+`)`, idArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	byID := map[int64]model.Case{}
+	for _, c := range found {
+		byID[c.ID] = c
+	}
+	out := make([]model.Case, 0, len(ids))
+	for _, id := range ids {
+		if c, ok := byID[id]; ok {
+			out = append(out, c)
+		}
+	}
+	return out, total, nil
 }
 
 // ListActionWaiting returns the dashboard's first section,

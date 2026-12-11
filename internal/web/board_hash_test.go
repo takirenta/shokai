@@ -81,7 +81,7 @@ func TestAttachmentUploadHashesZIPAndJSON(t *testing.T) {
 
 	// JSON: the recorded hash, and "" stated for the old row.
 	_, body = get(t, f.cl["a"], fmt.Sprintf("%s/cases/%d/export/package.json", f.base, id))
-	for _, wantText := range []string{`"version": 9`,
+	for _, wantText := range []string{`"version": 10`,
 		`"sha256": "` + webSHAOf("form-v2") + `"`, `"sha256": ""`} {
 		if !strings.Contains(body, wantText) {
 			t.Errorf("package JSON lacks %q", wantText)

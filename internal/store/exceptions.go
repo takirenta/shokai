@@ -50,7 +50,7 @@ func (s *Store) SetCaseStatusWithReason(caseID int64, status, reason string, act
 }
 
 // RecipientHasResponse reports whether anything was actually
-// submitted for a row: a submission version in a file/link case, or
+// submitted for a row: a submission version in a file case, or
 // a non-empty submitted answer in a form case. A form draft is not
 // a response — completing a row on the strength of an unsubmitted
 // draft nobody else may even read would be a lie, so that closure

@@ -348,10 +348,13 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 	} else if _, present := r.Form["internal_deadline_time"]; !present && internalDeadline == c.InternalDeadline {
 		internalDeadlineTime = c.InternalDeadlineTime
 	}
-	var linksAllowed *bool
-	if v := r.FormValue("links_allowed"); v != "" {
-		b := v != "0"
-		linksAllowed = &b
+	fileHandoff := r.FormValue("file_handoff")
+	if fileHandoff == "" && r.FormValue("links_allowed") == "0" {
+		fileHandoff = model.FileHandoffUpload
+	}
+	if fileHandoff != "" && !model.ValidFileHandoff(fileHandoff) {
+		fail(w, http.StatusBadRequest, "ファイルの受け渡し方針が不正です")
+		return
 	}
 	basics := store.CaseBasics{
 		Title:          title,
@@ -362,11 +365,16 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 		OwnerUserID:    ownerID,
 		ApproverUserID: approverID,
 		Cadence:        r.FormValue("cadence"), ResponseMethod: responseMethod, InternalDeadline: internalDeadline,
-		InternalDeadlineTime: internalDeadlineTime, LinksAllowed: linksAllowed,
+		InternalDeadlineTime: internalDeadlineTime, FileHandoff: fileHandoff,
 	}
 
 	if err := srv.store.CheckCadenceChange(c, basics.Cadence); err != nil {
 		fail(w, http.StatusBadRequest, "定期区分が正しくありません。過去の回と結び付いた案件は単発に戻せません")
+		return
+	}
+
+	if err := srv.store.CheckFileHandoffChange(c, fileHandoff); err != nil {
+		fail(w, http.StatusBadRequest, "提出・最終提出の実体が既にShokaiにあるため、参照標準へ戻せません（実体は削除していません）")
 		return
 	}
 
@@ -391,7 +399,11 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := srv.store.UpdateCaseBasics(c.ID, basics); err != nil {
-		fail(w, http.StatusInternalServerError, "案件の保存に失敗しました")
+		if errors.Is(err, store.ErrStoredFileBytes) {
+			fail(w, http.StatusBadRequest, "提出・最終提出の実体が既にShokaiにあるため、参照標準へ戻せません（実体は削除していません）")
+		} else {
+			fail(w, http.StatusInternalServerError, "案件の保存に失敗しました")
+		}
 		return
 	}
 
@@ -518,8 +530,8 @@ func caseBasicsDiff(srv *Server, old model.Case, b store.CaseBasics) []string {
 	if old.InternalDeadline != b.InternalDeadline || old.InternalDeadlineTime != b.InternalDeadlineTime {
 		out = append(out, fmt.Sprintf("内部期限：%s → %s", deadlineOrNone(old.InternalDeadlineText()), deadlineOrNone(model.DeadlineText(b.InternalDeadline, b.InternalDeadlineTime))))
 	}
-	if b.LinksAllowed != nil && old.LinksAllowed != *b.LinksAllowed {
-		out = append(out, map[bool]string{true: "保存先リンク提出を許可", false: "保存先リンク提出を不可に（内容未固定のため）"}[*b.LinksAllowed])
+	if b.FileHandoff != "" && old.FileHandoff != b.FileHandoff {
+		out = append(out, "ファイルの受け渡し："+model.FileHandoffLabel(b.FileHandoff))
 	}
 	if old.ApproverUserID != b.ApproverUserID {
 		out = append(out, fmt.Sprintf("承認者（記録のみ）：%s → %s", userNameOrNone(srv, old.ApproverUserID), userNameOrNone(srv, b.ApproverUserID)))

@@ -49,6 +49,10 @@ var ErrExtensionDecided = errors.New("extension request already decided")
 // deadline equals the current one (nothing to record).
 var ErrDeadlineUnchanged = errors.New("deadline unchanged")
 
+// ErrStoredFileBytes: an upload-exception case already holds
+// submission/final bytes, so it cannot be relabelled reference-only.
+var ErrStoredFileBytes = errors.New("case already holds stored submission or final file bytes")
+
 // CaseBasics carries the scalar case fields the edit screen may
 // change (everything except status, questions, recipients and the
 // deadline, which have their own paths).
@@ -65,8 +69,10 @@ type CaseBasics struct {
 	InternalDeadline     string
 	ResponseMethod       string
 	InternalDeadlineTime string
-	// LinksAllowed nil = keep the case's current choice.
+	// LinksAllowed nil = keep the retired compatibility value.
 	LinksAllowed *bool
+	// FileHandoff "" = keep the current policy.
+	FileHandoff string
 }
 
 // UpdateCaseBasics overwrites a case's scalar fields.
@@ -109,14 +115,52 @@ func (s *Store) UpdateCaseBasics(caseID int64, b CaseBasics) error {
 	if b.LinksAllowed != nil {
 		links = boolInt(*b.LinksAllowed)
 	}
+	handoff := c.FileHandoff
+	if b.FileHandoff != "" {
+		handoff = b.FileHandoff
+	}
+	if !model.ValidFileHandoff(handoff) {
+		return errors.New("invalid file handoff")
+	}
+	if err := s.CheckFileHandoffChange(c, handoff); err != nil {
+		return err
+	}
 	if _, err := s.db.Exec(`UPDATE cases SET title = ?, description = ?, basis = ?, doc_number = ?,
 			sent_date = ?, internal_deadline = ?, internal_deadline_anchor_day = ?, owner_user_id = ?, approver_user_id = ?, response_method = ?,
-			internal_deadline_time = ?, links_allowed = ?, updated_at = ?
+			internal_deadline_time = ?, links_allowed = ?, file_handoff = ?, updated_at = ?
 		WHERE id = ?`,
-		b.Title, b.Description, b.Basis, b.DocNumber, sentDate, internalDeadline, anchor, owner, approver, b.ResponseMethod, internalTime, links, Now(), caseID); err != nil {
+		b.Title, b.Description, b.Basis, b.DocNumber, sentDate, internalDeadline, anchor, owner, approver, b.ResponseMethod, internalTime, links, handoff, Now(), caseID); err != nil {
 		return err
 	}
 	return applyCadence(s.db, c, cadence)
+}
+
+// CheckFileHandoffChange refuses stranding stored submission or
+// final bytes. Exported so the edit handler can check before it
+// applies question or recipient changes.
+func (s *Store) CheckFileHandoffChange(c model.Case, handoff string) error {
+	if handoff == "" {
+		handoff = c.FileHandoff
+	}
+	if !model.ValidFileHandoff(handoff) {
+		return errors.New("invalid file handoff")
+	}
+	if handoff != model.FileHandoffReference || c.FileHandoff == handoff {
+		return nil
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT
+		(SELECT COUNT(*) FROM submission_files f JOIN submissions v ON v.id=f.submission_id
+		 JOIN case_recipients r ON r.id=v.case_recipient_id
+		 WHERE r.case_id=? AND f.storage_name<>'') +
+		(SELECT COUNT(*) FROM final_submission_files f JOIN final_submissions v ON v.id=f.final_submission_id
+		 WHERE v.case_id=? AND f.storage_name<>'')`, c.ID, c.ID).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return ErrStoredFileBytes
+	}
+	return nil
 }
 
 // StampSentDate sets the case's 発出日 to date when it is still

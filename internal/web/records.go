@@ -192,22 +192,22 @@ func (srv *Server) recordFinalSubmission(w http.ResponseWriter, r *http.Request)
 		fail(w, http.StatusBadRequest, "提出方法を選んでください")
 		return
 	}
+	refs, err := parseExternalReferences(r)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !c.AllowsFileUpload() && r.MultipartForm != nil {
+		for _, headers := range r.MultipartForm.File {
+			if len(presentUploads(headers)) > 0 {
+				fail(w, http.StatusBadRequest, "この案件は既存経路で受け渡し、Shokaiには参照だけを記録します。最終提出ファイルの実体は受け付けません")
+				return
+			}
+		}
+	}
 	var links []model.FinalSubmissionLink
-	locs, labels := r.Form["link_location"], r.Form["link_label"]
-	for i, raw := range locs {
-		if strings.TrimSpace(raw) == "" {
-			continue
-		}
-		loc, err := validateStorageLocation(raw)
-		if err != nil {
-			fail(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		label := ""
-		if i < len(labels) {
-			label = strings.TrimSpace(labels[i])
-		}
-		links = append(links, model.FinalSubmissionLink{Location: loc, Label: label})
+	for _, ref := range refs {
+		links = append(links, model.FinalSubmissionLink{ExternalFileReference: ref})
 	}
 	var headers int
 	var files []model.FinalSubmissionFile
@@ -238,7 +238,7 @@ func (srv *Server) recordFinalSubmission(w http.ResponseWriter, r *http.Request)
 	}
 	if len(files) == 0 && len(links) == 0 {
 		cleanup()
-		fail(w, http.StatusBadRequest, "提出したファイルか、保存先リンク（内容未固定）を登録してください")
+		fail(w, http.StatusBadRequest, "実際に提出したファイルの外部参照を記録してください（アップロード例外案件では実体でも可）")
 		return
 	}
 	v, err := srv.store.CreateFinalSubmission(id, user.ID, submittedAt, method,

@@ -331,8 +331,10 @@ func (s *Store) planNextEditionQ(q querier, srcID, creatorID int64) (NextEdition
 	}
 	for _, a := range templates {
 		nt := NextEditionTemplate{Attachment: a}
-		if fi, err := os.Stat(s.AttachmentFilePath(srcID, a.StorageName)); err != nil || !fi.Mode().IsRegular() || fi.Size() != a.Size {
-			nt.Missing = true
+		if !a.IsExternal() {
+			if fi, err := os.Stat(s.AttachmentFilePath(srcID, a.StorageName)); err != nil || !fi.Mode().IsRegular() || fi.Size() != a.Size {
+				nt.Missing = true
+			}
 		}
 		p.Templates = append(p.Templates, nt)
 	}
@@ -528,7 +530,7 @@ func (s *Store) CreateNextEditionWithChoices(srcID, creatorID int64, c NextEditi
 		// hour the office works to did not. Exception deadlines do
 		// not carry — they were one row's one round.
 		DeadlineTime: src.DeadlineTime, InternalDeadlineTime: src.InternalDeadlineTime,
-		LinksAllowed: &src.LinksAllowed})
+		LinksAllowed: &src.LinksAllowed, FileHandoff: src.FileHandoff})
 	if err != nil {
 		return 0, err
 	}
@@ -563,6 +565,17 @@ func (s *Store) CreateNextEditionWithChoices(srcID, creatorID int64, c NextEditi
 	}
 	for _, id := range c.TemplateIDs {
 		a := templateByID[id].Attachment
+		if a.IsExternal() {
+			// Current template reference carries as metadata. The
+			// server still has not seen or verified its bytes.
+			if _, err := insertAttachment(tx, model.Attachment{CaseID: newID, FileName: a.FileName,
+				Size: a.Size, SHA256: a.SHA256, UploadedBy: creatorID, Kind: model.AttachmentTemplate,
+				TemplateState: model.TemplateCurrent, Route: a.Route, DocumentNumber: a.DocumentNumber,
+				Location: a.Location, Note: a.Note, Label: a.Label}); err != nil {
+				return fail(err)
+			}
+			continue
+		}
 		storage, err := NewStorageName()
 		if err != nil {
 			return fail(err)

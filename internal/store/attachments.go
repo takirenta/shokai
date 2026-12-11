@@ -9,7 +9,8 @@ import (
 	"shokai/internal/model"
 )
 
-// Attachment metadata (requirement C-05). The bytes themselves live
+// Attachment metadata (requirement C-05). External rows hold no
+// bytes; uploaded bytes live
 // on disk — see AttachmentFilePath in store.go — and the file write
 // happens outside any DB transaction (architecture doc §2.1: slow
 // work stays out of write transactions). The web layer therefore
@@ -34,7 +35,7 @@ const attachmentSelect = `
 SELECT a.id, a.case_id, a.file_name, a.content_type, a.size, a.storage_name, a.sha256,
        COALESCE(a.uploaded_by, 0), a.created_at, COALESCE(a.deleted_at, ''),
        COALESCE(u.name, ''), a.kind, a.template_state, a.superseded_reason,
-       COALESCE(a.replaces_attachment_id, 0), COALESCE(old.file_name, '')
+       COALESCE(a.replaces_attachment_id, 0), COALESCE(old.file_name, ''), a.route, a.document_number, a.location, a.note, a.label
 FROM attachments a
 LEFT JOIN users u ON u.id = a.uploaded_by
 LEFT JOIN attachments old ON old.id = a.replaces_attachment_id AND old.deleted_at IS NULL`
@@ -44,7 +45,7 @@ func scanAttachment(row interface{ Scan(...any) error }) (model.Attachment, erro
 	var created, deleted string
 	err := row.Scan(&a.ID, &a.CaseID, &a.FileName, &a.ContentType, &a.Size, &a.StorageName, &a.SHA256,
 		&a.UploadedBy, &created, &deleted, &a.UploaderName, &a.Kind, &a.TemplateState,
-		&a.SupersededReason, &a.ReplacesAttachmentID, &a.ReplacesFileName)
+		&a.SupersededReason, &a.ReplacesAttachmentID, &a.ReplacesFileName, &a.Route, &a.DocumentNumber, &a.Location, &a.Note, &a.Label)
 	a.CreatedAt = ParseTime(created)
 	a.DeletedAt = ParseTime(deleted)
 	return a, err
@@ -69,6 +70,19 @@ func normalizeAttachment(a *model.Attachment) {
 
 func insertAttachment(q querier, a model.Attachment) (int64, error) {
 	normalizeAttachment(&a)
+	if a.StorageName == "" || a.Route != "" {
+		// External template/original/reference: metadata only. A
+		// row cannot claim both Shokai bytes and an external route.
+		if a.StorageName != "" {
+			return 0, errors.New("attachment cannot be both stored and external")
+		}
+		ref, err := model.NormalizeExternalFileReference(a.Reference())
+		if err != nil {
+			return 0, err
+		}
+		a.Route, a.DocumentNumber, a.Location, a.Note, a.Label = ref.Route, ref.DocumentNumber, ref.Location, ref.Note, ref.Label
+		a.FileName, a.Size, a.SHA256, a.ContentType = ref.FileName, ref.Size, ref.SHA256, ""
+	}
 	var uploader, replaces any
 	if a.UploadedBy > 0 {
 		uploader = a.UploadedBy
@@ -81,10 +95,10 @@ func insertAttachment(q querier, a model.Attachment) (int64, error) {
 	// "" stays "": only rows whose bytes this binary did not see
 	// registered may carry it, and nothing here invents a hash.
 	res, err := q.Exec(`INSERT INTO attachments (case_id, file_name, content_type, size, storage_name, sha256, uploaded_by,
-		kind, template_state, superseded_reason, replaces_attachment_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		kind, template_state, superseded_reason, replaces_attachment_id, route, document_number, location, note, label)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.CaseID, a.FileName, a.ContentType, a.Size, a.StorageName, strings.ToLower(strings.TrimSpace(a.SHA256)), uploader,
-		a.Kind, a.TemplateState, a.SupersededReason, replaces)
+		a.Kind, a.TemplateState, a.SupersededReason, replaces, a.Route, a.DocumentNumber, a.Location, a.Note, a.Label)
 	if err != nil {
 		return 0, fmt.Errorf("insert attachment: %w", err)
 	}

@@ -232,7 +232,7 @@ func TestFinalSubmissionAccidentAndPurge(t *testing.T) {
 	ua := mkUser(t, st, a, "A", "a@x", "staff")
 	admin := mkUser(t, st, a, "管理者", "admin@x", "admin")
 	id, _ := st.CreateCase(NewCase{Kind: "external_incoming", Title: "受照会", SenderOrgID: x, OwnerOrgID: a,
-		OwnerUserID: ua, Status: "in_progress", ResponseMethod: "file", RecipientOrg: []int64{b}})
+		OwnerUserID: ua, Status: "in_progress", ResponseMethod: "file", FileHandoff: model.FileHandoffUpload, RecipientOrg: []int64{b}})
 	recs, _ := st.ListRecipients(id)
 	// Same bytes as a recipient submission and as the final file.
 	storage := "same-bytes"
@@ -253,7 +253,7 @@ func TestFinalSubmissionAccidentAndPurge(t *testing.T) {
 		t.Fatalf("final %+v %v", v, err)
 	}
 	if _, err := st.CreateFinalSubmission(id, ua, time.Now(), "mail", "", "", nil,
-		[]model.FinalSubmissionLink{{Location: "https://example.jp/final"}}); err != nil {
+		[]model.FinalSubmissionLink{{ExternalFileReference: model.ExternalFileReference{Location: "https://example.jp/final"}}}); err != nil {
 		t.Fatal(err)
 	}
 	// Backup/check inventory sees the final file (one path, two rows).
@@ -289,7 +289,7 @@ func TestFinalSubmissionAccidentAndPurge(t *testing.T) {
 	internal, _ := st.CreateCase(NewCase{Kind: "internal", Title: "内", SenderOrgID: a, OwnerOrgID: a,
 		Status: "sent", ResponseMethod: "file", RecipientOrg: []int64{b}})
 	if _, err := st.CreateFinalSubmission(internal, ua, time.Now(), "mail", "", "", nil,
-		[]model.FinalSubmissionLink{{Location: "https://example.jp/x"}}); err == nil {
+		[]model.FinalSubmissionLink{{ExternalFileReference: model.ExternalFileReference{Location: "https://example.jp/x"}}}); err == nil {
 		t.Fatal("final on internal case")
 	}
 }

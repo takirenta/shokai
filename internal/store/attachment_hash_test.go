@@ -222,6 +222,12 @@ func TestSeedAttachmentsAreHashed(t *testing.T) {
 			t.Fatalf("%s attachments %+v %v", kind, atts, err)
 		}
 		for _, a := range atts {
+			if a.IsExternal() {
+				if a.SHA256 == "" {
+					t.Errorf("%s external seed attachment has no declared hash: %+v", kind, a)
+				}
+				continue
+			}
 			body, err := os.ReadFile(st.AttachmentFilePath(a.CaseID, a.StorageName))
 			if err != nil || a.SHA256 == "" || a.SHA256 != shaOf(string(body)) {
 				t.Errorf("%s seed attachment %+v: %v", kind, a, err)

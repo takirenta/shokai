@@ -120,12 +120,12 @@ func TestInternalDemoFlows(t *testing.T) {
 		}
 	}
 	_, body = get(t, y, fmt.Sprintf("%s/cases/%d/recipients/%d/answer", ts.URL, ext.ID, city.ID))
-	if !strings.Contains(body, "代理登録") {
+	if !strings.Contains(body, "代理記録") {
 		t.Fatal("proxy label")
 	}
 	post(y, fmt.Sprintf("/cases/%d/recipients/%d/answer", ext.ID, city.ID), url.Values{"link_location": {"https://example.jp/PROXY-VALUE.xlsx"}, "note": {"メール受領"}, "received_at": {"2026-12-10T09:30"}, "received_method": {"mail"}})
 	_, body = get(t, y, fmt.Sprintf("%s/cases/%d", ts.URL, ext.ID))
-	if !strings.Contains(body, "取りまとめ部署の担当者が「みどり市」から受け取ったファイル・リンクを代理登録") || strings.Contains(body, "宛先別質疑") {
+	if !strings.Contains(body, "取りまとめ部署の担当者が「みどり市」から受け取った提出を代理記録") || strings.Contains(body, "宛先別質疑") {
 		t.Fatal("proxy audit/no external QA")
 	}
 	_, body = get(t, y, ts.URL+"/export/all.json")

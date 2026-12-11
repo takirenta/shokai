@@ -398,7 +398,22 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	linksAllowed := r.FormValue("links_allowed") != "0"
+	attachmentRefs, err := parseExternalReferences(r)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error()+"。案件は作成されていません")
+		return
+	}
+	fileHandoff := r.FormValue("file_handoff")
+	if fileHandoff == "" {
+		fileHandoff = model.FileHandoffReference
+		if r.FormValue("links_allowed") == "0" {
+			fileHandoff = model.FileHandoffUpload // old clients: files-only policy
+		}
+	}
+	if !model.ValidFileHandoff(fileHandoff) {
+		fail(w, http.StatusBadRequest, "ファイルの受け渡し方針が不正です")
+		return
+	}
 	if !model.ValidClock(r.FormValue("deadline_time")) || !model.ValidClock(r.FormValue("internal_deadline_time")) ||
 		!model.ValidDate(r.FormValue("deadline")) || !model.ValidDate(r.FormValue("internal_deadline")) {
 		fail(w, http.StatusBadRequest, "期限の日付・時刻が不正です")
@@ -416,7 +431,7 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		OwnerUserID: ownerID,
 		Deadline:    r.FormValue("deadline"), InternalDeadline: r.FormValue("internal_deadline"),
 		DeadlineTime: r.FormValue("deadline_time"), InternalDeadlineTime: r.FormValue("internal_deadline_time"),
-		LinksAllowed: &linksAllowed,
+		FileHandoff:  fileHandoff,
 		Status:       status,
 		Questions:    questions,
 		RecipientOrg: recipients,
@@ -433,6 +448,11 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = srv.store.Audit(user.ID, "case.create", "case", caseID,
 		fmt.Sprintf("%s案件「%s」を作成", model.CaseKindLabel(kind), title))
+	if err := srv.attachCreatedCaseReferences(caseID, user.ID, createdAttachmentKind(r), attachmentRefs); err != nil {
+		fail(w, http.StatusInternalServerError,
+			fmt.Sprintf("案件は作成されました（/cases/%d）が、様式・原本の外部参照の登録に失敗しました：%s。案件詳細から登録し直してください", caseID, err.Error()))
+		return
+	}
 	if err := srv.attachCreatedCaseFiles(caseID, user.ID, createdAttachmentKind(r), templateFiles); err != nil {
 		// The case exists and is usable; the template set was
 		// rolled back as a whole (see attachCreatedCaseFiles).
@@ -1175,7 +1195,7 @@ func answerEditable(status string) bool {
 // submissionEditable is the one window rule for the answer screens.
 //
 // A draft or terminal case （締切・完了 / 提出済 / 中止・無効） accepts
-// nothing. In a file/link case the submitting unit may also
+// nothing. In a file case the submitting unit may also
 // self-correct while its row is 回答済 — a new complete version,
 // before anyone starts checking — and the consolidating unit's
 // proxy registration has exactly the same window. 確認中 closes both
@@ -1227,7 +1247,7 @@ func (srv *Server) loadAnswerContext(w http.ResponseWriter, r *http.Request) (an
 	//
 	// The two proxy paths are explicit, never inferred from who is
 	// looking: an external outgoing case (the counterparty never
-	// logs in), and ?proxy=1 on a file/link case, where the
+	// logs in), and ?proxy=1 on a file case, where the
 	// consolidating unit registers material another internal unit
 	// sent by mail or storage instead. Internal form input has no
 	// proxy — typing another unit's numbers into a form is the
@@ -1297,7 +1317,7 @@ func (srv *Server) answerForm(w http.ResponseWriter, r *http.Request) {
 	}
 	if !data.Case.IsForm() {
 		receipt, _ := strconv.Atoi(r.URL.Query().Get("receipt"))
-		srv.render(w, r, "submission.html", "ファイルを提出", srv.buildSubmissionData(data, currentUser(r), receipt))
+		srv.render(w, r, "submission.html", "提出を記録", srv.buildSubmissionData(data, currentUser(r), receipt))
 		return
 	}
 	srv.render(w, r, "answer.html", "回答入力", data)

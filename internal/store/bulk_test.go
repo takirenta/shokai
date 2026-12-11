@@ -43,7 +43,7 @@ func TestBulkTransactionRollback(t *testing.T) {
 	// caller prepared is no longer the fact.
 	recs, _ = st.ListRecipients(id)
 	rows = []BulkTransition{{Recipient: recs[0], Reason: "提出なし", AuditDetail: "B"}}
-	_, _ = st.CreateSubmission(recs[0].ID, u, "", false, nil, []model.SubmissionLink{{Location: "https://example.jp/x"}})
+	_, _ = st.CreateSubmission(recs[0].ID, u, "", false, nil, []model.SubmissionLink{{ExternalFileReference: model.ExternalFileReference{Location: "https://example.jp/x"}}})
 	_ = st.UpdateRecipientStatus(recs[0].ID, model.RecipientSent) // same status, different fact
 	if err := st.ApplyBulkRecipientStatus(id, model.RecipientDone, u, rows); !errors.Is(err, ErrBulkConflict) {
 		t.Fatalf("response changed %v", err)

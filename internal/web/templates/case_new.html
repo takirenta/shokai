@@ -12,13 +12,13 @@
     {{if eq .Data.Kind "external_outgoing"}}<p><strong>外部への発照会（記録）</strong>：外部組織はログインしません。発出・催促・受領を記録し、返ってきた回答は担当者が代理入力できます。</p>{{end}}
 
     <label>回答方法</label>
-    <label style="font-weight:normal"><input type="radio" name="response_method" value="file" checked> ファイル・リンク提出（標準）</label>
-    <p class="muted">既存のExcel・Word・PDF様式で回収します。様式・原本はこの画面で添付できます。</p>
-    <label>保存先リンクでの提出（ファイル提出の場合）</label>
-    <label style="font-weight:normal"><input type="radio" name="links_allowed" value="1" checked> 許可する（リンクは<strong>内容未固定</strong>。提出時点の内容を後から証明できません）</label>
-    <label style="font-weight:normal"><input type="radio" name="links_allowed" value="0"> 許可しない（ファイルのみ。監査で提出時点の内容が要る案件はこちら）</label>
-    <label style="font-weight:normal"><input type="radio" name="response_method" value="form"> 画面入力（定型・自動集計向け）</label>
-    <p class="muted">項目が少なく、毎回同じ数値を自動集計したい場合だけ選びます。</p>
+    <label style="font-weight:normal"><input type="radio" name="response_method" value="file" checked> 既存様式のファイル提出（標準）</label>
+    <p class="muted">Excel等で作り、決裁・承認システム、メール、共有フォルダ、国・相手先システムなど実際の既存経路で受け渡します。Shokaiは台帳として提出を記録します。</p>
+    <label>ファイルの受け渡し</label>
+    <label style="font-weight:normal"><input type="radio" name="file_handoff" value="reference" checked> 既存経路で受け渡し、参照を記録（標準。提出・最終提出の実体はShokaiに置きません）</label>
+    <label style="font-weight:normal"><input type="radio" name="file_handoff" value="upload"> Shokaiへ実体も置ける（例外。適当な既存経路がない場合。外部参照も記録できます）</label>
+    <label style="font-weight:normal"><input type="radio" name="response_method" value="form"> 画面入力（任意。少ない定型数値・自動集計向け）</label>
+    <p class="muted">項目が少なく、毎回同じ数値を自動集計したい場合だけ選びます。最終提出ファイルがある場合は上の受け渡し方針が適用されます。</p>
 
     <label>件名 *</label>
     <input type="text" name="title" required>
@@ -45,15 +45,19 @@
       </div>
     </fieldset>
 
-    <label>様式・原本・参考資料（任意、複数可、10件まで、各20MBまで）</label>
-    <input type="file" name="template_files" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.csv,.png,.jpg,.jpeg,.gif">
-    <label>添付するファイルの種類（選んだファイルすべてに適用）</label>
+    <label>様式・原本・参考資料の種類（下の参照・保存ファイルすべてに適用）</label>
     <select name="attachment_kind">
       <option value="template" selected>様式（現行様式）</option>
       <option value="original">原本（依頼文書など）</option>
       <option value="reference">参考資料</option>
     </select>
-    <p class="muted">PDF・Office文書・テキスト・画像。作成と同時に案件へ添付されます。種類が混ざっている場合は、作成後に案件ページでファイルごとに直せます。登録できないファイルがある場合は、案件を作らずに知らせます。</p>
+    <h3>既存の保管先への参照（任意）</h3>
+    <p class="muted">様式・原本が決裁システムや共有フォルダ等にある場合は、実体を複製せず文書番号・保存先・申告ハッシュを記録します。</p>
+    {{template "referenceRows" (rowNumbers 2)}}
+    <h3>実体をShokaiへ置く（任意）</h3>
+    <label>様式・原本・参考資料（複数可、10件まで、各20MBまで）</label>
+    <input type="file" name="template_files" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.csv,.png,.jpg,.jpeg,.gif">
+    <p class="muted">既存の保管先を参照できない場合に使います。種類が混ざっている場合は、作成後に案件ページで直せます。登録できないファイルや不正な参照がある場合は、案件を作らずに知らせます。</p>
 
     <label>依頼文・説明</label>
     <textarea name="description"></textarea>
@@ -181,4 +185,5 @@
   refresh();
 })();
 </script>
+{{template "referenceHashScript" .}}
 {{end}}
