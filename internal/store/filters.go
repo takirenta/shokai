@@ -2,6 +2,7 @@ package store
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"shokai/internal/model"
 )
@@ -265,21 +266,6 @@ func likePattern(term string) string {
 	return "%" + r.Replace(term) + "%"
 }
 
-// orgNameMatch is one organization row matching a keyword by its
-// current name, its current hierarchy path, or a former name /
-// former path (migration 0020's organization_name_history, joined
-// as rows exactly as that migration intended). A renamed parent
-// changes every descendant's current path, so a descendant is
-// findable by the parent's new name through its path and by its own
-// former names through the history; only the renamed row carries
-// the old name itself. Arguments: pattern x4.
-func orgNameMatch(alias string) string {
-	return `(` + alias + `.name LIKE ? ESCAPE '\' OR ` + alias + `.path LIKE ? ESCAPE '\'
-		OR EXISTS (SELECT 1 FROM organization_name_history qh
-			WHERE qh.org_id = ` + alias + `.id
-			  AND (qh.old_name LIKE ? ESCAPE '\' OR qh.old_path LIKE ? ESCAPE '\')))`
-}
-
 // keywordTermCondition is one keyword against one case. The caller
 // ANDs one of these per keyword, always inside the read-visibility
 // scope — visibility first, so an invisible case cannot be found,
@@ -288,10 +274,12 @@ func orgNameMatch(alias string) string {
 // Fields: title, UID (partial, case-insensitive, P series
 // included, plus the masked export UID above), document / request
 // number, basis, description, the names of the case's own units
-// (sender, consolidating unit, recipients; current and former),
-// and filenames the user may actually see.
+// (sender, consolidating unit, recipients; current name and
+// hierarchy path, and former names and paths from 0020's
+// organization_name_history), and filenames the user may actually
+// see.
 //
-// Filename privacy is the point of the last two legs, and each leg
+// Filename privacy is the point of the last legs, and each leg
 // repeats the rule of the screen it mirrors rather than trusting
 // the case scope:
 //   - case attachments are readable by every case viewer, so a
@@ -312,47 +300,123 @@ func orgNameMatch(alias string) string {
 // submission notes, document numbers, locations and hashes are
 // deliberately not searched: the private threads stay private, a
 // hidden comment has nothing to leak through, and this stays a
-// ledger search, not full-text infrastructure.
+// ledger search.
 //
-// The submitted-file leg is a CROSS JOIN on purpose: it fixes the
-// join order at this case's recipient rows first. Left to itself
-// the planner may start from every unhidden submission file in the
-// database, once per case.
+// How it runs (0025): the condition is c.id IN (one UNION leg per
+// searched source), so a keyword starts from the rows that carry
+// the text instead of asking every visible case about every one of
+// its recipients — at 20,000 cases and 400,000 references that
+// per-case form took about 2.5 seconds for one rare keyword. A
+// keyword of three or more characters restricts each leg through
+// that source's FTS5 trigram table; a shorter one, which trigram
+// cannot answer, scans each source table once with LIKE. Either
+// way the leg then re-checks the ledger row with the exact LIKE
+// conditions above, so the index only ever offers candidates: its
+// wider case folding, a masked-UID candidate whose root is in fact
+// visible, a stale or damaged row — none of them can show, count
+// or confirm anything the ledger would not, and the outer
+// visibility scope is unchanged. Organizations are matched once
+// (current and former) and mapped to cases through sender,
+// consolidating unit and recipients as they stand, so a recipient
+// added or a case reassigned a minute ago is already right; a
+// renamed parent changes every descendant's current path, so a
+// descendant is findable by the parent's new name through its path
+// and by its own former names through the history, while only the
+// renamed row carries the old name itself.
+//
+// The CROSS JOINs fix each leg's join order at its source rows
+// first. Left to itself the planner may start a filename leg from
+// every case, which is the shape this replaced.
 func keywordTermCondition(term string, orgID, userID int64) (string, []any) {
 	p := likePattern(term)
-	q := `(c.title LIKE ? ESCAPE '\'
-		OR ` + caseUIDExpr + ` LIKE ? ESCAPE '\'
-		OR ` + maskedCaseUIDCondition + `
-		OR c.doc_number LIKE ? ESCAPE '\'
-		OR c.basis LIKE ? ESCAPE '\'
-		OR c.description LIKE ? ESCAPE '\'
-		OR EXISTS (SELECT 1 FROM organizations qo
-			WHERE qo.id IN (c.sender_org_id, c.owner_org_id) AND ` + orgNameMatch("qo") + `)
-		OR EXISTS (SELECT 1 FROM case_recipients qr
-			JOIN organizations qro ON qro.id = qr.org_id
-			WHERE qr.case_id = c.id AND ` + orgNameMatch("qro") + `)
-		OR EXISTS (SELECT 1 FROM attachments qa
-			WHERE qa.case_id = c.id AND qa.deleted_at IS NULL
-			  AND qa.file_name LIKE ? ESCAPE '\')
-		OR EXISTS (SELECT 1 FROM case_recipients qsr
-			CROSS JOIN submissions qs ON qs.case_recipient_id = qsr.id
-			CROSS JOIN submission_files qf ON qf.submission_id = qs.id
-			WHERE qsr.case_id = c.id AND qf.hidden_at IS NULL
-			  AND (COALESCE(NULLIF(c.owner_org_id, 0), c.sender_org_id) = ? OR qsr.org_id = ?)
-			  AND qf.file_name LIKE ? ESCAPE '\')
-		OR EXISTS (SELECT 1 FROM case_recipients qrr
-			CROSS JOIN submissions qrs ON qrs.case_recipient_id = qrr.id
-			CROSS JOIN submission_links ql ON ql.submission_id = qrs.id
-			WHERE qrr.case_id = c.id AND ql.hidden_at IS NULL
-			  AND (COALESCE(NULLIF(c.owner_org_id, 0), c.sender_org_id) = ? OR qrr.org_id = ?)
-			  AND ql.file_name LIKE ? ESCAPE '\')
-		OR EXISTS (SELECT 1 FROM final_submissions qv
-			CROSS JOIN final_submission_links qfl ON qfl.final_submission_id = qv.id
-			WHERE qv.case_id = c.id AND qfl.hidden_at IS NULL
-			  AND COALESCE(NULLIF(c.owner_org_id, 0), c.sender_org_id) = ?
-			  AND qfl.file_name LIKE ? ESCAPE '\'))`
-	args := []any{p, p, orgID, orgID, userID, p, p, p, p,
-		p, p, p, p, p, p, p, p, p, orgID, orgID, p, orgID, orgID, p, orgID, p}
+	// Trigram answers three or more characters. Invalid UTF-8 or a
+	// NUL would not tokenize as the characters LIKE sees, so those
+	// take the scanning legs too, which are exact by construction.
+	indexed := utf8.ValidString(term) && utf8.RuneCountInString(term) >= 3 &&
+		!strings.ContainsRune(term, 0)
+	// One quoted FTS5 phrase: the keyword is literal text, never
+	// query syntax, so OR, NEAR, *, parentheses and % _ \ are
+	// ordinary characters and a double quote is doubled.
+	phrase := `"` + strings.ReplaceAll(term, `"`, `""`) + `"`
+	// from is one leg's FROM and the head of its WHERE: driven by
+	// the source's trigram table when the keyword is long enough,
+	// by the source table itself when it is not. The joins after
+	// the source row are the same either way.
+	from := func(fts, joined, scanned string) (string, []any) {
+		if indexed {
+			return ` FROM ` + fts + ` CROSS JOIN ` + joined +
+				` WHERE ` + fts + ` MATCH ? AND `, []any{phrase}
+		}
+		return ` FROM ` + scanned + ` WHERE `, nil
+	}
+	var args []any
+	leg := func(head, fts, joined, scanned, tail string, tailArgs ...any) string {
+		f, fArgs := from(fts, joined, scanned)
+		args = append(args, fArgs...)
+		args = append(args, tailArgs...)
+		return head + f + tail
+	}
+	// The matched organizations, once: current name or path, or a
+	// former name or path.
+	orgs := leg(`SELECT qo.id`, "search_organization_fts",
+		`organizations qo ON qo.id = search_organization_fts.rowid`,
+		`organizations qo`,
+		`(qo.name LIKE ? ESCAPE '\' OR qo.path LIKE ? ESCAPE '\')`, p, p) +
+		` UNION ` +
+		leg(`SELECT qh.org_id`, "search_organization_history_fts",
+			`organization_name_history qh ON qh.id = search_organization_history_fts.rowid`,
+			`organization_name_history qh`,
+			`(qh.old_name LIKE ? ESCAPE '\' OR qh.old_path LIKE ? ESCAPE '\')`, p, p)
+	// The case leg aliases its row c on purpose: caseUIDExpr and
+	// maskedCaseUIDCondition are written against c, and inside the
+	// subquery that is this row, not the outer case.
+	cases := leg(`SELECT c.id`, "search_case_fts",
+		`cases c ON c.id = search_case_fts.rowid`, `cases c`,
+		`(c.title LIKE ? ESCAPE '\'
+			OR `+caseUIDExpr+` LIKE ? ESCAPE '\'
+			OR `+maskedCaseUIDCondition+`
+			OR c.doc_number LIKE ? ESCAPE '\'
+			OR c.basis LIKE ? ESCAPE '\'
+			OR c.description LIKE ? ESCAPE '\')`,
+		p, p, orgID, orgID, userID, p, p, p, p)
+	attachments := leg(`SELECT qa.case_id`, "search_attachment_fts",
+		`attachments qa ON qa.id = search_attachment_fts.rowid`, `attachments qa`,
+		`qa.deleted_at IS NULL AND qa.file_name LIKE ? ESCAPE '\'`, p)
+	// A submitted file or reference: consolidating and submitting
+	// units only, hidden for nobody.
+	submitted := func(fts, table, alias string) string {
+		rest := ` CROSS JOIN submissions qs ON qs.id = ` + alias + `.submission_id
+			CROSS JOIN case_recipients qsr ON qsr.id = qs.case_recipient_id
+			CROSS JOIN cases qc ON qc.id = qsr.case_id`
+		return leg(`SELECT qsr.case_id`, fts,
+			table+` `+alias+` ON `+alias+`.id = `+fts+`.rowid`+rest,
+			table+` `+alias+rest,
+			alias+`.hidden_at IS NULL AND `+alias+`.file_name LIKE ? ESCAPE '\'
+			AND (COALESCE(NULLIF(qc.owner_org_id, 0), qc.sender_org_id) = ? OR qsr.org_id = ?)`,
+			p, orgID, orgID)
+	}
+	files := submitted("search_submission_file_fts", "submission_files", "qf")
+	links := submitted("search_submission_link_fts", "submission_links", "ql")
+	finalRest := ` CROSS JOIN final_submissions qv ON qv.id = qfl.final_submission_id
+			CROSS JOIN cases qc ON qc.id = qv.case_id`
+	final := leg(`SELECT qv.case_id`, "search_final_link_fts",
+		`final_submission_links qfl ON qfl.id = search_final_link_fts.rowid`+finalRest,
+		`final_submission_links qfl`+finalRest,
+		`qfl.hidden_at IS NULL AND qfl.file_name LIKE ? ESCAPE '\'
+			AND COALESCE(NULLIF(qc.owner_org_id, 0), qc.sender_org_id) = ?`,
+		p, orgID)
+	q := `(c.id IN (WITH matched_orgs (id) AS MATERIALIZED (` + orgs + `)
+		` + cases + `
+		UNION SELECT id FROM cases
+			WHERE sender_org_id IN (SELECT id FROM matched_orgs)
+		UNION SELECT id FROM cases
+			WHERE owner_org_id IN (SELECT id FROM matched_orgs)
+		UNION SELECT case_id FROM case_recipients
+			WHERE org_id IN (SELECT id FROM matched_orgs)
+		UNION ` + attachments + `
+		UNION ` + files + `
+		UNION ` + links + `
+		UNION ` + final + `))`
 	return q, args
 }
 

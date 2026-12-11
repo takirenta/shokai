@@ -19,6 +19,8 @@
 //	shokai check         [-db shokai.db] [-quick]
 //	                     read-only integrity/file/capacity check; exits
 //	                     nonzero on problems
+//	shokai rebuild-search [-db shokai.db]
+//	                     rebuild the derived keyword index from the ledger
 //	shokai version       print this binary's version
 //	shokai purge-hidden  [-db shokai.db] -confirm PURGE-HIDDEN
 //	                     physically remove hidden file bytes/comment bodies
@@ -74,10 +76,11 @@ func main() {
 				log.Fatalf("reset-password: %v", err)
 			}
 			return
-		case "backup", "check", "version", "purge-hidden":
+		case "backup", "check", "version", "purge-hidden", "rebuild-search":
 			// Operations commands (ops.go).
 			run := map[string]func([]string) error{
 				"backup": runBackup, "check": runCheck, "version": runVersion, "purge-hidden": runPurgeHidden,
+				"rebuild-search": runRebuildSearch,
 			}[os.Args[1]]
 			if err := run(os.Args[2:]); err != nil {
 				log.Fatalf("%s: %v", os.Args[1], err)
@@ -125,6 +128,7 @@ const usageText = `使い方: shokai <コマンド> [フラグ]
   reset-password  パスワードを再発行する  -email ID [-db shokai.db]
   backup          バックアップのスナップショットを1つ追加する  -to <バックアップ先> [-db shokai.db]
   check           データベースとファイルを読み取り専用で検査する  [-db shokai.db] [-quick]
+  rebuild-search  キーワード検索の索引を台帳から作り直する  [-db shokai.db]
   version         このバイナリのバージョンを表示する
   purge-hidden    非表示にした中身を確認付きで物理削除する  [-db shokai.db] -confirm PURGE-HIDDEN
   help            この一覧を表示する

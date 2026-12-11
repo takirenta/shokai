@@ -29,6 +29,11 @@ import (
 //   - files on disk no row points at (orphans). An upload in flight
 //     at this instant looks like one, since bytes are written before
 //     the row; re-running settles it.
+//   - the derived keyword index (0025), when that migration is
+//     applied: each trigram table's row count against its ledger
+//     source, a disagreement being a problem whose remedy is
+//     `shokai rebuild-search` (search_index.go). Pending, it is
+//     skipped: there is no index yet to be wrong;
 //   - capacity: database, WAL, attachments, disk left, with the
 //     shared disk-space thresholds (disk_warning.go): low is a
 //     warning, critical is a problem, so a scheduled check fails
@@ -60,9 +65,12 @@ type CheckReport struct {
 	SkippedEmpty       int
 	ExternalReferences int
 	Orphans            int
-	IntegrityOK        bool
-	IntegrityRan       bool
-	Capacity           Capacity
+	// SearchIndex holds one count pair per trigram table, and is
+	// nil when 0025 is not applied (the comparison was skipped).
+	SearchIndex  []SearchIndexCount
+	IntegrityOK  bool
+	IntegrityRan bool
+	Capacity     Capacity
 }
 
 // OK reports whether no problem was found.
@@ -153,6 +161,8 @@ func checkDB(db *sql.DB, dbPath string, opts CheckOptions) (*CheckReport, error)
 			"スキーマが分からないため、ファイルの照合は行っていません")
 		return report, nil
 	}
+
+	checkSearchIndex(db, report)
 
 	inv, err := collectFileRefs(db)
 	if err != nil {

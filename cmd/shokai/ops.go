@@ -10,7 +10,7 @@ import (
 	"shokai/internal/version"
 )
 
-// The operations commands: backup, check, version. Scheduling is
+// The operations commands: backup, check, version, rebuild-search. Scheduling is
 // deliberately not built in — cron or Task Scheduler runs these,
 // they exit nonzero when something is wrong, and that is the whole
 // contract a scheduler needs. The work itself lives in
@@ -59,7 +59,7 @@ func runCheck(args []string) error {
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "使い方: shokai check [-db shokai.db] [-quick]\n\n"+
 			"データベースとファイルを読み取り専用で検査します（マイグレーションは適用しません）。\n"+
-			"整合性・外部キー・マイグレーション状態・ファイルの欠落／孤立／サイズ／SHA-256・容量を見て、\n"+
+			"整合性・外部キー・マイグレーション状態・検索索引の行数・ファイルの欠落／孤立／サイズ／SHA-256・容量を見て、\n"+
 			"問題があれば終了コード1で終わります。稼働中のサーバーにも、バックアップの\n"+
 			"スナップショットにも実行できます。\n\n")
 		fs.PrintDefaults()
@@ -101,6 +101,22 @@ func printCheckReport(r *store.CheckReport, quick bool) {
 		}
 	} else {
 		fmt.Println("integrity_check: 省略（-quick）")
+	}
+	if r.SearchIndex != nil {
+		rows, wrong := 0, 0
+		for _, c := range r.SearchIndex {
+			rows += c.Index
+			if c.Source != c.Index {
+				wrong++
+			}
+		}
+		fmt.Printf("検索索引: %d 表 %d 行", len(r.SearchIndex), rows)
+		if wrong > 0 {
+			fmt.Printf("（%d 表が台帳と行数不一致。下記）", wrong)
+		} else {
+			fmt.Print("（台帳と行数一致）")
+		}
+		fmt.Println()
 	}
 	fmt.Printf("ファイル: 参照 %d 件、問題なし %d 件、SHA-256 照合済み %d 件、サイズのみ照合 %d 件（ハッシュ未記録の旧添付など。中身は照合できていません）、中身を破棄済みの行 %d 件、外部参照 %d 件（実体は検査していません）、孤立 %d 件\n",
 		r.FilesReferenced, r.FilesOK, r.HashesVerified, r.SizeOnly, r.SkippedEmpty, r.ExternalReferences, r.Orphans)
@@ -192,5 +208,42 @@ func runPurgeHidden(args []string) error {
 		fmt.Println("注意: 表示中の行と実体を共有するグループは削除していません。")
 	}
 	fmt.Println("注意: 既存のバックアップやスナップショット内の中身は消えていません。")
+	return nil
+}
+
+// runRebuildSearch rebuilds the derived keyword index from the
+// ledger (store.RebuildSearchIndex). Opening the database applies
+// any pending migration first, so on a database from before 0025
+// this is also what creates the index.
+func runRebuildSearch(args []string) error {
+	fs := flag.NewFlagSet("rebuild-search", flag.ExitOnError)
+	dbPath := fs.String("db", "shokai.db", "path to the SQLite database file")
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "使い方: shokai rebuild-search [-db shokai.db]\n\n"+
+			"キーワード検索の索引を台帳から作り直します。索引は台帳から導いたものなので、\n"+
+			"台帳のデータには触れません。1つのトランザクションで行うため、稼働中のサーバーに\n"+
+			"対して実行しても検索は旧い索引か新しい索引のどちらかだけを見ます。\n"+
+			"shokai check が索引の行数不一致を報告したときの対処です。\n\n")
+		fs.PrintDefaults()
+	}
+	fs.Parse(args)
+	if fs.NArg() > 0 {
+		return fmt.Errorf("不明な引数です: %s", strings.Join(fs.Args(), " "))
+	}
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	counts, err := st.RebuildSearchIndex()
+	if err != nil {
+		return err
+	}
+	total := 0
+	for _, c := range counts {
+		fmt.Printf("%s: %d 行\n", c.Table, c.Index)
+		total += c.Index
+	}
+	fmt.Printf("検索索引を作り直しました（%d 表 %d 行）。台帳のデータは変えていません。\n", len(counts), total)
 	return nil
 }

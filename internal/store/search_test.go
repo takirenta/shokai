@@ -481,6 +481,14 @@ func TestSearchMigration0021(t *testing.T) {
 // every recipient row. Not a benchmark — the assertions are the right
 // sets and indexed plans, with a bound loose enough for a slow
 // machine and tight enough to catch a per-case scan coming back.
+// The direct-SQL setup goes through 0025's triggers, so the index
+// it searches is the one ordinary writes maintain, and the setup
+// time and file size are logged with the searches: the index is
+// paid for at write time and on disk, and that price belongs in the
+// same output as the speed. A common keyword is here on purpose
+// too — one that matches every reference has 400,000 candidates to
+// re-check however it is found, so it is the honest worst case, not
+// the rare keyword the index was built for.
 func TestSearchScaleSanity(t *testing.T) {
 	st := newTestStore(t)
 	stmts := []string{
@@ -507,6 +515,7 @@ func TestSearchScaleSanity(t *testing.T) {
 		 printf('提出参照%05d-%02d.xlsx', r.case_id, r.org_id), 10, printf('%064d', s.id)
 		 FROM submissions s JOIN case_recipients r ON r.id=s.case_recipient_id`,
 	}
+	setupStart := time.Now()
 	tx, err := st.db.Begin()
 	if err != nil {
 		t.Fatal(err)
@@ -519,6 +528,15 @@ func TestSearchScaleSanity(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("setup (direct SQL through the index triggers): %s", time.Since(setupStart))
+	var pages, pageSize int
+	if err := st.db.QueryRow(`PRAGMA page_count`).Scan(&pages); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.db.QueryRow(`PRAGMA page_size`).Scan(&pageSize); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("database size: %d bytes", pages*pageSize)
 	var recipients int
 	if err := st.db.QueryRow(`SELECT COUNT(*) FROM case_recipients`).Scan(&recipients); err != nil || recipients != 400000 {
 		t.Fatalf("recipients %d %v", recipients, err)
@@ -533,6 +551,11 @@ func TestSearchScaleSanity(t *testing.T) {
 		{"filename", CaseFilter{Query: "様式4321"}, 1},
 		{"reference filename", CaseFilter{Query: "提出参照04321-02"}, 1},
 		{"two keywords", CaseFilter{Query: "オメガ 部署21"}, 1},
+		// Two characters cannot use the trigram index: the same
+		// legs scan each source table once.
+		{"short keyword", CaseFilter{Query: "オメ"}, 1},
+		{"common keyword", CaseFilter{Query: "通常の説明"}, 19999},
+		{"common reference filename", CaseFilter{Query: "提出参照"}, 20000},
 		{"open and period", CaseFilter{OpenOnly: true,
 			DeadlineFrom: "2026-06-01", DeadlineTo: "2026-06-30"}, 16000},
 		{"recipient unit", CaseFilter{RecipientOrgID: 21}, 20000},
@@ -605,7 +628,9 @@ func TestSearchScaleSanity(t *testing.T) {
 		}
 		return err
 	})
-	// The directions 0021/0024 added are the ones the plans take.
+	// The directions 0021/0024 added are the ones the plans take,
+	// and a keyword long enough for the trigram index starts from
+	// it, never from a scan of the rows it indexes.
 	plan := func(q string, args ...any) string {
 		rows, err := st.db.Query("EXPLAIN QUERY PLAN "+q, args...)
 		if err != nil {
@@ -634,6 +659,12 @@ func TestSearchScaleSanity(t *testing.T) {
 			strings.HasPrefix(line, "SCAN submission_files") ||
 			strings.HasPrefix(line, "SCAN submission_links") || strings.HasPrefix(line, "SCAN final_submission_links") {
 			t.Errorf("unindexed leg %q in plan:\n%s", line, got)
+		}
+	}
+	for _, fts := range []string{"search_case_fts", "search_organization_fts",
+		"search_attachment_fts", "search_submission_link_fts", "search_final_link_fts"} {
+		if !strings.Contains(got, fts+" VIRTUAL TABLE") {
+			t.Errorf("keyword plan does not use %s:\n%s", fts, got)
 		}
 	}
 	t.Logf("keyword count plan:\n%s", got)
