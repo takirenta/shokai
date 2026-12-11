@@ -84,6 +84,13 @@ type caseListData struct {
 	// exactly what a five-year search is for.
 	InternalUnits []model.Organization
 	Organizations []model.Organization
+	// DetailedOpen unfolds the detailed filters when one is set;
+	// HiddenConditions names the dashboard conditions that have no
+	// field on this screen, so a short list is never a mystery.
+	DetailedOpen     bool
+	HiddenConditions []string
+	CSVURL           string
+	CSVSJISURL       string
 }
 
 func statusOptions(direction string) []statusOption {
@@ -144,6 +151,29 @@ func (srv *Server) listCases(w http.ResponseWriter, r *http.Request) {
 			data.InternalUnits = append(data.InternalUnits, o)
 		}
 	}
+	data.DetailedOpen = f.Status != "" || f.OwnerUserID > 0 || f.Deadline != "" ||
+		f.OwnerOrgID > 0 || f.RecipientOrgID > 0 || f.DeadlineFrom != "" || f.DeadlineTo != "" ||
+		f.IncludeUndated || f.OpenOnly || f.Archived != "" || f.Review
+	if f.Direction != "" {
+		data.HiddenConditions = append(data.HiddenConditions, "方向："+model.DirectionLabel(f.Direction))
+	}
+	if f.Waiting {
+		data.HiddenConditions = append(data.HiddenConditions, "自部署の対応待ち")
+	}
+	if f.Mine {
+		data.HiddenConditions = append(data.HiddenConditions, "自分の担当案件")
+	}
+	if f.Consolidating {
+		data.HiddenConditions = append(data.HiddenConditions, "自部署が取りまとめる案件")
+	}
+	if f.SoonDays > 0 {
+		data.HiddenConditions = append(data.HiddenConditions, fmt.Sprintf("期限間近は%d日以内", f.SoonDays))
+	}
+	csvValues := caseFilterValues(f)
+	csvValues.Set("filtered", "1")
+	data.CSVURL = "/export/cases.csv?" + csvValues.Encode()
+	csvValues.Set("enc", "sjis")
+	data.CSVSJISURL = "/export/cases.csv?" + csvValues.Encode()
 	srv.render(w, r, "cases.html", "案件一覧", data)
 }
 
@@ -210,7 +240,7 @@ func (srv *Server) board(w http.ResponseWriter, r *http.Request) {
 		cols[i] = boardColumn{Status: st, Label: model.CaseStatusLabel(dir, st),
 			Cases: caseViews(user, found.Cases, nil), Total: found.Total, ListURL: caseListURL(f)}
 	}
-	srv.render(w, r, "board.html", "ボード", boardData{Direction: dir, Kind: kind, Columns: cols})
+	srv.render(w, r, "board.html", "状態別ボード", boardData{Direction: dir, Kind: kind, Columns: cols})
 }
 
 // --- Create case ---------------------------------------------------------
@@ -232,6 +262,7 @@ type newCaseData struct {
 	RecipientOptions []model.Organization
 	RecipientLabel   string
 	Error            string
+	Form             formValues
 }
 
 func (srv *Server) newCaseForm(w http.ResponseWriter, r *http.Request) {
@@ -287,11 +318,21 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	direction := model.DirectionForKind(kind)
-	title := strings.TrimSpace(r.FormValue("title"))
-	if title == "" {
+	// again re-renders the creation screen with the typing kept.
+	// status 0 keeps the 200 the form errors always carried.
+	again := func(status int, msg string) {
 		orgs, _ := srv.store.ListOrganizations()
 		users, _ := srv.store.ListUsers()
-		srv.render(w, r, "case_new.html", "案件を作成", makeNewCaseData(orgs, users, user, kind, "件名は必須です"))
+		if r.MultipartForm != nil && len(presentUploads(r.MultipartForm.File["template_files"])) > 0 {
+			msg += "。選んでいたファイルはブラウザの仕様で選択を戻せないため、選び直してください"
+		}
+		data := makeNewCaseData(orgs, users, user, kind, msg)
+		data.Form = postedForm(r)
+		srv.renderStatus(w, r, status, "case_new.html", "案件を作成", data)
+	}
+	title := strings.TrimSpace(r.FormValue("title"))
+	if title == "" {
+		again(0, "件名は必須です")
 		return
 	}
 
@@ -319,9 +360,7 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		}
 		q, defErr := parseQuestionFields(r, fmt.Sprintf("q%d", i))
 		if defErr != "" {
-			orgs, _ := srv.store.ListOrganizations()
-			users, _ := srv.store.ListUsers()
-			srv.render(w, r, "case_new.html", "案件を作成", makeNewCaseData(orgs, users, user, kind, fmt.Sprintf("調査項目%d：%s", i, defErr)))
+			again(0, fmt.Sprintf("調査項目%d：%s", i, defErr))
 			return
 		}
 		questions = append(questions, q)
@@ -335,15 +374,13 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if responseMethod != model.ResponseFile && responseMethod != model.ResponseForm {
-		fail(w, http.StatusBadRequest, "不正な回答方法です")
+		again(http.StatusBadRequest, "不正な回答方法です")
 		return
 	}
 	if responseMethod == model.ResponseFile {
 		questions = nil
 	} else if len(questions) == 0 {
-		orgs, _ := srv.store.ListOrganizations()
-		users, _ := srv.store.ListUsers()
-		srv.render(w, r, "case_new.html", "案件を作成", makeNewCaseData(orgs, users, user, kind, "画面入力の場合は調査項目を1つ以上入力してください"))
+		again(0, "画面入力の場合は調査項目を1つ以上入力してください")
 		return
 	}
 
@@ -359,9 +396,7 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		recipients = []int64{user.OrgID}
 	}
 	if err := srv.store.ValidateCaseParties(kind, senderOrg, user.OrgID, recipients, nil); err != nil {
-		orgs, _ := srv.store.ListOrganizations()
-		users, _ := srv.store.ListUsers()
-		srv.render(w, r, "case_new.html", "案件を作成", makeNewCaseData(orgs, users, user, kind, "案件種類に対して発出元・担当部署・宛先の組み合わせが正しくありません。有効な相手を1つ以上選んでください"))
+		again(0, "案件種類に対して発出元・担当部署・宛先の組み合わせが正しくありません。有効な相手を1つ以上選んでください")
 		return
 	}
 
@@ -391,12 +426,12 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		templateFiles = presentUploads(r.MultipartForm.File["template_files"])
 	}
 	if len(templateFiles) > maxUploadFilesPerRequest {
-		fail(w, http.StatusBadRequest, "案件作成時に添付できる様式・原本は10件までです。案件は作成されていません")
+		again(http.StatusBadRequest, "案件作成時に添付できる様式・原本は10件までです。案件は作成されていません")
 		return
 	}
 	for _, h := range templateFiles {
 		if err := validateUploadedFile(h); err != nil {
-			fail(w, http.StatusBadRequest,
+			again(http.StatusBadRequest,
 				fmt.Sprintf("様式・原本ファイル「%s」：%s。案件は作成されていません。ファイルを直してもう一度送信してください", h.Filename, err.Error()))
 			return
 		}
@@ -404,7 +439,7 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 
 	attachmentRefs, err := parseExternalReferences(r)
 	if err != nil {
-		fail(w, http.StatusBadRequest, err.Error()+"。案件は作成されていません")
+		again(http.StatusBadRequest, err.Error()+"。案件は作成されていません")
 		return
 	}
 	fileHandoff := r.FormValue("file_handoff")
@@ -415,16 +450,16 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !model.ValidFileHandoff(fileHandoff) {
-		fail(w, http.StatusBadRequest, "ファイルの受け渡し方針が不正です")
+		again(http.StatusBadRequest, "ファイルの受け渡し方針が不正です")
 		return
 	}
 	if !model.ValidClock(r.FormValue("deadline_time")) || !model.ValidClock(r.FormValue("internal_deadline_time")) ||
 		!model.ValidDate(r.FormValue("deadline")) || !model.ValidDate(r.FormValue("internal_deadline")) || !model.ValidDate(sentDate) {
-		fail(w, http.StatusBadRequest, "期限の日付・時刻が不正です")
+		again(http.StatusBadRequest, "期限の日付・時刻が不正です")
 		return
 	}
 	if !model.ValidCadence(r.FormValue("cadence")) {
-		fail(w, http.StatusBadRequest, "不正な定期区分です")
+		again(http.StatusBadRequest, "不正な定期区分です")
 		return
 	}
 	caseID, err := srv.store.CreateCaseAudited(store.NewCase{
@@ -654,6 +689,9 @@ type caseDetailData struct {
 	// (0026), kept separate because CanManageCase goes false on an
 	// archived case while retention controls must stay.
 	CanManageRetention bool
+	NextAction         *nextAction
+	StatusOptions      []statusOption
+	Form               formValues // empty; shared reference fields take one
 }
 
 func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
@@ -960,6 +998,8 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 			data.Attachments[i].CanDelete = false
 		}
 	}
+	data.StatusOptions = offeredCaseStatuses(c)
+	data.NextAction = buildNextAction(data)
 	srv.render(w, r, "case_detail.html", c.Title, data)
 }
 
@@ -1092,6 +1132,9 @@ func (srv *Server) updateCaseStatus(w http.ResponseWriter, r *http.Request) {
 	// case all need a stated reason — each is a place where the
 	// ledger would otherwise assert something nobody can check.
 	reason := strings.TrimSpace(r.FormValue("reason"))
+	if status == model.CaseCancelled && !confirmChecked(w, r, "再開できない中止・無効にする") {
+		return
+	}
 	var unresolved []string
 	if c.Status == model.CaseCancelled {
 		fail(w, http.StatusBadRequest, "中止・無効の案件は再開できません。必要な場合は複写または次回分として新しい案件を作ってください")
@@ -1200,6 +1243,11 @@ type answerData struct {
 	// NowLocal prefills a proxy received date/time.
 	Versions []model.FormSubmission
 	NowLocal string
+	// Posted facts kept on a re-render, so an error in one field
+	// does not discard the correction reason or the receipt.
+	CorrectionReason string
+	ReceivedAt       string
+	ReceivedMethod   string
 }
 
 // submissionEditable is model.SubmissionEditable: the one window
@@ -1375,6 +1423,16 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	user := currentUser(r)
+	data.CorrectionReason = r.FormValue("correction_reason")
+	data.ReceivedAt = r.FormValue("received_at")
+	data.ReceivedMethod = r.FormValue("received_method")
+	// again re-renders this form with every posted value, at the
+	// status the plain error used to carry.
+	again := func(status int, msg string) {
+		data.Answers = values
+		data.FormError = msg
+		srv.renderStatus(w, r, status, "answer.html", "回答入力", data)
+	}
 
 	if r.FormValue("action") == "draft" {
 		if err := srv.store.SaveDraftAnswers(data.Recipient.ID, values); err != nil {
@@ -1408,13 +1466,7 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 	if errs := validateAnswers(data.Questions, values); len(errs) > 0 {
 		data.Answers = values
 		data.Errors = errs
-		data.FormError = "入力内容に誤りがあります。赤字の項目を修正して、もう一度提出してください。（この内容を残したい場合は「下書き保存」を押してください）"
-		// render() would implicitly answer 200; send the 422
-		// status and content type first (render's own header set
-		// becomes a no-op once the header is written).
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		srv.render(w, r, "answer.html", "回答入力", data)
+		again(http.StatusUnprocessableEntity, "入力内容に誤りがあります。赤字の項目を修正して、もう一度提出してください。（この内容を残したい場合は「下書き保存」を押してください）")
 		return
 	}
 
@@ -1423,12 +1475,12 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 	if data.Proxy {
 		receivedAt, err := parseReceivedAt(r.FormValue("received_at"))
 		if err != nil || receivedAt.After(time.Now().Add(5*time.Minute)) {
-			fail(w, http.StatusBadRequest, "代理入力には、実際に受け取った日時（未来でないもの）が必要です")
+			again(http.StatusBadRequest, "代理入力には、実際に受け取った日時（未来でないもの）が必要です")
 			return
 		}
 		meta.ReceivedAt, meta.ReceivedMethod = receivedAt, r.FormValue("received_method")
 		if !model.ValidReceivedMethod(meta.ReceivedMethod) {
-			fail(w, http.StatusBadRequest, "代理入力には、受け取った手段（メール・共有フォルダ・紙など）が必要です")
+			again(http.StatusBadRequest, "代理入力には、受け取った手段（メール・共有フォルダ・紙など）が必要です")
 			return
 		}
 	}
@@ -1437,7 +1489,7 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 			Detail: answerAuditText(data, fmt.Sprintf("提出（第%d版）", v.Version))}
 	})
 	if errors.Is(err, store.ErrCorrectionReasonRequired) {
-		fail(w, http.StatusBadRequest, "2回目以降の提出には訂正理由が必要です（何を、なぜ直したか。版と一緒に残ります）")
+		again(http.StatusBadRequest, "2回目以降の提出には訂正理由が必要です（何を、なぜ直したか。版と一緒に残ります）")
 		return
 	}
 	if err != nil {

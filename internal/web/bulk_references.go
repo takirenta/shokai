@@ -24,6 +24,7 @@ type bulkReferenceData struct {
 	Columns   string
 	Token     string
 	Plan      store.BulkReferencePlan
+	Table     string // pasted table, kept for fixing on the preview
 	CaseUID   string // scoped entry from the quick-record jump
 	CaseTitle string
 	Prefill   string
@@ -61,12 +62,12 @@ func (srv *Server) bulkReferenceForm(w http.ResponseWriter, r *http.Request) {
 	srv.renderBulkReferences(w, r, d)
 }
 
-func (srv *Server) bulkReferencePreviewPage(w http.ResponseWriter, r *http.Request, data []byte, plan store.BulkReferencePlan, errMsg string) {
-	d := bulkReferenceData{Stage: "preview", Error: errMsg, Plan: plan}
+func (srv *Server) bulkReferencePreviewPage(w http.ResponseWriter, r *http.Request, data []byte, pasted string, plan store.BulkReferencePlan, errMsg string) {
+	d := bulkReferenceData{Stage: "preview", Error: errMsg, Plan: plan, Table: pasted}
 	if !plan.HasErrors() {
 		token, err := srv.imports.put(importPreview{
 			kind: "bulk_references", actorID: currentUser(r).ID, session: sessionID(r),
-			data: data, fingerprint: plan.Fingerprint()})
+			data: data, pasted: pasted, fingerprint: plan.Fingerprint()})
 		if err != nil {
 			fail(w, http.StatusInternalServerError, "プレビューの保存に失敗しました")
 			return
@@ -84,6 +85,7 @@ func (srv *Server) bulkReferencePreview(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var data []byte
+	pasted := ""
 	if r.MultipartForm != nil && len(r.MultipartForm.File["file"]) > 0 &&
 		r.MultipartForm.File["file"][0].Filename != "" {
 		f, _, err := r.FormFile("file")
@@ -98,7 +100,8 @@ func (srv *Server) bulkReferencePreview(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	} else {
-		data = []byte(r.FormValue("table"))
+		pasted = r.FormValue("table")
+		data = []byte(pasted)
 		if len(data) > maxImportFileBytes {
 			fail(w, http.StatusRequestEntityTooLarge, "貼り付けは2MBまでです。何も記録していません")
 			return
@@ -114,7 +117,7 @@ func (srv *Server) bulkReferencePreview(w http.ResponseWriter, r *http.Request) 
 		fail(w, http.StatusInternalServerError, "表の確認に失敗しました。何も記録していません")
 		return
 	}
-	srv.bulkReferencePreviewPage(w, r, data, plan, "")
+	srv.bulkReferencePreviewPage(w, r, data, pasted, plan, "")
 }
 
 // bulkReferenceApply handles POST /bulk-references/apply. The token
@@ -139,10 +142,10 @@ func (srv *Server) bulkReferenceApply(w http.ResponseWriter, r *http.Request) {
 	plan, err := srv.store.ApplyBulkReferences(preview.data, actor, preview.fingerprint)
 	switch {
 	case errors.Is(err, store.ErrImportStale):
-		srv.bulkReferencePreviewPage(w, r, preview.data, plan,
+		srv.bulkReferencePreviewPage(w, r, preview.data, preview.pasted, plan,
 			"プレビューのあとに案件や提出が変わりました。いまの状態で出し直したので、確認してから記録してください")
 	case errors.Is(err, store.ErrImportInvalid):
-		srv.bulkReferencePreviewPage(w, r, preview.data, plan,
+		srv.bulkReferencePreviewPage(w, r, preview.data, preview.pasted, plan,
 			"いまの状態では記録できません。エラーを確認してください。何も記録していません")
 	case err != nil:
 		fail(w, http.StatusInternalServerError, "一括記録に失敗しました。何も記録していません")

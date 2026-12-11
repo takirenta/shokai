@@ -100,7 +100,7 @@ func TestAttachmentHashMigration0023(t *testing.T) {
 }
 
 func TestAttachmentHashCheckAndBackup(t *testing.T) {
-	st := newTestStore(t)
+	st := newProductionTestStore(t) // check/backup subject: see testdb_test.go
 	f := newFixture(t, st, model.CaseSent)
 	writeStored(t, st, f.caseID, "hashed", "template-v1")
 	writeStored(t, st, f.caseID, "legacy", "old-template")
@@ -316,7 +316,7 @@ func TestDiskSpaceThresholds(t *testing.T) {
 }
 
 func TestCheckReportsDiskSpace(t *testing.T) {
-	st := newTestStore(t)
+	st := newProductionTestStore(t) // check subject: see testdb_test.go
 	t.Cleanup(func() {
 		diskSpaceOf = func(string) (int64, int64, bool) { return 100 << 30, 50 << 30, true }
 	})

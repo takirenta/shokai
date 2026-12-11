@@ -2,24 +2,26 @@
 <h1>案件一覧</h1>
 <p class="tabs">
   <a href="/dashboard">ダッシュボード</a>
-  <a href="/board">ボード表示</a>
+  <a href="/board">状態別ボード</a>
   {{if canWork .CurrentUser}}<a class="btn" href="/cases/new">＋ 案件を作成</a>{{end}}
 </p>
 
+{{if .Data.HiddenConditions}}<p class="card"><strong>ダッシュボードから引き継いだ条件：</strong>{{range $i, $c := .Data.HiddenConditions}}{{if $i}}、{{end}}{{$c}}{{end}}。この画面の欄には出ませんが、絞り込みに効いています。<a href="/cases">すべての条件を外す</a></p>{{end}}
 <form method="get" action="/cases" class="card">
   <strong>絞り込み</strong>
-  <label>区分</label>
-  <select name="kind">
+  <label for="filter-kind">区分</label>
+  <select id="filter-kind" name="kind">
     <option value="">すべて</option>
     <option value="internal" {{if eq .Data.Filter.Kind "internal"}}selected{{end}}>組織内照会</option>
     <option value="external_incoming" {{if eq .Data.Filter.Kind "external_incoming"}}selected{{end}}>外部からの受照会</option>
     <option value="external_outgoing" {{if eq .Data.Filter.Kind "external_outgoing"}}selected{{end}}>外部への発照会（記録）</option>
   </select>
-  <label>キーワード（空白区切りで、すべてに合う案件）</label>
-  <input type="text" name="q" data-case-search aria-keyshortcuts="/ Control+k" value="{{.Data.Filter.Query}}">
+  <label for="filter-q">キーワード（空白区切りで、すべてに合う案件）</label>
+  <input type="text" id="filter-q" name="q" data-case-search aria-keyshortcuts="/ Control+k" value="{{.Data.Filter.Query}}">
   <p class="muted">件名、UID（全部または一部）、文書・依頼番号、根拠・参考、説明、関係する部署・組織の名前（旧名も含みます）、自分が見られるファイル名を探します。提出ファイル名は取りまとめ部署と提出した部署だけ、コメントや質疑の本文は探しません。</p>
-  <label>ステータス</label>
-  <select name="status">
+  <details{{if .Data.DetailedOpen}} open{{end}}><summary>詳しい条件（ステータス・担当者・期限・部署・期間）</summary>
+  <label for="filter-status">ステータス</label>
+  <select id="filter-status" name="status">
     <option value="" {{if eq .Data.Filter.Status ""}}selected{{end}}>すべて</option>
     <optgroup label="発照会">
       {{range .Data.OutgoingStatuses}}<option value="{{.Value}}" {{if eq $.Data.Filter.Status .Value}}selected{{end}}>{{.Label}}</option>{{end}}
@@ -28,39 +30,40 @@
       {{range .Data.IncomingStatuses}}<option value="{{.Value}}" {{if eq $.Data.Filter.Status .Value}}selected{{end}}>{{.Label}}</option>{{end}}
     </optgroup>
   </select>
-  <label>担当者</label>
-  <select name="owner">
+  <label for="filter-owner">担当者</label>
+  <select id="filter-owner" name="owner">
     <option value="" {{if eq .Data.Filter.OwnerUserID 0}}selected{{end}}>すべて</option>
     {{range .Users}}<option value="{{.ID}}" {{if eq $.Data.Filter.OwnerUserID .ID}}selected{{end}}>{{.Name}}</option>{{end}}
   </select>
-  <label>期限</label>
-  <select name="deadline">
+  <label for="filter-deadline">期限</label>
+  <select id="filter-deadline" name="deadline">
     <option value="" {{if eq .Data.Filter.Deadline ""}}selected{{end}}>すべて</option>
     <option value="overdue" {{if eq .Data.Filter.Deadline "overdue"}}selected{{end}}>期限超過のみ</option>
     <option value="soon" {{if eq .Data.Filter.Deadline "soon"}}selected{{end}}>期限間近のみ</option>
   </select>
-  <label>取りまとめ部署</label>
-  <select name="owner_org">
+  <label for="filter-owner-org">取りまとめ部署</label>
+  <select id="filter-owner-org" name="owner_org">
     <option value="" {{if eq .Data.Filter.OwnerOrgID 0}}selected{{end}}>すべて</option>
     {{range .Data.InternalUnits}}<option value="{{.ID}}" {{if eq $.Data.Filter.OwnerOrgID .ID}}selected{{end}}>{{.DisplayName}}{{if not .Active}}（廃止）{{end}}</option>{{end}}
   </select>
-  <label>担当先</label>
-  <select name="recipient_org">
+  <label for="filter-recipient-org">担当先</label>
+  <select id="filter-recipient-org" name="recipient_org">
     <option value="" {{if eq .Data.Filter.RecipientOrgID 0}}selected{{end}}>すべて</option>
     {{range .Data.Organizations}}<option value="{{.ID}}" {{if eq $.Data.Filter.RecipientOrgID .ID}}selected{{end}}>{{.DisplayName}}{{if not .Active}}（廃止）{{end}}</option>{{end}}
   </select>
-  <label>期限の期間（作成日ではありません。外部からの受照会で組織内期限がある案件は組織内期限）</label>
-  <input type="date" name="from" value="{{.Data.Filter.DeadlineFrom}}"> から
-  <input type="date" name="to" value="{{.Data.Filter.DeadlineTo}}"> まで
+  <label for="filter-from">期限の期間（作成日ではありません。外部からの受照会で組織内期限がある案件は組織内期限）</label>
+  <input id="filter-from" type="date" name="from" aria-label="期限の期間の初め" value="{{.Data.Filter.DeadlineFrom}}"> から
+  <input type="date" name="to" aria-label="期限の期間の終わり" value="{{.Data.Filter.DeadlineTo}}"> まで
   <label><input type="checkbox" name="undated" value="1" {{if .Data.Filter.IncludeUndated}}checked{{end}}> 期間を指定したとき、期限のない案件も含む</label>
   <label><input type="checkbox" name="open" value="1" {{if .Data.Filter.OpenOnly}}checked{{end}}> 終了していない案件だけ（下書きを含み、締切・完了／提出済／中止・無効を除く）</label>
-  <label>アーカイブ</label>
-  <select name="archived">
+  <label for="filter-archived">アーカイブ</label>
+  <select id="filter-archived" name="archived">
     <option value="" {{if eq .Data.Filter.Archived ""}}selected{{end}}>通常（アーカイブ済みを除く）</option>
     <option value="only" {{if eq .Data.Filter.Archived "only"}}selected{{end}}>アーカイブ済みだけ</option>
     <option value="all" {{if eq .Data.Filter.Archived "all"}}selected{{end}}>すべて（アーカイブ済みを含む）</option>
   </select>
   <label><input type="checkbox" name="review" value="1" {{if .Data.Filter.Review}}checked{{end}}> 確認待ち・承認手続き中のみ</label>
+  </details>
   {{if .Data.Filter.Direction}}<input type="hidden" name="direction" value="{{.Data.Filter.Direction}}">{{end}}
   {{if .Data.Filter.Waiting}}<input type="hidden" name="waiting" value="1">{{end}}
   {{if .Data.Filter.Mine}}<input type="hidden" name="mine" value="1">{{end}}
@@ -85,10 +88,13 @@
       {{if .Shared}}<span class="badge">部署共有</span>{{else}}<span class="badge">個人用</span>{{end}}
       <span class="muted">{{.OwnerName}}</span>
       {{if eq .UserID $.Data.CurrentUserID}}
-      <form class="inline-form" method="post" action="/filters/{{.ID}}/delete">
+      <details><summary class="muted">削除する</summary>
+      <form method="post" action="/filters/{{.ID}}/delete">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <button class="btn sub small" type="submit">削除</button>
-      </form>
+        <input type="hidden" name="confirm_required" value="1">
+        <label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> 「{{.Name}}」を削除します</label>
+        <button class="btn sub small" type="submit" aria-label="保存済みフィルタ{{.Name}}を削除">削除</button>
+      </form></details>
       {{end}}
     </li>
     {{end}}
@@ -113,8 +119,8 @@
   {{if .Data.Filter.Mine}}<input type="hidden" name="mine" value="1">{{end}}
   {{if .Data.Filter.Consolidating}}<input type="hidden" name="consolidating" value="1">{{end}}
   {{if .Data.Filter.SoonDays}}<input type="hidden" name="days" value="{{.Data.Filter.SoonDays}}">{{end}}
-    <label>現在の条件を保存</label>
-    <input type="text" name="name" placeholder="フィルタ名（例：今週期限の未回答）">
+    <label for="filter-name">現在の条件を保存</label>
+    <input id="filter-name" type="text" name="name" aria-label="フィルタ名（例：今週期限の未回答）" placeholder="フィルタ名（例：今週期限の未回答）">
     <label><input type="checkbox" name="shared" value="1"> 部署内で共有する</label>
     <p><button class="btn sub" type="submit">この条件を保存</button></p>
   </form>
@@ -122,16 +128,16 @@
 
 <p class="tabs">
   <span class="muted">エクスポート：</span>
-  <a href="/export/cases.csv{{if .Data.Direction}}?direction={{.Data.Direction}}{{end}}">案件一覧CSV</a>
-  <a href="/export/cases.csv?enc=sjis{{if .Data.Direction}}&direction={{.Data.Direction}}{{end}}">案件一覧CSV（Shift_JIS）</a>
-  <a href="/export/all.json">全データJSON</a>
+  <a href="{{.Data.CSVURL}}">いまの絞り込みの案件一覧CSV</a>
+  <a href="{{.Data.CSVSJISURL}}">いまの絞り込みの案件一覧CSV（Shift_JIS）</a>
+  <a href="/export/all.json">全データJSON（絞り込みは効きません）</a>
 </p>
 {{template "casePaging" .Data.Paging}}
 <table>
-  <tr>
-    <th>区分</th><th>UID</th><th>件名</th><th>文書・依頼番号</th><th>発出元</th><th>期限</th>
-    <th>ステータス</th><th>回答進捗</th><th>担当</th><th>操作</th>
-  </tr>
+  <thead><tr>
+    <th scope="col">区分</th><th scope="col">UID</th><th scope="col">件名</th><th scope="col">文書・依頼番号</th><th scope="col">発出元</th><th scope="col">期限</th>
+    <th scope="col">ステータス</th><th scope="col">回答進捗</th><th scope="col">担当</th><th scope="col">操作</th>
+  </tr></thead>
   {{range .Data.Cases}}
   <tr>
     <td><span class="badge">{{.KindLabel}}</span> <span class="badge">{{.ResponseMethodLabel}}</span></td>
@@ -139,7 +145,7 @@
     <td><a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a>{{if .IsPeriodic}} <span class="badge">定期・{{.CadenceLabel}}</span>{{end}}{{if .IsArchived}} <span class="badge">アーカイブ済み</span>{{end}}{{if .HasHold}} <span class="badge returned">{{.HoldLabel}}</span>{{end}}</td>
     <td>{{if .DocNumber}}{{.DocNumber}}{{else}}－{{end}}</td>
     <td>{{.SenderOrgName}}<br><span class="muted">取りまとめ：{{.OwnerOrgName}}</span></td>
-    <td>{{if .InternalDeadline}}組織内 {{.InternalDeadlineText}}<br>{{end}}{{if .Deadline}}{{.DeadlineText}}{{else}}－{{end}}</td>
+    <td>{{if .InternalDeadline}}組織内 {{withWeekday .InternalDeadlineText}}<br>{{end}}{{if .Deadline}}{{withWeekday .DeadlineText}}{{else}}－{{end}}</td>
     <td><span class="badge">{{caseLabel .Case}}</span></td>
     <td>
       {{if .RecipientTotal}}
@@ -152,13 +158,13 @@
       {{if .Duplicable}}
       <form method="post" action="/cases/{{.ID}}/duplicate" class="inline-form">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <button class="btn small sub" type="submit">複写</button>
+        <button class="btn small sub" type="submit" aria-label="「{{.Title}}」を複写">複写</button>
       </form>
       {{end}}
     </td>
   </tr>
   {{else}}
-  <tr><td colspan="10">条件に合う案件はありません。</td></tr>
+  <tr><td colspan="10">条件に合う案件はありません。<a href="/cases">条件をすべて外す</a>{{if canWork $.CurrentUser}}か、<a href="/cases/new">案件を作成</a>{{end}}してください。</td></tr>
   {{end}}
 </table>
 {{template "casePaging" .Data.Paging}}

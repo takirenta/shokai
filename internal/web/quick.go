@@ -137,9 +137,22 @@ func quickDestination(c model.Case, recipients []model.Recipient, user model.Use
 	return detail
 }
 
+type quickData struct {
+	Query string
+	Error string
+}
+
 // quickForm serves GET /quick.
 func (srv *Server) quickForm(w http.ResponseWriter, r *http.Request) {
-	srv.render(w, r, "quick.html", "クイック記録", nil)
+	srv.render(w, r, "quick.html", "クイック記録", quickData{})
+}
+
+// quickAgain re-renders the paste box with the pasted text still in
+// it, at the same status the plain error carried. Malformed,
+// nonexistent and invisible keep the same words.
+func (srv *Server) quickAgain(w http.ResponseWriter, r *http.Request, q string) {
+	srv.renderStatus(w, r, http.StatusNotFound, "quick.html", "クイック記録",
+		quickData{Query: q, Error: quickNotFound})
 }
 
 // quickJump handles POST /quick.
@@ -148,9 +161,10 @@ func (srv *Server) quickJump(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, quickNotFound)
 		return
 	}
-	caseID, recipientID, uid, ok := parseQuickInput(r.FormValue("q"))
+	q := r.FormValue("q")
+	caseID, recipientID, uid, ok := parseQuickInput(q)
 	if !ok {
-		fail(w, http.StatusNotFound, quickNotFound)
+		srv.quickAgain(w, r, q)
 		return
 	}
 	user := currentUser(r)
@@ -162,7 +176,7 @@ func (srv *Server) quickJump(w http.ResponseWriter, r *http.Request) {
 		c, err = srv.store.GetCaseVisible(caseID, user.OrgID, user.ID)
 	}
 	if err != nil {
-		fail(w, http.StatusNotFound, quickNotFound)
+		srv.quickAgain(w, r, q)
 		return
 	}
 	recipients, err := srv.store.ListRecipients(c.ID)

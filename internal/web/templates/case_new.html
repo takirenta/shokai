@@ -1,36 +1,37 @@
 {{define "content"}}
+{{$f := .Data.Form}}
 <h1>案件を作成</h1>
 <p class="muted">年間の照会一覧のような表が既にある場合は、<a href="/bulk-cases">表から下書きをまとめて作成</a>できます（組織内照会と外部への発照会、ファイル提出のみ。発出はしません）。</p>
-{{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
+{{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
 <form data-primary-form method="post" action="/cases" enctype="multipart/form-data">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <div class="card">
-    <label>案件の種類</label>
+    <p style="font-weight:bold; margin:14px 0 4px; font-size:14px">案件の種類</p>
     <p><a class="btn sub small" href="/cases/new?kind=internal">組織内照会</a> <a class="btn sub small" href="/cases/new?kind=external_incoming">外部からの受照会</a> <a class="btn sub small" href="/cases/new?kind=external_outgoing">外部への発照会（記録）</a></p>
     <input type="hidden" name="kind" value="{{.Data.Kind}}">
     {{if eq .Data.Kind "internal"}}<p><strong>組織内照会</strong>：自組織の部署（部門・課・チーム・支店・拠点など）へ出し、担当部署の担当者がShokaiで回答します。</p>{{end}}
     {{if eq .Data.Kind "external_incoming"}}<p><strong>外部からの受照会</strong>：外部組織からの照会を登録し、複数の部署（部門・課・チーム・支店・拠点など）で分担します。あなたの部署が取りまとめます。</p>{{end}}
     {{if eq .Data.Kind "external_outgoing"}}<p><strong>外部への発照会（記録）</strong>：外部組織はログインしません。発出・催促・受領を記録し、返ってきた回答は担当者が代理入力できます。</p>{{end}}
 
-    <label>回答方法</label>
-    <label style="font-weight:normal"><input type="radio" name="response_method" value="file" checked> 既存様式のファイル提出（標準）</label>
+    <p style="font-weight:bold; margin:14px 0 4px; font-size:14px">回答方法</p>
+    <label style="font-weight:normal"><input type="radio" name="response_method" value="file"{{if ne ($f.Get "response_method") "form"}} checked{{end}}> 既存様式のファイル提出（標準）</label>
     <p class="muted">Excel等で作り、決裁・承認システム、メール、共有フォルダ、国・相手先システムなど実際の既存経路で受け渡します。Shokaiは台帳として提出を記録します。</p>
-    <label>ファイルの受け渡し</label>
-    <label style="font-weight:normal"><input type="radio" name="file_handoff" value="reference" checked> 既存経路で受け渡し、参照を記録（標準。提出・最終提出の実体はShokaiに置きません）</label>
-    <label style="font-weight:normal"><input type="radio" name="file_handoff" value="upload"> Shokaiへ実体も置ける（例外。適当な既存経路がない場合。外部参照も記録できます）</label>
-    <label style="font-weight:normal"><input type="radio" name="response_method" value="form"> 画面入力（任意。少ない定型数値・自動集計向け）</label>
+    <p style="font-weight:bold; margin:14px 0 4px; font-size:14px">ファイルの受け渡し</p>
+    <label style="font-weight:normal"><input type="radio" name="file_handoff" value="reference"{{if ne ($f.Get "file_handoff") "upload"}} checked{{end}}> 既存経路で受け渡し、参照を記録（標準。提出・最終提出の実体はShokaiに置きません）</label>
+    <label style="font-weight:normal"><input type="radio" name="file_handoff" value="upload"{{if eq ($f.Get "file_handoff") "upload"}} checked{{end}}> Shokaiへ実体も置ける（例外。適当な既存経路がない場合。外部参照も記録できます）</label>
+    <label style="font-weight:normal"><input type="radio" name="response_method" value="form"{{if eq ($f.Get "response_method") "form"}} checked{{end}}> 画面入力（任意。少ない定型数値・自動集計向け）</label>
     <p class="muted">項目が少なく、毎回同じ数値を自動集計したい場合だけ選びます。最終提出ファイルがある場合は上の受け渡し方針が適用されます。</p>
 
-    <label>件名 *</label>
-    <input type="text" name="title" required>
+    <label for="case-title">件名（必須）</label>
+    <input id="case-title" type="text" name="title" value="{{$f.Get "title"}}" required>
 
-    <label>{{if eq .Data.Kind "external_incoming"}}外部への提出期限{{else}}回答期限{{end}}</label>
-    <input type="date" name="deadline"> <input type="time" name="deadline_time" aria-label="期限の時刻（任意）"> <span class="muted">時刻は任意（空欄＝時刻の定めなし）</span>
-    {{if eq .Data.Kind "external_incoming"}}<label>内部期限（各部署から取りまとめる期限）</label><input type="date" name="internal_deadline"> <input type="time" name="internal_deadline_time" aria-label="内部期限の時刻（任意）">{{end}}
+    <label for="case-deadline">{{if eq .Data.Kind "external_incoming"}}外部への提出期限{{else}}回答期限{{end}}</label>
+    <input id="case-deadline" type="date" name="deadline" value="{{$f.Get "deadline"}}"> <input type="time" name="deadline_time" value="{{$f.Get "deadline_time"}}" aria-label="期限の時刻（任意）"> <span class="muted">時刻は任意（空欄＝時刻の定めなし）</span>
+    {{if eq .Data.Kind "external_incoming"}}<label for="case-internal-deadline">内部期限（各部署から取りまとめる期限）</label><input id="case-internal-deadline" type="date" name="internal_deadline" value="{{$f.Get "internal_deadline"}}"> <input type="time" name="internal_deadline_time" value="{{$f.Get "internal_deadline_time"}}" aria-label="内部期限の時刻（任意）">{{end}}
 
     {{if eq .Data.Kind "external_incoming"}}
-    <label>発出元の外部組織</label>
-    <select name="sender_org_id">{{range .Data.ExternalOrgs}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+    <label for="case-sender">発出元の外部組織</label>
+    <select id="case-sender" name="sender_org_id">{{range .Data.ExternalOrgs}}<option value="{{.ID}}"{{if eq ($f.Get "sender_org_id") (printf "%d" .ID)}} selected{{end}}>{{.Name}}</option>{{end}}</select>
     {{end}}
 
     <fieldset data-recipient-picker data-no-shortcuts>
@@ -42,112 +43,118 @@
         <span class="muted" data-recipient-count aria-live="polite"></span>
       </div>
       <div class="recipient-list" data-recipient-list>
-      {{range .Data.RecipientOptions}}<div data-recipient-item data-search-text="{{.DisplayName}} {{.Code}}"><label><input type="checkbox" name="recipient_org_id" value="{{.ID}}"> {{.DisplayName}} <span class="muted">{{.Code}}</span></label></div>{{else}}<p class="muted">選べる宛先がありません。管理者に部署・外部組織の登録を依頼してください。</p>{{end}}
+      {{range .Data.RecipientOptions}}<div data-recipient-item data-search-text="{{.DisplayName}} {{.Code}}"><label><input type="checkbox" name="recipient_org_id" value="{{.ID}}"{{if $f.Has "recipient_org_id" (printf "%d" .ID)}} checked{{end}}> {{.DisplayName}} <span class="muted">{{.Code}}</span></label></div>{{else}}<p class="muted">選べる宛先がありません。管理者に部署・外部組織の登録を依頼してください。</p>{{end}}
       </div>
     </fieldset>
 
-    <label>様式・原本・参考資料の種類（下の参照・保存ファイルすべてに適用）</label>
-    <select name="attachment_kind">
-      <option value="template" selected>様式（現行様式）</option>
-      <option value="original">原本（依頼文書など）</option>
-      <option value="reference">参考資料</option>
+    <label for="attachment-kind">様式・原本・参考資料の種類（下の参照・保存ファイルすべてに適用）</label>
+    <select id="attachment-kind" name="attachment_kind">
+      <option value="template"{{if eq ($f.Or "attachment_kind" "template") "template"}} selected{{end}}>様式（現行様式）</option>
+      <option value="original"{{if eq ($f.Or "attachment_kind" "template") "original"}} selected{{end}}>原本（依頼文書など）</option>
+      <option value="reference"{{if eq ($f.Or "attachment_kind" "template") "reference"}} selected{{end}}>参考資料</option>
     </select>
     <h3>既存の保管先への参照（任意）</h3>
     <p class="muted">様式・原本が決裁システムや共有フォルダ等にある場合は、実体を複製せず文書番号・保存先・申告ハッシュを記録します。</p>
-    {{template "referenceRows" (rowNumbers 2)}}
+    {{template "referenceRows" (referenceRowsData "case-new" 2 $f)}}
     <h3>実体をShokaiへ置く（任意）</h3>
-    <label>様式・原本・参考資料（複数可、10件まで、各20MBまで）</label>
-    <input type="file" name="template_files" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.csv,.png,.jpg,.jpeg,.gif">
+    <label for="template-files">様式・原本・参考資料（複数可、10件まで、各20MBまで）</label>
+    <input id="template-files" type="file" name="template_files" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.csv,.png,.jpg,.jpeg,.gif">
     <p class="muted">既存の保管先を参照できない場合に使います。種類が混ざっている場合は、作成後に案件ページで直せます。登録できないファイルや不正な参照がある場合は、案件を作らずに知らせます。</p>
 
-    <label>依頼文・説明</label>
-    <textarea name="description"></textarea>
+    <label for="case-description">依頼文・説明</label>
+    <textarea id="case-description" name="description">{{$f.Get "description"}}</textarea>
     <p class="muted">案件ページと、コピー用連絡文にそのまま入ります。</p>
   </div>
 
-  <div id="question-builder" hidden><h2>調査項目</h2>
+  <div id="question-builder"{{if ne ($f.Get "response_method") "form"}} hidden{{end}}><h2>調査項目</h2>
   <div class="card">
     <!-- 5 rows of question inputs; empty rows are ignored. -->
-    <div id="questions"></div>
+    {{range $i := rowNumbers 5}}
+    <div class="question-row">
+      <label for="q{{$i}}-label">項目{{$i}}：項目名</label>
+      <input id="q{{$i}}-label" type="text" name="q{{$i}}_label" value="{{$f.Q $i "label"}}">
+      <label for="q{{$i}}-type">形式</label>
+      <select id="q{{$i}}-type" name="q{{$i}}_type">
+        <option value="text"{{if eq ($f.Q $i "type") "text"}} selected{{end}}>短文</option>
+        <option value="number"{{if eq ($f.Q $i "type") "number"}} selected{{end}}>数値</option>
+        <option value="amount"{{if eq ($f.Q $i "type") "amount"}} selected{{end}}>金額</option>
+        <option value="select"{{if eq ($f.Q $i "type") "select"}} selected{{end}}>単一選択</option>
+        <option value="select_multi"{{if eq ($f.Q $i "type") "select_multi"}} selected{{end}}>複数選択</option>
+        <option value="date"{{if eq ($f.Q $i "type") "date"}} selected{{end}}>日付</option>
+        <option value="free"{{if eq ($f.Q $i "type") "free"}} selected{{end}}>自由記述</option>
+      </select>
+      <label for="q{{$i}}-options">選択肢（形式が「単一選択」「複数選択」の場合のみ、1行に1つ）</label>
+      <textarea id="q{{$i}}-options" name="q{{$i}}_options" style="min-height:54px">{{$f.Q $i "options"}}</textarea>
+      <label style="font-weight:normal"><input type="checkbox" name="q{{$i}}_required" value="1"{{if $f.Q $i "required"}} checked{{end}}> 必須</label>
+      <label for="q{{$i}}-section">セクション（見出し）</label>
+      <input id="q{{$i}}-section" type="text" name="q{{$i}}_section" value="{{$f.Q $i "section"}}">
+      <label for="q{{$i}}-help">補足説明（記入要領）</label>
+      <input id="q{{$i}}-help" type="text" name="q{{$i}}_help" value="{{$f.Q $i "help"}}">
+      <label for="q{{$i}}-example">記入例</label>
+      <input id="q{{$i}}-example" type="text" name="q{{$i}}_example" value="{{$f.Q $i "example"}}">
+      <label for="q{{$i}}-unit">単位（数値のみ）</label>
+      <input id="q{{$i}}-unit" type="text" name="q{{$i}}_unit" value="{{$f.Q $i "unit"}}">
+      <label for="q{{$i}}-decimals">小数桁数（数値のみ。空欄＝制限なし、0＝整数のみ）</label>
+      <input id="q{{$i}}-decimals" type="number" name="q{{$i}}_decimals" min="0" max="10" value="{{$f.Q $i "decimals"}}">
+      <label for="q{{$i}}-min">入力値の範囲（数値・金額のみ。下限）</label>
+      <input id="q{{$i}}-min" type="text" name="q{{$i}}_min" value="{{$f.Q $i "min"}}">
+      <label for="q{{$i}}-max">入力値の範囲（数値・金額のみ。上限）</label>
+      <input id="q{{$i}}-max" type="text" name="q{{$i}}_max" value="{{$f.Q $i "max"}}">
+    </div>
+    {{end}}
     <p class="muted">項目名を入力した行だけが登録されます。選択肢は1行に1つずつ入力してください。</p>
   </div></div>
 
   <div class="card">
-    <details data-optional-fields>
+    <details data-optional-fields{{if $f.Present}} open{{end}}>
       <summary>任意項目（根拠・番号・発出日・担当者・承認者・定期照会）</summary>
-      <label>根拠・参考（任意。規程・契約・依頼文書・法令など）</label>
-      <input type="text" name="basis">
+      <label for="case-basis">根拠・参考（任意。規程・契約・依頼文書・法令など）</label>
+      <input id="case-basis" type="text" name="basis" value="{{$f.Get "basis"}}">
 
-      <label>文書・依頼番号（任意）</label>
-      <input type="text" name="doc_number">
+      <label for="case-doc-number">文書・依頼番号（任意）</label>
+      <input id="case-doc-number" type="text" name="doc_number" value="{{$f.Get "doc_number"}}">
 
-      <label>発出日（受照会の場合は発出元の発出日。発照会で未入力のまま発出する場合は当日が記録されます）</label>
-      <input type="date" name="sent_date">
+      <label for="case-sent-date">発出日（受照会の場合は発出元の発出日。発照会で未入力のまま発出する場合は当日が記録されます）</label>
+      <input id="case-sent-date" type="date" name="sent_date" value="{{$f.Get "sent_date"}}">
 
-      <label>担当者</label>
-      <select name="owner_user_id">
-        {{range .Data.OrgUsers}}<option value="{{.ID}}" {{if eq .ID $.CurrentUser.ID}}selected{{end}}>{{.Name}}</option>{{end}}
+      <label for="case-owner">担当者</label>
+      <select id="case-owner" name="owner_user_id">
+        {{range .Data.OrgUsers}}<option value="{{.ID}}" {{if eq ($f.Or "owner_user_id" (printf "%d" $.CurrentUser.ID)) (printf "%d" .ID)}}selected{{end}}>{{.Name}}</option>{{end}}
       </select>
 
-      <label>承認者（記録のみ）</label>
-      <select name="approver_user_id">
+      <label for="case-approver">承認者（記録のみ）</label>
+      <select id="case-approver" name="approver_user_id">
         <option value="">（未設定）</option>
-        {{range .Data.OrgUsers}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+        {{range .Data.OrgUsers}}<option value="{{.ID}}"{{if eq ($f.Get "approver_user_id") (printf "%d" .ID)}} selected{{end}}>{{.Name}}</option>{{end}}
       </select>
       <p class="muted">承認手続きは既存の仕組みで行ってください。Shokaiは承認の経路や順序を持たず、名前を記録するだけです。</p>
 
-      <label>定期照会</label>
-      <select name="cadence">
-        <option value="">単発</option>
-        <option value="monthly">月次</option>
-        <option value="quarterly">四半期</option>
-        <option value="annual">年次</option>
+      <label for="case-cadence">定期照会</label>
+      <select id="case-cadence" name="cadence">
+        <option value=""{{if eq ($f.Get "cadence") ""}} selected{{end}}>単発</option>
+        <option value="monthly"{{if eq ($f.Get "cadence") "monthly"}} selected{{end}}>月次</option>
+        <option value="quarterly"{{if eq ($f.Get "cadence") "quarterly"}} selected{{end}}>四半期</option>
+        <option value="annual"{{if eq ($f.Get "cadence") "annual"}} selected{{end}}>年次</option>
       </select>
       <p class="muted">次回分は自動では作られません。時期が近づくとダッシュボードに表示され、担当者が作成します。</p>
     </details>
 
-    {{if ne .Data.Kind "external_incoming"}}<label style="font-weight:normal"><input type="checkbox" name="as_draft" value="1"> 下書きとして保存する（まだ発出しません）</label>{{end}}
-    <p><button class="btn" data-primary-submit type="submit">作成する</button></p>
+    {{if eq .Data.Kind "external_incoming"}}
+    <p class="muted">登録すると、担当部署に見える受付済みの案件になります。外部への連絡は既存の経路で行ってください。</p>
+    <p><button class="btn" data-primary-submit type="submit">登録する</button></p>
+    {{else}}
+    <p class="muted">下書きは担当先に見えません。{{if eq .Data.Kind "internal"}}発出すると担当部署に見えるようになり、組織内の担当者に通知します。{{else}}外部組織はログインしないので、発出は記録だけです。相手への連絡は既存のメール・文書で行ってください。{{end}}</p>
+    <p><button class="btn sub" type="submit" name="as_draft" value="1">下書きとして作成する</button>
+    <button class="btn" data-primary-submit type="submit">{{if eq .Data.Kind "internal"}}作成して発出する（担当部署に通知します）{{else}}作成して発出済みとして記録する{{end}}</button></p>
+    {{end}}
   </div>
 </form>
 
 <script>
-// Plain DOM scripting (no framework): build 5 question rows, toggle
-// the question builder by response method, and run the recipient
+// Plain DOM scripting (no framework): toggle the question
+// builder by response method, and run the recipient
 // picker. Without JavaScript the checkboxes are all simply there.
 (function () {
-  var types = [["text","短文"],["number","数値"],["amount","金額"],["select","単一選択"],["select_multi","複数選択"],["date","日付"],["free","自由記述"]];
-  var wrap = document.getElementById("questions");
-  for (var i = 1; i <= 5; i++) {
-    var div = document.createElement("div");
-    div.className = "question-row";
-    var opts = types.map(function (t) {
-      return '<option value="' + t[0] + '">' + t[1] + "</option>";
-    }).join("");
-    div.innerHTML =
-      "<label>項目" + i + "：項目名</label>" +
-      '<input type="text" name="q' + i + '_label">' +
-      "<label>形式</label>" +
-      '<select name="q' + i + '_type">' + opts + "</select>" +
-      "<label>選択肢（形式が「単一選択」「複数選択」の場合のみ、1行に1つ）</label>" +
-      '<textarea name="q' + i + '_options" style="min-height:54px"></textarea>' +
-      '<label style="font-weight:normal"><input type="checkbox" name="q' + i + '_required" value="1"> 必須</label>' +
-      "<label>セクション（見出し）</label>" +
-      '<input type="text" name="q' + i + '_section">' +
-      "<label>補足説明（記入要領）</label>" +
-      '<input type="text" name="q' + i + '_help">' +
-      "<label>記入例</label>" +
-      '<input type="text" name="q' + i + '_example">' +
-      "<label>単位（数値のみ）</label>" +
-      '<input type="text" name="q' + i + '_unit">' +
-      "<label>小数桁数（数値のみ。空欄＝制限なし、0＝整数のみ）</label>" +
-      '<input type="number" name="q' + i + '_decimals" min="0" max="10">' +
-      "<label>入力値の範囲（数値・金額のみ。下限）</label>" +
-      '<input type="text" name="q' + i + '_min">' +
-      "<label>入力値の範囲（数値・金額のみ。上限）</label>" +
-      '<input type="text" name="q' + i + '_max">';
-    wrap.appendChild(div);
-  }
   function toggle(){document.getElementById("question-builder").hidden=document.querySelector('input[name="response_method"]:checked').value!=="form";}
   document.querySelectorAll('input[name="response_method"]').forEach(function(x){x.addEventListener("change",toggle);}); toggle();
 

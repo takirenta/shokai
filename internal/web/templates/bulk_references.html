@@ -1,7 +1,7 @@
 {{define "content"}}
 {{$d := .Data}}
 <h1>既存経路の提出参照を一括記録</h1>
-{{if $d.Error}}<p class="error">{{$d.Error}}</p>{{end}}
+{{if $d.Error}}<p class="error" role="alert">{{$d.Error}}</p>{{end}}
 
 {{if eq $d.Stage "upload"}}
 {{if $d.CaseUID}}<p>案件：<span class="uid">{{$d.CaseUID}}</span> {{$d.CaseTitle}}（他の取りまとめ案件の行も同じ表に入れられます）</p>{{end}}
@@ -10,7 +10,7 @@
 <p>見出しはこの列ちょうど（順番は自由）：</p>
 <p><code>{{$d.Columns}}</code></p>
 <table>
-<tr><th>列</th><th>内容</th></tr>
+<thead><tr><th scope="col">列</th><th scope="col">内容</th></tr></thead>
 <tr><td><code>case_uid</code></td><td>案件のUID全体（例 <span class="uid">SHK-000123</span>、<span class="uid">SHK-P42-000123</span>）。件名のUIDがそのまま使えます</td></tr>
 <tr><td><code>unit_code</code></td><td>担当先の部署・外部組織コード（完全一致）</td></tr>
 <tr><td><code>route</code></td><td>ファイルの経路・保管先：<code>approval_system</code>（決裁・承認システム）／<code>email</code>（メール）／<code>shared_folder</code>（共有フォルダ・ストレージ）／<code>national_system</code>（国・相手先システム）／<code>other</code>（その他）。日本語表示でも可</td></tr>
@@ -50,11 +50,11 @@
 {{if or (eq $d.Stage "preview") (eq $d.Stage "result")}}
 {{$p := $d.Plan}}
 <p>{{$p.Delimiter}}／{{$p.Encoding}}／{{len $p.Rows}}行／新規の受領 {{$p.Count "new"}}件・記録済み {{$p.Count "already"}}件</p>
-{{range $p.FileErrors}}<p class="error">{{.}}</p>{{end}}
+{{range $p.FileErrors}}<p class="error" role="alert">{{.}}</p>{{end}}
 {{if $p.Groups}}
 <h2>{{if eq $d.Stage "result"}}記録した受領{{else}}受領ごとの版{{end}}</h2>
 <table>
-<tr><th>扱い</th><th>案件</th><th>担当先</th><th>受領（日本時間）</th><th>行</th><th>版</th><th>引き継ぎ</th></tr>
+<thead><tr><th scope="col">扱い</th><th scope="col">案件</th><th scope="col">担当先</th><th scope="col">受領（日本時間）</th><th scope="col">行</th><th scope="col">版</th><th scope="col">引き継ぎ</th></tr></thead>
 {{range $p.Groups}}<tr>
 <td>{{.ActionLabel}}</td>
 <td><a href="/cases/{{.CaseID}}">{{.CaseTitle}}</a><br><span class="uid">{{.CaseUID}}</span></td>
@@ -69,16 +69,28 @@
 
 <h2>行ごと</h2>
 <table>
-<tr><th>行</th><th>案件・担当先</th><th>参照</th><th>受領</th><th>エラー</th></tr>
+<thead><tr><th scope="col">行</th><th scope="col">案件・担当先</th><th scope="col">参照</th><th scope="col">受領</th><th scope="col">エラー</th></tr></thead>
 {{range $p.Rows}}<tr>
 <td>{{.Line}}</td>
 <td><span class="uid">{{if .ResolvedUID}}{{.ResolvedUID}}{{else}}{{.CaseUID}}{{end}}</span>{{if .CaseTitle}}<br>{{.CaseTitle}}{{end}}<br>{{if .UnitName}}{{.UnitName}}{{end}} <span class="muted">{{.UnitCode}}</span></td>
 <td>{{.Reference.RouteLabel}}{{if .Reference.DocumentNumber}}<br>文書・受付番号：{{.Reference.DocumentNumber}}{{end}}{{if .Reference.Location}}<br>保存先：{{.Reference.Location}}{{end}}{{if .Reference.FileName}}<br>{{.Reference.FileName}}{{end}}{{if .Reference.Size}}（{{.Reference.Size}}バイト）{{end}}{{if .Reference.SHA256}}<br><span class="uid">{{.Reference.SHA256}}</span>（申告ハッシュ・サーバ未検証）{{else}}<br>内容未固定{{end}}{{if .Reference.Note}}<br>備考：{{.Reference.Note}}{{end}}</td>
 <td>{{.ReceivedAt}}{{if .ReceivedMethod}}<br>{{.ReceivedMethodLabel}}{{end}}</td>
-<td>{{range .Errors}}<p class="error">{{.}}</p>{{end}}</td>
+<td>{{range .Errors}}<p class="error" role="alert">{{.}}</p>{{end}}</td>
 </tr>{{end}}
 </table>
 
+{{if $d.Table}}
+<div class="card">
+<h2>貼り付けた表を直す</h2>
+<p class="muted">貼り付けた内容をそのまま残しています。直して、もう一度プレビューしてください。</p>
+<form method="post" action="/bulk-references/preview">
+<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+<label for="bulk-table-again">CSV・TSV</label>
+<textarea id="bulk-table-again" name="table" rows="12" style="min-height:220px; font-family:ui-monospace, Menlo, Consolas, monospace;">{{$d.Table}}</textarea>
+<p><button class="btn sub" type="submit">直した表をプレビュー</button></p>
+</form>
+</div>
+{{end}}
 {{if eq $d.Stage "preview"}}
 {{if $d.Token}}
 <form method="post" action="/bulk-references/apply" data-primary-form>
@@ -88,7 +100,7 @@
 <p><button class="btn" type="submit" data-primary-submit>この内容で記録する</button></p>
 </form>
 {{else}}
-<p class="error">エラーがあるため記録できません。表を直して入れ直してください。何も記録していません。</p>
+<p class="error" role="alert">エラーがあるため記録できません。表を直して入れ直してください。何も記録していません。</p>
 {{end}}
 <p><a href="/bulk-references">入れ直す</a></p>
 {{else}}

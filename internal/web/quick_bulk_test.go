@@ -99,10 +99,15 @@ func TestQuickRecordJump(t *testing.T) {
 	}
 
 	// Invisible, nonexistent, ambiguous and malformed: one answer.
+	// The form keeps the caller's own pasted text, so remove only
+	// that echo before comparing; everything the server adds must
+	// still be byte-identical.
 	_, _, wantBody := quickPost(t, f, "d", "SHK-999999")
+	wantBody = strings.ReplaceAll(wantBody, "SHK-999999", "<pasted>")
 	for _, q := range []string{c.UID(), "SHK-999999", c.UID() + " と SHK-999999",
 		"https://evil.example.jp/login", "ただの件名", "/cases/999999"} {
 		code, loc, body := quickPost(t, f, "d", q)
+		body = strings.ReplaceAll(body, q, "<pasted>")
 		if code != http.StatusNotFound || loc != "" || body != wantBody {
 			t.Errorf("oracle %q: %d %q %q", q, code, loc, body)
 		}
@@ -172,7 +177,10 @@ func TestQuickRecordJump(t *testing.T) {
 	if _, loc, _ := quickPost(t, f, "b", masked); loc != answerPath(edition, erec["b"].ID) {
 		t.Errorf("masked %q", loc)
 	}
-	if code, _, body := quickPost(t, f, "a", masked); code != http.StatusNotFound || body != wantBody {
+	_, _, wantA := quickPost(t, f, "a", "SHK-999999")
+	wantA = strings.ReplaceAll(wantA, "SHK-999999", "<pasted>")
+	if code, _, body := quickPost(t, f, "a", masked); code != http.StatusNotFound ||
+		strings.ReplaceAll(body, masked, "<pasted>") != wantA {
 		t.Errorf("masked with visible root: %d %q", code, body)
 	}
 

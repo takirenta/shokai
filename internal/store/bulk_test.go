@@ -3,7 +3,6 @@ package store
 import (
 	"database/sql"
 	"errors"
-	"path/filepath"
 	"testing"
 
 	"shokai/internal/model"
@@ -13,8 +12,7 @@ import (
 // since the caller checked refuses the whole action, audit rows
 // included.
 func TestBulkTransactionRollback(t *testing.T) {
-	st, _ := Open(filepath.Join(t.TempDir(), "x.db"))
-	defer st.Close()
+	st := newTestStore(t)
 	a, _ := st.CreateOrganization("A", "a")
 	b, _ := st.CreateOrganization("B", "b")
 	c, _ := st.CreateOrganization("C", "c")

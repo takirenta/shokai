@@ -39,7 +39,9 @@ func writeStored(t *testing.T, st *Store, caseID int64, name, body string) {
 
 func newOpsFixture(t *testing.T) opsFixture {
 	t.Helper()
-	st := newTestStore(t)
+	// Backup and check are the subject here: production settings
+	// throughout (testdb_test.go).
+	st := newProductionTestStore(t)
 	f := newFixture(t, st, model.CaseSent)
 	o := opsFixture{st: st, f: f, attachment: "att-1", deleted: "att-deleted", submission: "sub-1"}
 	if _, err := st.db.Exec(`UPDATE cases SET file_handoff='upload' WHERE id=?`, f.caseID); err != nil {

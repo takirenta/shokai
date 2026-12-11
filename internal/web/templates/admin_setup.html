@@ -9,16 +9,16 @@
 {{if $d.UnitsReady}}
 <p>案件の宛先になる相手がいます。</p>
 {{else}}
-<p class="error">まだ案件の宛先がありません。組織内照会には自部署のほかの部署が、外部への発照会・外部からの受照会には外部組織の登録が必要です。</p>
+<p class="error" role="alert">まだ案件の宛先がありません。組織内照会には自部署のほかの部署が、外部への発照会・外部からの受照会には外部組織の登録が必要です。</p>
 {{end}}
 <p class="muted">部署は実際に照会を出し合う単位で登録してください（部門・課・チーム・支店・拠点など）。親部署は子部署の案件を自動では見られません。コードは表からの作成や一括記録で使う完全一致のキーなので、後から変えずに済むものにしてください。外部組織はログインしない相手先の記録で、アカウントは作りません。</p>
-<p><a href="/admin/orgs">組織管理</a>／<a href="/admin/orgs/external/import">外部組織CSV取り込み</a></p>
+<p><a href="/admin/orgs">部署・外部組織管理</a>／<a href="/admin/orgs/external/import">外部組織CSV取り込み</a></p>
 </div>
 
 <div class="card">
 <h2>2. 利用者</h2>
 <p>有効な利用者 {{$d.EnabledUsers}} 人（管理者 {{$d.EnabledAdmins}} 人、案件を扱える利用者・管理者 {{$d.EnabledWorkers}} 人）。有効な部署のうち、案件を扱える人がいるのは {{$d.UnitsWithWorker}} 件です。</p>
-{{if le $d.EnabledAdmins 1}}<p class="error">管理者が{{$d.EnabledAdmins}}人です。その人が休むと利用者・組織の管理が止まるため、もう1人決めておくことを勧めます。</p>{{end}}
+{{if le $d.EnabledAdmins 1}}<p class="error" role="alert">管理者が{{$d.EnabledAdmins}}人です。その人が休むと利用者・組織の管理が止まるため、もう1人決めておくことを勧めます。</p>{{end}}
 {{if lt $d.UnitsWithWorker $d.ActiveUnits}}<p>案件を扱える人がいない部署があります。その部署へ照会を出しても、Shokaiで回答できる人がいません（取りまとめ部署の代理記録はできます）。</p>{{end}}
 <p class="muted">初期パスワードは利用者ごとに発行され、初回ログインで変更が求められます。閲覧者は見るだけで、案件の作成・提出はできません。</p>
 <p><a href="/admin/users">ユーザー管理</a>／<a href="/admin/users/import">利用者CSV取り込み</a></p>
@@ -33,15 +33,15 @@
 
 <div class="card">
 <h2>4. バックアップと検査</h2>
-<p class="error">バックアップが実行されているかどうかは、この画面では分かりません。</p>
+<p class="error" role="alert">バックアップが実行されているかどうかは、この画面では分かりません。</p>
 <p>バックアップはサーバー機のコマンドで、定期実行は cron やタスク スケジューラの仕事です。保存先をこのプロセスは知らないため、「済み」とは表示しません。運用者が次を確認してください。</p>
 <table>
-<tr><th>データベース</th><td class="uid">{{$d.DBPath}}</td></tr>
-<tr><th>バックアップ</th><td><code>shokai backup -to &lt;バックアップ先&gt;</code> を定期実行に登録し、保存先がデータディレクトリの外（できれば別の機・別の媒体）であること</td></tr>
-<tr><th>検査</th><td><code>shokai check</code> を定期実行し、問題で終わったときに気づけること</td></tr>
-<tr><th>復旧の試し</th><td>バックアップから別の場所へ戻して起動できることを、使い始める前に一度確かめること。戻したことのないバックアップは、あるとは言えません</td></tr>
+<tr><th scope="row">データベース</th><td class="uid">{{$d.DBPath}}</td></tr>
+<tr><th scope="row">バックアップ</th><td><code>shokai backup -to &lt;バックアップ先&gt;</code> を定期実行に登録し、保存先がデータディレクトリの外（できれば別の機・別の媒体）であること</td></tr>
+<tr><th scope="row">検査</th><td><code>shokai check</code> を定期実行し、問題で終わったときに気づけること</td></tr>
+<tr><th scope="row">復旧の試し</th><td>バックアップから別の場所へ戻して起動できることを、使い始める前に一度確かめること。戻したことのないバックアップは、あるとは言えません</td></tr>
 </table>
-<p class="muted">既存経路のファイル参照はメタデータだけです。実体は決裁・承認システムや共有フォルダなど元の保管先にあり、Shokaiのバックアップには入りません。元の保管先の保存・バックアップも合わせて確認してください。</p>
+<p class="muted">既存経路のファイル参照は記録だけです。実体は決裁・承認システムや共有フォルダなど元の保管先にあり、Shokaiのバックアップには入りません。元の保管先の保存・バックアップも合わせて確認してください。</p>
 <p><a href="/admin/system">システム（容量とファイルの簡易確認）</a></p>
 </div>
 

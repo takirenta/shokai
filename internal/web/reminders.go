@@ -53,13 +53,13 @@ func daysUntil(deadline string) (days int, ok bool) {
 }
 
 // formatReminderDate renders a stored reminder timestamp as a
-// local date for display; "" stays "".
+// Japanese date for display; "" stays "".
 func formatReminderDate(raw string) string {
 	t := store.ParseTime(raw)
 	if t.IsZero() {
 		return ""
 	}
-	return t.Local().Format("2006-01-02")
+	return t.In(jst).Format("2006-01-02")
 }
 
 // remindRecipient handles POST /cases/{id}/recipients/{rid}/remind.
@@ -103,11 +103,15 @@ func (srv *Server) remindRecipient(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("この宛先は現在のステータス（%s）では催促できません", model.RecipientStatusLabel(rec.Status)))
 		return
 	}
+	// Record only, and only a contact that happened outside
+	// Shokai: there is no in-system reminder notification to send,
+	// and an external row must never look as if it could log in.
 	method := r.FormValue("method")
 	switch method {
-	case model.ReminderPhone, model.ReminderMail, model.ReminderSystem, model.ReminderOther:
+	case model.ReminderPhone, model.ReminderMail, model.ReminderOther:
 	default:
-		method = model.ReminderSystem
+		fail(w, http.StatusBadRequest, "実際に連絡した手段（メール・電話・チャットなど）を選んでください。Shokaiは送信も通知もせず、記録だけを残します")
+		return
 	}
 	note := strings.TrimSpace(r.FormValue("note"))
 	if _, err := srv.store.AddReminder(rid, user.ID, method, note); err != nil {

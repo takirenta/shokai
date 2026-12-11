@@ -10,7 +10,7 @@
   .login-wrap { max-width: 380px; margin: 80px auto; padding: 0 16px; }
   .card { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 24px; }
   h1 { font-size: 20px; margin: 0 0 4px; color: #1f4e5f; }
-  .muted { color: #666; font-size: 13px; }
+  .muted { color: #4f4f4f; font-size: 13px; }
   label { display: block; font-weight: bold; margin: 16px 0 4px; font-size: 14px; }
   input[type=text], input[type=password] {
     width: 100%; padding: 8px; font-size: 14px; box-sizing: border-box;
@@ -19,6 +19,7 @@
          padding: 9px 20px; border-radius: 4px; font-size: 14px; cursor: pointer;
          width: 100%; margin-top: 20px; }
   .error { background: #f6cfcf; padding: 10px 14px; border-radius: 4px; font-size: 14px; }
+  :focus-visible { outline: 3px solid #b85c00; outline-offset: 2px; }
 </style>
 </head>
 <body>
@@ -26,16 +27,17 @@
   <div class="card">
     <h1>Shokai（照会）</h1>
     <p class="muted">ログインIDとパスワードを入力してください。</p>
-    {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+    {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
     <form method="post" action="/login">
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
       {{if .Next}}<input type="hidden" name="next" value="{{.Next}}">{{end}}
       <label for="login_id">ログインID（メールアドレス）</label>
-      <input type="text" id="login_id" name="login_id" autocomplete="username" required>
+      <input type="text" id="login_id" name="login_id" value="{{.LoginID}}" autocomplete="username" required>
       <label for="password">パスワード</label>
       <input type="password" id="password" name="password" autocomplete="current-password" required>
       <button class="btn" type="submit">ログイン</button>
     </form>
+    <p class="muted">パスワードを忘れたときは、管理者に再発行を依頼してください。メールでの再設定はありません。</p>
   </div>
 </div>
 </body>

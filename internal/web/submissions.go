@@ -66,7 +66,6 @@ type submissionData struct {
 	PreviousRecipient  *model.Recipient
 	PreviousSubmission *model.Submission
 	Error              string
-	LinkRows           []int
 	// Current is this row's latest version: the set a resubmission
 	// starts from, listed with keep / replace / remove per item.
 	Current *model.Submission
@@ -76,10 +75,12 @@ type submissionData struct {
 	// NowLocal prefills a proxy registration's received date/time
 	// (Japanese wall time, datetime-local form).
 	NowLocal string
+	// Form is the posted form on a validation re-render.
+	Form formValues
 }
 
 func (srv *Server) buildSubmissionData(data answerData, user model.User, receiptVersion int) submissionData {
-	out := submissionData{Case: data.Case, Recipient: data.Recipient, Editable: data.Editable, Proxy: data.Proxy, LinkRows: []int{1, 2, 3}}
+	out := submissionData{Case: data.Case, Recipient: data.Recipient, Editable: data.Editable, Proxy: data.Proxy}
 	out.Attachments, _ = srv.store.ListAttachments(data.Case.ID)
 	out.Submissions, _ = srv.store.ListSubmissionsForRecipient(data.Recipient.ID)
 	out.Current = latestSubmission(out.Submissions)
@@ -158,6 +159,18 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 	user := currentUser(r)
 	_ = r.ParseMultipartForm(8 << 20) // link-only posts may be urlencoded
 	_ = r.ParseForm()
+	// again re-renders the submission screen with the reference
+	// fields, receipt and note still in it. A chosen file cannot
+	// be put back by any page, and the message says so.
+	again := func(status int, msg string) {
+		out := srv.buildSubmissionData(data, user, 0)
+		out.Form = postedForm(r)
+		out.Error = msg
+		if data.Case.AllowsFileUpload() {
+			out.Error += "。ファイルを選んでいた場合は、ブラウザの仕様で選択を戻せないため、選び直してください"
+		}
+		srv.renderStatus(w, r, status, "submission.html", "提出を記録", out)
+	}
 
 	// Proxy facts first, before any bytes are written: a proxy
 	// registration without the actual received date/time and channel
@@ -168,29 +181,29 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 		var err error
 		receivedAt, err = parseReceivedAt(r.FormValue("received_at"))
 		if err != nil {
-			fail(w, http.StatusBadRequest, "代理記録には、実際に受け取った日時が必要です")
+			again(http.StatusBadRequest, "代理記録には、実際に受け取った日時が必要です")
 			return
 		}
 		if receivedAt.After(time.Now().Add(5 * time.Minute)) {
-			fail(w, http.StatusBadRequest, "受領日時が未来になっています")
+			again(http.StatusBadRequest, "受領日時が未来になっています")
 			return
 		}
 		receivedMethod = r.FormValue("received_method")
 		if !model.ValidReceivedMethod(receivedMethod) {
-			fail(w, http.StatusBadRequest, "代理記録には、受け取った手段（メール・共有フォルダ・紙など）が必要です")
+			again(http.StatusBadRequest, "代理記録には、受け取った手段（メール・共有フォルダ・紙など）が必要です")
 			return
 		}
 	}
 
 	newRefs, err := parseExternalReferences(r)
 	if err != nil {
-		fail(w, http.StatusBadRequest, err.Error())
+		again(http.StatusBadRequest, err.Error())
 		return
 	}
 	if !data.Case.AllowsFileUpload() && r.MultipartForm != nil {
 		for _, headers := range r.MultipartForm.File {
 			if len(presentUploads(headers)) > 0 {
-				fail(w, http.StatusBadRequest, "この案件は既存経路で受け渡し、Shokaiには参照だけを記録します。提出ファイルの実体は受け付けません")
+				again(http.StatusBadRequest, "この案件は既存経路で受け渡し、Shokaiには参照だけを記録します。提出ファイルの実体は受け付けません")
 				return
 			}
 		}
@@ -260,7 +273,7 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 		additions = append(additions, presentUploads(r.MultipartForm.File["file"])...)
 	}
 	if len(replacements)+len(additions) > maxUploadFilesPerRequest {
-		fail(w, http.StatusBadRequest, "1回にアップロードできるファイルは10件までです（前版から引き継ぐ分は数えません）")
+		again(http.StatusBadRequest, "1回にアップロードできるファイルは10件までです（前版から引き継ぐ分は数えません）")
 		return
 	}
 
@@ -272,7 +285,7 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 				f, err := save(h)
 				if err != nil {
 					cleanup()
-					fail(w, http.StatusBadRequest, err.Error())
+					again(http.StatusBadRequest, err.Error())
 					return
 				}
 				uploaded[len(files)] = true
@@ -293,7 +306,7 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 		f, err := save(h)
 		if err != nil {
 			cleanup()
-			fail(w, http.StatusBadRequest, err.Error())
+			again(http.StatusBadRequest, err.Error())
 			return
 		}
 		uploaded[len(files)] = true
@@ -319,12 +332,12 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 	}
 	if len(files) == 0 && len(links) == 0 {
 		cleanup()
-		fail(w, http.StatusBadRequest, "提出物が空です。前版の参照・ファイルをすべて外す場合は、代わりの提出参照を入れてください（提出が不要なら該当なし・対象外を使ってください）")
+		again(http.StatusBadRequest, "提出物が空です。前版の参照・ファイルをすべて外す場合は、代わりの提出参照を入れてください（提出が不要なら該当なし・対象外を使ってください）")
 		return
 	}
 	if warnings := duplicateWarnings(files, uploaded, previous); len(warnings) > 0 && r.FormValue("confirm_duplicates") == "" {
 		cleanup()
-		fail(w, http.StatusBadRequest, "同じ内容のファイルがあります："+strings.Join(warnings, "。")+
+		again(http.StatusBadRequest, "同じ内容のファイルがあります："+strings.Join(warnings, "。")+
 			"。このまま提出してよい場合は、提出画面で「同じ内容の保存ファイルがあっても記録する」にチェックし、ファイルを選直して提出してください")
 		return
 	}

@@ -11,7 +11,9 @@ import (
 )
 
 func TestExternalReferenceLedgerStore(t *testing.T) {
-	st := newTestStore(t)
+	// Ends in check and backup assertions: production settings
+	// throughout (testdb_test.go).
+	st := newProductionTestStore(t)
 	org := map[string]int64{}
 	user := map[string]int64{}
 	for _, k := range []string{"a", "b", "c", "w", "x"} {

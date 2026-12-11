@@ -15,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"shokai/internal/model"
 )
 
 // The outermost HTTP layer: security headers, a server-generated
@@ -165,6 +167,15 @@ type requestStateKey struct{}
 type requestState struct {
 	id     string
 	userID int64
+	// What the error page needs (server.go fail): filled in here
+	// and by withAuthCtx, because fail's call sites hold only the
+	// response writer.
+	srv     *Server
+	user    model.User
+	csrf    string
+	path    string
+	referer string
+	host    string
 }
 
 func stateOf(r *http.Request) *requestState {
@@ -231,6 +242,7 @@ type responseRecorder struct {
 	status int
 	bytes  int64
 	wrote  bool
+	state  *requestState
 }
 
 func (w *responseRecorder) WriteHeader(status int) {
@@ -292,11 +304,11 @@ func (srv *Server) securityHeaders(w http.ResponseWriter, r *http.Request) {
 func (srv *Server) observe(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		state := &requestState{id: newRequestID()}
+		state := &requestState{id: newRequestID(), srv: srv, path: r.URL.Path, referer: r.Referer(), host: r.Host}
 		r = r.WithContext(context.WithValue(r.Context(), requestStateKey{}, state))
 		srv.securityHeaders(w, r)
 		w.Header().Set("X-Request-ID", state.id)
-		rec := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
+		rec := &responseRecorder{ResponseWriter: w, status: http.StatusOK, state: state}
 		defer func() {
 			if p := recover(); p != nil {
 				// The panic value itself is not logged — it can

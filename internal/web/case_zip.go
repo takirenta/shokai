@@ -151,7 +151,7 @@ func (srv *Server) buildCaseZIPItems(c model.Case, user model.User) ([]zipItem, 
 	pkg := caseZIPJSON{Format: "shokai-case-package-zip", Version: exportFormatVersion,
 		ExportedAt: time.Now().UTC().Format(time.RFC3339),
 		Note: "取りまとめ部署向け案件一式。下書きと送信元IPは含まれません。外部参照の実体はShokaiにもこのZIPにもありません。ハッシュなしは内容未固定、ハッシュは申告値でサーバ未検証です。" +
-			"事故対応で非表示の内容は墓標だけです。履歴は案件に記録された監査行です。",
+			"事故対応で非表示の内容は非表示の記録だけです。履歴は案件に記録された監査行です。",
 		Case:      toCaseJSON(c),
 		Questions: []questionJSON{}, Recipients: []recipientJSON{}, Answers: []answerJSON{},
 		Attachments: []attachmentJSON{}, Comments: []commentJSON{}, Threads: []commentJSON{},
@@ -245,7 +245,7 @@ func (srv *Server) buildCaseZIPItems(c model.Case, user model.User) ([]zipItem, 
 	}
 	addGenerated("history.csv", "履歴・監査CSV", csvBytes(rows))
 
-	rows = [][]string{{"区分", "担当先", "日時（日本時間）", "投稿者", "本文・墓標"}}
+	rows = [][]string{{"区分", "担当先", "日時（日本時間）", "投稿者", "本文・非表示の記録"}}
 	for _, cm := range comments {
 		kind := "コメント"
 		if cm.Kind == model.CommentNotice {
@@ -305,7 +305,7 @@ func (srv *Server) buildCaseZIPItems(c model.Case, user model.User) ([]zipItem, 
 	}
 	for _, a := range attachments {
 		if !a.DeletedAt.IsZero() {
-			note := fmt.Sprintf("添付ID %d／削除 %s（メタデータは墓標のみ）", a.ID, formatTimeCSV(a.DeletedAt))
+			note := fmt.Sprintf("添付ID %d／削除 %s（削除の記録のみ）", a.ID, formatTimeCSV(a.DeletedAt))
 			items = append(items, zipItem{kind: a.KindLabel() + "（削除済み・ZIPに実体なし）", note: note})
 			continue
 		}

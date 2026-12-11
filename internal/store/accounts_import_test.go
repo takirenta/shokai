@@ -2,7 +2,6 @@ package store
 
 import (
 	"errors"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,11 +24,7 @@ type acctFixture struct {
 
 func newAcctFixture(t *testing.T) acctFixture {
 	t.Helper()
-	st, err := Open(filepath.Join(t.TempDir(), "accounts.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st := newTestStore(t)
 	f := acctFixture{st: st}
 	mkOrg := func(name, code, kind string) int64 {
 		id, err := st.CreateOrganizationFull(model.Organization{Name: name, Code: code, Kind: kind, Active: true})
@@ -56,6 +51,7 @@ func newAcctFixture(t *testing.T) acctFixture {
 	f.viewer = mkUser(f.b, "乙 閲覧", "viewer@example.jp", model.RoleViewer)
 	// A case the administrator's unit is not involved in, watched by
 	// the person who will move.
+	var err error
 	f.hiddenCase, err = st.CreateCase(NewCase{Kind: model.CaseKindInternal, Title: "SECRET件名",
 		SenderOrgID: f.b, OwnerOrgID: f.b, OwnerUserID: f.bystander.ID, Status: model.CaseSent,
 		RecipientOrg: []int64{f.b}})

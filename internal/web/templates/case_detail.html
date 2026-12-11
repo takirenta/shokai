@@ -3,12 +3,16 @@
 <h1>{{$c.Title}}</h1>
 <p><span class="uid">{{$c.UID}}</span>{{if $c.IsPeriodic}} <span class="badge">定期・{{$c.CadenceLabel}}</span>{{end}}{{if $c.IsArchived}} <span class="badge">アーカイブ済み（読み取り専用）</span>{{end}}{{if $c.HasHold}} <span class="badge returned">{{$c.HoldLabel}}</span>{{end}}</p>
 {{if $c.IsArchived}}<p class="muted">この案件はアーカイブ済みで読み取り専用です。削除はしていません。複写と書き出しはそのままできます。変更や次回分の作成には、取りまとめ部署が先にアーカイブを解除してください。</p>{{end}}
+{{with .Data.NextAction}}<div class="card next-action"><strong>次にやること</strong>
+<p>{{.Text}}</p>
+{{if .URL}}<p><a class="btn" href="{{.URL}}">{{.Label}}</a></p>{{end}}
+</div>{{end}}
 
 <div class="issue">
   <div class="issue-main">
     {{if $c.Description}}
     <h2>説明</h2>
-    <div class="card">{{$c.Description}}</div>
+    <div class="card pre-wrap">{{$c.Description}}</div>
     {{end}}
 
     {{if .Data.Handoff}}{{$h := .Data.Handoff}}
@@ -30,8 +34,8 @@
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
             <input type="hidden" name="scope" value="all_missing">
             <p class="muted">コピーした文面で実際に連絡したら、その時点でまだ未提出・対応中の担当先すべてに催促として記録できます（送信時にサーバが対象を数え直すので、直前に提出した部署は入りません）。Shokaiは送信しません。</p>
-            <select name="method"><option value="mail">メール</option><option value="other">その他（チャット等）</option><option value="phone">電話</option></select>
-            <input type="text" name="note" placeholder="メモ（任意）" style="width:180px">
+            <select name="method" aria-label="実際に連絡した手段"><option value="mail">メール</option><option value="other">チャット・その他</option><option value="phone">電話</option></select>
+            <input type="text" name="note" aria-label="メモ（任意）" placeholder="メモ（任意）" style="width:180px">
             <label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> 実際に連絡しました</label>
             <button class="btn small" type="submit">未提出の全担当先に催促を記録する</button>
           </form>
@@ -103,26 +107,29 @@
       <p>
         <span class="badge {{if .IsOldTemplate}}returned{{else if .IsCurrentTemplate}}reviewing{{end}}">{{.KindLabel}}</span>
         {{if .IsExternal}}{{template "externalReference" .Reference}}{{else}}<a href="/cases/{{$c.ID}}/attachments/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}／Shokaiに保存された実体</span>{{end}}
-        <span class="muted">／ {{.UploaderName}} ／ {{.CreatedAt.Format "2006-01-02 15:04"}}</span>
+        <span class="muted">／ {{.UploaderName}} ／ {{jstTime .CreatedAt}}</span>
         {{if .IsOldTemplate}}<br><span class="muted">旧様式にした理由：{{.SupersededReason}}</span>{{end}}
         {{if .ReplacesFileName}}<br><span class="muted">「{{.ReplacesFileName}}」の差し替え</span>{{end}}
         {{if .CanDelete}}
-        <form method="post" action="/cases/{{$c.ID}}/attachments/{{.ID}}/delete" class="inline-form">
+        <details><summary class="muted">削除する</summary>
+        <form method="post" action="/cases/{{$c.ID}}/attachments/{{.ID}}/delete">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-          <button class="btn small sub" type="submit">削除</button>
-        </form>
+          <input type="hidden" name="confirm_required" value="1">
+          <label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> この添付を削除します（あとで復元できます）</label>
+          <button class="btn small sub" type="submit" aria-label="{{if .FileName}}{{.FileName}}{{else}}外部参照{{end}}を削除">削除</button>
+        </form></details>
         {{end}}
         {{if and $.Data.CanManageCase (ne $c.Status "cancelled")}}
         <details><summary class="muted">種類・現行／旧を変更（取りまとめ部署）</summary>
         <form method="post" action="/cases/{{$c.ID}}/attachments/{{.ID}}/classification" class="inline-form">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-          <select name="classification">
+          <select name="classification" aria-label="種類・現行／旧">
             <option value="template_current" {{if .IsCurrentTemplate}}selected{{end}}>現行様式</option>
             <option value="template_old" {{if .IsOldTemplate}}selected{{end}}>旧様式（理由必須）</option>
             <option value="original" {{if eq .Kind "original"}}selected{{end}}>原本</option>
             <option value="reference" {{if eq .Kind "reference"}}selected{{end}}>参考資料</option>
           </select>
-          <input type="text" name="reason" placeholder="旧様式にする理由" style="width:200px">
+          <input type="text" name="reason" aria-label="旧様式にする理由" placeholder="旧様式にする理由" style="width:200px">
           <button class="btn small sub" type="submit">変更する</button>
         </form></details>
         {{end}}
@@ -138,57 +145,59 @@
         </form>
       </p>
       {{end}}
+<details><summary>様式・原本・参考資料を追加する（参照の記録／実体を置く）</summary>
       {{if .Data.CanUpload}}
       <form method="post" action="/cases/{{$c.ID}}/attachments" enctype="multipart/form-data">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <input type="hidden" name="attachment_mode" value="reference">
         <h3>既存の保管先への参照を記録</h3>
         {{if .Data.CanManageCase}}
-        <label>種類</label>
-        <select name="kind"><option value="template">様式（現行様式として追加）</option><option value="original">原本（依頼文書など）</option><option value="reference" selected>参考資料</option></select>
-        {{if .Data.CurrentTemplates}}<label>様式の差し替え（任意）</label><select name="replaces_attachment_id"><option value="0">差し替えではない</option>{{range .Data.CurrentTemplates}}<option value="{{.ID}}">「{{if .FileName}}{{.FileName}}{{else}}外部参照{{end}}」を差し替える</option>{{end}}</select><input type="text" name="replacement_reason" placeholder="差し替えの理由（差し替えるときは必須）">{{end}}
+        <label for="case-detail-kind">種類</label>
+        <select id="case-detail-kind" name="kind" aria-label="種類"><option value="template">様式（現行様式として追加）</option><option value="original">原本（依頼文書など）</option><option value="reference" selected>参考資料</option></select>
+        {{if .Data.CurrentTemplates}}<label for="case-detail-replaces-attachment-id">様式の差し替え（任意）</label><select id="case-detail-replaces-attachment-id" name="replaces_attachment_id" aria-label="様式の差し替え（任意）"><option value="0">差し替えではない</option>{{range .Data.CurrentTemplates}}<option value="{{.ID}}">「{{if .FileName}}{{.FileName}}{{else}}外部参照{{end}}」を差し替える</option>{{end}}</select><input type="text" name="replacement_reason" aria-label="差し替えの理由（差し替えるときは必須）" placeholder="差し替えの理由（差し替えるときは必須）">{{end}}
         {{else}}<p class="muted">担当先が追加できるのは参考資料です。</p>{{end}}
-        {{template "referenceRows" (rowNumbers 1)}}
+        {{template "referenceRows" (referenceRowsData "attachment" 1 .Data.Form)}}
         <p><button class="btn small" type="submit">外部参照を記録する</button></p>
       </form>
       <h3>実体をShokaiへ置く</h3>
       <form method="post" action="/cases/{{$c.ID}}/attachments" enctype="multipart/form-data">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <label>既存の保管先を参照できない場合のファイル（PDF・Office文書・テキスト・画像、20MBまで）</label>
-        <input type="file" name="file" required>
+        <label for="case-detail-file">既存の保管先を参照できない場合のファイル（PDF・Office文書・テキスト・画像、20MBまで）</label>
+        <input id="case-detail-file" type="file" name="file" required>
         {{if .Data.CanManageCase}}
-        <label>種類</label>
-        <select name="kind">
+        <label for="case-detail-kind-2">種類</label>
+        <select id="case-detail-kind-2" name="kind" aria-label="種類">
           <option value="template">様式（現行様式として追加）</option>
           <option value="original">原本（依頼文書など）</option>
           <option value="reference" selected>参考資料</option>
         </select>
         {{if .Data.CurrentTemplates}}
-        <label>様式の差し替え（任意。選ぶと、その現行様式は旧様式になります）</label>
-        <select name="replaces_attachment_id">
+        <label for="case-detail-replaces-attachment-id-2">様式の差し替え（任意。選ぶと、その現行様式は旧様式になります）</label>
+        <select id="case-detail-replaces-attachment-id-2" name="replaces_attachment_id" aria-label="様式の差し替え（任意）">
           <option value="0">差し替えではない（様式を追加する）</option>
           {{range .Data.CurrentTemplates}}<option value="{{.ID}}">「{{if .FileName}}{{.FileName}}{{else}}外部参照{{end}}」を差し替える</option>{{end}}
         </select>
-        <input type="text" name="replacement_reason" placeholder="差し替えの理由（差し替えるときは必須）">
+        <input type="text" name="replacement_reason" aria-label="差し替えの理由（差し替えるときは必須）" placeholder="差し替えの理由（差し替えるときは必須）">
         {{end}}
         <p class="muted">現行様式を追加・差し替えると、終わっていない担当先（完了・該当なし・対象外・外部組織を除く）と関係者に通知します。旧様式は理由つきで残ります。</p>
         {{else}}<p class="muted">担当先が追加できるのは参考資料です。様式・原本は取りまとめ部署が登録します。</p>{{end}}
         <p><button class="btn small" type="submit">添付する</button></p>
       </form>
       {{end}}
+</details>
     </div>
 
-    <h2>担当先ごとの状況</h2>{{if eq $c.Kind "external_outgoing"}}<p class="muted">外部組織はログインしません。電話・メールの質疑は下の担当者コメントに記録し、返ってきた回答は代理入力します。</p>{{end}}
+    <h2 id="recipients">担当先ごとの状況</h2>{{if eq $c.Kind "external_outgoing"}}<p class="muted">外部組織はログインしません。電話・メールの質疑は下の担当者コメントに記録し、返ってきた回答は代理入力します。</p>{{end}}
     <table>
-      <tr><th>担当部署・外部組織</th><th>担当者</th><th>ステータス</th><th>回答日時</th><th>催促</th>{{if not $c.IsForm}}<th>最新の提出</th>{{end}}<th>操作</th></tr>
+      <thead><tr><th scope="col">担当部署・外部組織</th><th scope="col">担当者</th><th scope="col">ステータス</th><th scope="col">回答日時</th><th scope="col">催促</th>{{if not $c.IsForm}}<th scope="col">最新の提出</th>{{end}}<th scope="col">操作</th></tr></thead>
       {{range $recRow := .Data.Recipients}}
       <tr>
         <td>{{.OrgName}}{{if not .OrgActive}} <span class="badge returned">廃止</span>{{end}}{{with index $.Data.FormerNames .OrgID}}<br><span class="muted">旧名：{{range $i, $h := .}}{{if $i}}、{{end}}{{$h.OldPath}}{{end}}</span>{{end}}</td>
         <td>{{.AssignedUserName}}</td>
         <td><span class="badge {{.Status}}">{{recipientLabel .Status}}</span>{{if .StatusReason}}<br>理由：{{.StatusReason}}<br><span class="muted">{{.StatusSetByName}}／{{jstTime .StatusSetAt}}</span>{{end}}
-          {{if .DeadlineOverride}}<br><span class="badge reviewing">例外期限 {{$c.RecipientDeadline .}}</span><br><span class="muted">理由：{{.DeadlineOverrideReason}}（{{.DeadlineOverrideByName}}）</span>{{end}}
+          {{if .DeadlineOverride}}<br><span class="badge reviewing">例外期限 {{withWeekday ($c.RecipientDeadline .)}}</span><br><span class="muted">理由：{{.DeadlineOverrideReason}}（{{.DeadlineOverrideByName}}）</span>{{end}}
           {{range index $.Data.FormSubmissions .ID}}<br><span class="muted">第{{.Version}}版{{if .Legacy}}（旧記録・提出者と日時不明）{{else}} {{.SubmittedByName}}／{{jstTime .CreatedAt}}{{if .Proxy}}／代理入力{{end}}{{end}}{{if .CorrectionReason}}／訂正理由：{{.CorrectionReason}}{{end}}</span>{{end}}</td>
-        <td>{{if .RespondedAt}}{{.RespondedAt}}{{else}}－{{end}}</td>
+        <td>{{if .RespondedAt}}{{jstText .RespondedAt}}{{else}}－{{end}}</td>
         <td>
           {{if .ReminderCount}}<span class="badge returned">催促 {{.ReminderCount}} 回</span><br><span class="muted">最終 {{.LastRemindedAt}}</span>{{else}}－{{end}}
         </td>
@@ -205,18 +214,18 @@
           <form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/status" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
             <input type="hidden" name="status" value="not_applicable">
-            <input type="text" name="reason" placeholder="該当なしの理由（必須）" required style="width:160px">
+            <input type="text" name="reason" aria-label="該当なしの理由（必須）" placeholder="該当なしの理由（必須）" required style="width:160px">
             <button class="btn small sub" type="submit">該当なしと申告</button>
           </form>
           {{end}}
-          {{if and $.Data.CanWork (eq .OrgKind "internal") (or $.Data.CanManageCase (eq .OrgID $.CurrentUser.OrgID))}}{{$rec:=.}}<form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/assign" class="inline-form"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><select name="assigned_user_id">{{if index $.Data.AssigneeInvalid $rec.ID}}<option value="current" selected>現在：{{$rec.AssignedUserName}}（要確認）</option>{{end}}<option value="0">担当者未指定</option>{{range $.Data.InternalUsers}}{{if eq .OrgID $rec.OrgID}}<option value="{{.ID}}" {{if eq .ID $rec.AssignedUserID}}selected{{end}}>{{.Name}}</option>{{end}}{{end}}</select><button class="btn small sub" type="submit">担当者を設定</button></form>{{end}}
+          {{if and $.Data.CanWork (eq .OrgKind "internal") (or $.Data.CanManageCase (eq .OrgID $.CurrentUser.OrgID))}}{{$rec:=.}}<form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/assign" class="inline-form"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><select name="assigned_user_id" aria-label="{{.OrgName}}の担当者">{{if index $.Data.AssigneeInvalid $rec.ID}}<option value="current" selected>現在：{{$rec.AssignedUserName}}（要確認）</option>{{end}}<option value="0">担当者未指定</option>{{range $.Data.InternalUsers}}{{if eq .OrgID $rec.OrgID}}<option value="{{.ID}}" {{if eq .ID $rec.AssignedUserID}}selected{{end}}>{{.Name}}</option>{{end}}{{end}}</select><button class="btn small sub" type="submit">担当者を設定</button></form>{{end}}
           {{if and (not $c.IsArchived) (ne $c.Kind "external_outgoing") (eq .OrgID $.CurrentUser.OrgID)}}
           <a class="btn small" href="/cases/{{$c.ID}}/recipients/{{.ID}}/answer">{{if $c.IsForm}}回答を入力{{else}}提出を記録{{end}}</a>
           {{if and (eq $c.Kind "internal") $c.Deadline (not (index $.Data.PendingExtension .ID))}}
           <form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/extension" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-            <input type="date" name="requested_deadline" required>
-            <input type="text" name="reason" placeholder="延長理由" required style="width:130px">
+            <input type="date" name="requested_deadline" aria-label="希望する期限" required>
+            <input type="text" name="reason" aria-label="延長理由" placeholder="延長理由" required style="width:130px">
             <button class="btn small sub" type="submit">期限延長を依頼</button>
           </form>
           {{end}}
@@ -227,7 +236,7 @@
           {{if and $.Data.CanManageCase $c.IsOpenForWork}}
           <form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/status" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-            <select name="status">
+            <select name="status" aria-label="{{.OrgName}}のステータス">
               <option value="reviewing">確認中にする</option>
               <option value="returned">差し戻す（理由必須）</option>
               <option value="done">完了にする</option>
@@ -235,7 +244,7 @@
               {{if eq .OrgKind "external"}}<option value="not_applicable">該当なしを記録（理由必須）</option>{{end}}
               <option value="sent">送付済に戻す</option>
             </select>
-            <input type="text" name="reason" placeholder="理由（差し戻し・対象外・提出物なし完了・再開は必須）" style="width:200px">
+            <input type="text" name="reason" aria-label="理由（差し戻し・対象外・提出物なし完了・再開は必須）" placeholder="理由（差し戻し・対象外・提出物なし完了・再開は必須）" style="width:200px">
             <button class="btn small sub" type="submit">変更</button>
           </form>
           {{end}}
@@ -243,9 +252,9 @@
           <details><summary class="muted">例外期限（この担当先だけ）</summary>
           <form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/deadline-override" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-            <input type="date" name="deadline_override" value="{{.DeadlineOverride}}">
-            <input type="time" name="deadline_override_time" value="{{.DeadlineOverrideTime}}">
-            <input type="text" name="reason" placeholder="理由（必須）" style="width:150px">
+            <input type="date" name="deadline_override" aria-label="{{.OrgName}}の例外期限" value="{{.DeadlineOverride}}">
+            <input type="time" name="deadline_override_time" aria-label="例外期限の時刻（任意）" value="{{.DeadlineOverrideTime}}">
+            <input type="text" name="reason" aria-label="理由（必須）" placeholder="理由（必須）" style="width:150px">
             <button class="btn small sub" type="submit">例外期限を記録</button>
             {{if .DeadlineOverride}}<button class="btn small sub" type="submit" name="clear" value="1">取り消す</button>{{end}}
           </form><p class="muted">案件の期限は変わりません。催促一覧はこの期限で見ます。</p></details>
@@ -253,14 +262,13 @@
           {{if .Remindable}}
           <form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/remind" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-            <select name="method">
-              <option value="system">システム内通知</option>
-              <option value="phone">電話</option>
+            <select name="method" aria-label="{{.OrgName}}へ実際に連絡した手段">
               <option value="mail">メール</option>
-              <option value="other">その他</option>
+              <option value="phone">電話</option>
+              <option value="other">チャット・その他</option>
             </select>
-            <input type="text" name="note" placeholder="メモ（任意）" style="width:130px">
-            <button class="btn small" type="submit">催促する</button>
+            <input type="text" name="note" aria-label="メモ（任意）" placeholder="メモ（任意）" style="width:130px">
+            <button class="btn small" type="submit">催促を記録</button>
           </form>
           {{end}}
         </td>
@@ -278,7 +286,7 @@
       <form method="post" action="/cases/{{$c.ID}}/recipients/bulk-status">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <input type="hidden" name="status" value="reviewing">
-        <label>提出済みをまとめて確認中にする</label>
+        <p style="font-weight:bold; margin:14px 0 4px; font-size:14px">提出済みをまとめて確認中にする</p>
         {{range .Data.BulkReview}}<div><label style="font-weight:normal; margin:2px 0;"><input type="checkbox" name="recipient_id" value="{{.ID}}"> {{.OrgName}}（{{recipientLabel .Status}}）</label></div>{{end}}
         <label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> 選んだ担当先すべてを確認中にします</label>
         <p><button class="btn small" type="submit">まとめて確認中にする</button></p>
@@ -288,9 +296,9 @@
       <form method="post" action="/cases/{{$c.ID}}/recipients/bulk-status">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <input type="hidden" name="status" value="done">
-        <label>まとめて完了にする（完了・該当なし・対象外は対象外です）</label>
+        <p style="font-weight:bold; margin:14px 0 4px; font-size:14px">まとめて完了にする（完了・該当なし・対象外は対象外です）</p>
         {{range .Data.BulkComplete}}<div><label style="font-weight:normal; margin:2px 0;"><input type="checkbox" name="recipient_id" value="{{.ID}}"> {{.OrgName}}（{{recipientLabel .Status}}{{if not .HasResponse}}／提出物・回答なし{{end}}）</label></div>{{end}}
-        <input type="text" name="reason" placeholder="提出物・回答がない担当先を含むときの理由（その担当先だけに残ります）">
+        <input type="text" name="reason" aria-label="提出物・回答がない担当先を含むときの理由（その担当先だけに残ります）" placeholder="提出物・回答がない担当先を含むときの理由（その担当先だけに残ります）">
         <label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> 選んだ担当先すべてを完了にします</label>
         <p><button class="btn small" type="submit">まとめて完了にする</button></p>
       </form>
@@ -298,18 +306,18 @@
       {{if .Data.BulkRemind}}
       <form method="post" action="/cases/{{$c.ID}}/recipients/bulk-remind">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <label>まとめて催促を記録する（未提出・作成中・差し戻しのみ。Shokaiは送信しません）</label>
+        <p style="font-weight:bold; margin:14px 0 4px; font-size:14px">まとめて催促を記録する（未提出・作成中・差し戻しのみ。Shokaiは送信しません）</p>
         {{range .Data.BulkRemind}}<div><label style="font-weight:normal; margin:2px 0;"><input type="checkbox" name="recipient_id" value="{{.ID}}"> {{.OrgName}}（{{recipientLabel .Status}}）</label></div>{{end}}
-        <select name="method"><option value="mail">メール</option><option value="phone">電話</option><option value="system">システム内通知</option><option value="other">その他（チャット等）</option></select>
-        <input type="text" name="note" placeholder="メモ（任意）" style="width:180px">
+        <select name="method" aria-label="実際に連絡した手段"><option value="mail">メール</option><option value="phone">電話</option><option value="other">チャット・その他</option></select>
+        <input type="text" name="note" aria-label="メモ（任意）" placeholder="メモ（任意）" style="width:180px">
         <label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> 選んだ担当先すべてに実際に連絡しました</label>
         <p><button class="btn small" type="submit">まとめて催促を記録する</button></p>
       </form>
       {{end}}
       <form method="post" action="/cases/{{$c.ID}}/notices">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <label>共通連絡（取りまとめ部署から全員へ）</label>
-        <textarea name="body" style="min-height:64px" required></textarea>
+        <label for="common-notice">共通連絡（取りまとめ部署から全員へ）</label>
+        <textarea id="common-notice" name="body" style="min-height:64px" required></textarea>
         <p class="muted">案件を見られる全員（関係者を含む）に表示され、終わっていない担当先（完了・該当なし・対象外・外部組織を除く。担当者がいれば担当者、いなければその部署の利用者）と関係者に通知します。1つの担当先だけの話は、その担当先との質疑へ書いてください。共通連絡に書いたことは全員に見えます。</p>
         <p><button class="btn small" type="submit">共通連絡を投稿する</button></p>
       </form>
@@ -319,7 +327,7 @@
     <div class="card">
       <form method="post" action="/cases/{{$c.ID}}/recipients">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-        <label>発出後に担当先を追加</label>
+        <p style="font-weight:bold; margin:14px 0 4px; font-size:14px">発出後に担当先を追加</p>
         {{range .Data.RecipientCandidates}}
         <div><label style="font-weight:normal; margin:2px 0;"><input type="checkbox" name="recipient_org_id" value="{{.ID}}"> {{.DisplayName}}</label></div>
         {{end}}
@@ -337,7 +345,7 @@
         <p class="activity-head">
           <strong>{{.RecipientOrgName}}</strong>
           <span class="badge">{{extensionLabel .Status}}</span>
-          <span class="muted">{{.CreatedAt.Format "2006-01-02 15:04"}}</span>
+          <span class="muted">{{jstTime .CreatedAt}}</span>
         </p>
         <p class="activity-body">希望期限：{{.RequestedDeadline}}<br>理由：{{.Reason}}
           {{if .RequestedByName}}<br><span class="muted">依頼者：{{.RequestedByName}}</span>{{end}}
@@ -346,7 +354,7 @@
         {{if and (eq .Status "requested") $.Data.CanManageCase}}
         <form method="post" action="/cases/{{$c.ID}}/extensions/{{.ID}}/decision" class="inline-form">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-          <input type="text" name="note" placeholder="メモ（任意）" style="width:160px">
+          <input type="text" name="note" aria-label="メモ（任意）" placeholder="メモ（任意）" style="width:160px">
           <button class="btn small" type="submit" name="decision" value="approve">承認する</button>
           <button class="btn small sub" type="submit" name="decision" value="reject">却下する</button>
         </form>
@@ -363,7 +371,7 @@
       <div class="activity-item">
         <p class="activity-head">
           <strong>{{if .ChangedByName}}{{.ChangedByName}}{{else}}システム{{end}}</strong>
-          <span class="muted">{{.CreatedAt.Format "2006-01-02 15:04"}}</span>
+          <span class="muted">{{jstTime .CreatedAt}}</span>
           {{if eq .Source "extension_request"}}<span class="badge reviewing">延長依頼の承認による変更</span>{{end}}
         </p>
         <p class="activity-body">{{if .OldDeadline}}{{.OldDeadline}}{{if .OldDeadlineTime}} {{.OldDeadlineTime}}{{end}}{{else}}（未設定）{{end}} → {{if .NewDeadline}}{{.NewDeadline}}{{if .NewDeadlineTime}} {{.NewDeadlineTime}}{{end}}{{else}}（未設定）{{end}}<br>理由：{{.Reason}}</p>
@@ -387,29 +395,31 @@
         {{end}}
       </div>
       {{else}}<p class="muted">最終提出の記録はまだありません。</p>{{end}}
+<details><summary>最終提出を記録する</summary>
       {{if and .Data.CanManageCase (ne $c.Status "cancelled")}}
       <form method="post" action="/cases/{{$c.ID}}/final-submission" enctype="multipart/form-data">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <label>実際に提出した日時</label>
-        <input type="datetime-local" name="submitted_at" value="{{.Data.NowLocal}}" required>
-        <label>提出方法</label>
-        <select name="method"><option value="mail">メール</option><option value="external_system">相手先システムへ登録</option><option value="shared_storage">共有フォルダ・ストレージ</option><option value="paper">紙・対面</option><option value="other">その他</option></select>
-        <label>文書・依頼番号（任意）</label><input type="text" name="doc_number">
+        <label for="final-submitted-at">実際に提出した日時</label>
+        <input id="final-submitted-at" type="datetime-local" name="submitted_at" value="{{.Data.NowLocal}}" required>
+        <label for="final-method">提出方法</label>
+        <select id="final-method" name="method" required><option value="">方法を選んでください</option><option value="mail">メール</option><option value="external_system">相手先システムへ登録</option><option value="shared_storage">共有フォルダ・ストレージ</option><option value="paper">紙・対面</option><option value="other">その他</option></select>
+        <label for="final-doc-number">文書・依頼番号（任意）</label><input id="final-doc-number" type="text" name="doc_number">
         <h3>提出したファイルの外部参照</h3>
-        {{template "referenceRows" (rowNumbers 2)}}
+        {{template "referenceRows" (referenceRowsData "final" 2 .Data.Form)}}
         {{if $c.AllowsFileUpload}}<h3>実体をShokaiへ置く（例外）</h3>
-        <label>提出したファイル（複数可、10件まで、各20MBまで）</label>
-        <input type="file" name="files" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.csv,.png,.jpg,.jpeg,.gif">{{end}}
-        <label>メモ（任意。取りまとめ部署だけ）</label><textarea name="note" style="min-height:54px"></textarea>
+        <label for="case-detail-files">提出したファイル（複数可、10件まで、各20MBまで）</label>
+        <input id="case-detail-files" type="file" name="files" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.csv,.png,.jpg,.jpeg,.gif">{{end}}
+        <label for="final-note">メモ（任意。取りまとめ部署だけ）</label><textarea id="final-note" name="note" style="min-height:54px"></textarea>
         <p><button class="btn small" type="submit">最終提出を記録する</button></p>
       </form>
       {{end}}
+</details>
     </div>
     {{end}}
 
     {{if .Data.Threads}}
-    <h2>宛先別質疑スレッド</h2>
-    <p class="muted">宛先ごとの質疑（疑義照会）の往復です。各スレッドは取りまとめ部署とその担当部署だけが閲覧・投稿できます。</p>
+    <h2>担当先ごとの質疑</h2>
+    <p class="muted">担当先ごとの質疑（疑義照会）の往復です。各質疑は取りまとめ部署とその担当部署だけが閲覧・投稿できます。</p>
     {{range .Data.Threads}}
     <div class="card">
       <h3 style="margin-top:0">{{.Recipient.OrgName}} との質疑</h3>
@@ -417,7 +427,7 @@
       <div class="activity-item">
         <p class="activity-head">
           <strong>{{.AuthorName}}</strong>
-          <span class="muted">{{.CreatedAt.Format "2006-01-02 15:04"}}</span>
+          <span class="muted">{{jstTime .CreatedAt}}</span>
         </p>
         <p class="activity-body">{{if .IsHidden}}{{hiddenText .AccidentHiding}}{{else}}{{.Body}}{{end}} <span class="muted">（コメントID {{.ID}}／案件ID {{$c.ID}}）</span></p>
       </div>
@@ -426,21 +436,21 @@
       {{end}}
       {{if not $c.IsArchived}}<form method="post" action="/cases/{{$c.ID}}/recipients/{{.Recipient.ID}}/comments">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <label>{{.Recipient.OrgName}} との質疑に投稿（{{$.CurrentUser.Name}} として投稿）</label>
-        <textarea name="body" style="min-height:64px"></textarea>
+        <label for="thread-{{.Recipient.ID}}">{{.Recipient.OrgName}} との質疑に投稿（{{$.CurrentUser.Name}} として投稿）</label>
+        <textarea id="thread-{{.Recipient.ID}}" name="body" style="min-height:64px"></textarea>
         <p><button class="btn small" type="submit">投稿する</button></p>
       </form>{{end}}
     </div>
     {{end}}
     {{end}}
 
-    <h2>アクティビティ</h2>
+    <h2>履歴とコメント</h2>
     <div class="card">
       {{range .Data.Activity}}
       <div class="activity-item {{.Kind}}">
         <p class="activity-head">
           <strong>{{.Actor}}</strong>
-          <span class="muted">{{.Time.Format "2006-01-02 15:04"}}</span>
+          <span class="muted">{{jstTime .Time}}</span>
           {{if eq .Kind "log"}}<span class="badge">履歴</span>{{end}}
           {{if .Scope}}<span class="badge reviewing">{{.Scope}}</span>{{end}}
         </p>
@@ -451,8 +461,8 @@
       {{end}}
       {{if not $c.IsArchived}}<form method="post" action="/cases/{{$c.ID}}/comments">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <label>{{if eq $c.Kind "external_outgoing"}}担当者メモ（電話・メールの質疑など）を追加{{else}}コメントを追加{{end}}（{{$.CurrentUser.Name}} として投稿）</label>
-        <textarea name="body" style="min-height:64px"></textarea>
+        <label for="case-comment">{{if eq $c.Kind "external_outgoing"}}担当者メモ（電話・メールの質疑など）を追加{{else}}コメントを追加{{end}}（{{$.CurrentUser.Name}} として投稿）</label>
+        <textarea id="case-comment" name="body" style="min-height:64px"></textarea>
         <p><button class="btn" type="submit">投稿する</button></p>
       </form>{{end}}
     </div>
@@ -462,33 +472,33 @@
     <div class="card">
       <h2 style="margin-top:0">詳細</h2>
       <table>
-        <tr><th>UID</th><td><span class="uid">{{$c.UID}}</span></td></tr>
-        <tr><th>種類</th><td>{{$c.KindLabel}}</td></tr>
-        <tr><th>回答方法</th><td>{{$c.ResponseMethodLabel}}</td></tr>
-        <tr><th>ステータス</th><td><span class="badge {{$c.Status}}">{{caseLabel $c}}</span>{{if $c.StatusReason}}<br>理由：{{$c.StatusReason}}<br><span class="muted">{{$c.StatusSetByName}}／{{jstTime $c.StatusSetAt}}</span>{{end}}</td></tr>
-        <tr><th>発出元</th><td>{{$c.SenderOrgName}}{{with index .Data.FormerNames $c.SenderOrgID}}<br><span class="muted">旧名：{{range $i, $h := .}}{{if $i}}、{{end}}{{$h.OldPath}}{{end}}</span>{{end}}</td></tr>
-        <tr><th>取りまとめ部署</th><td>{{$c.OwnerOrgName}}{{with index .Data.FormerNames $c.OwnerOrgID}}<br><span class="muted">旧名：{{range $i, $h := .}}{{if $i}}、{{end}}{{$h.OldPath}}{{end}}</span>{{end}}</td></tr>
-        <tr><th>担当者</th><td>{{if $c.OwnerName}}{{$c.OwnerName}}{{else}}－{{end}}</td></tr>
-        <tr><th>承認者（記録のみ）</th><td>{{if $c.ApproverName}}{{$c.ApproverName}}{{else}}－{{end}}</td></tr>
-        <tr><th>文書・依頼番号</th><td>{{if $c.DocNumber}}{{$c.DocNumber}}{{else}}－{{end}}</td></tr>
-        <tr><th>根拠・参考</th><td>{{if $c.Basis}}{{$c.Basis}}{{else}}－{{end}}</td></tr>
-        <tr><th>発出日</th><td>{{if $c.SentDate}}{{$c.SentDate}}{{else}}－{{end}}</td></tr>
-        {{if $c.InternalDeadline}}<tr><th>内部期限</th><td>{{$c.InternalDeadlineText}}</td></tr>{{end}}<tr><th>{{if eq $c.Kind "external_incoming"}}外部への提出期限{{else}}回答期限{{end}}</th><td>{{if $c.Deadline}}{{$c.DeadlineText}}{{else}}－{{end}}</td></tr><tr><th>ファイルの受け渡し</th><td>{{$c.FileHandoffLabel}}</td></tr>
-        <tr><th>進捗</th><td>
+        <tr><th scope="row">UID</th><td><span class="uid">{{$c.UID}}</span></td></tr>
+        <tr><th scope="row">種類</th><td>{{$c.KindLabel}}</td></tr>
+        <tr><th scope="row">回答方法</th><td>{{$c.ResponseMethodLabel}}</td></tr>
+        <tr><th scope="row">ステータス</th><td><span class="badge {{$c.Status}}">{{caseLabel $c}}</span>{{if $c.StatusReason}}<br>理由：{{$c.StatusReason}}<br><span class="muted">{{$c.StatusSetByName}}／{{jstTime $c.StatusSetAt}}</span>{{end}}</td></tr>
+        <tr><th scope="row">発出元</th><td>{{$c.SenderOrgName}}{{with index .Data.FormerNames $c.SenderOrgID}}<br><span class="muted">旧名：{{range $i, $h := .}}{{if $i}}、{{end}}{{$h.OldPath}}{{end}}</span>{{end}}</td></tr>
+        <tr><th scope="row">取りまとめ部署</th><td>{{$c.OwnerOrgName}}{{with index .Data.FormerNames $c.OwnerOrgID}}<br><span class="muted">旧名：{{range $i, $h := .}}{{if $i}}、{{end}}{{$h.OldPath}}{{end}}</span>{{end}}</td></tr>
+        <tr><th scope="row">担当者</th><td>{{if $c.OwnerName}}{{$c.OwnerName}}{{else}}－{{end}}</td></tr>
+        <tr><th scope="row">承認者（記録のみ）</th><td>{{if $c.ApproverName}}{{$c.ApproverName}}{{else}}－{{end}}</td></tr>
+        <tr><th scope="row">文書・依頼番号</th><td>{{if $c.DocNumber}}{{$c.DocNumber}}{{else}}－{{end}}</td></tr>
+        <tr><th scope="row">根拠・参考</th><td>{{if $c.Basis}}{{$c.Basis}}{{else}}－{{end}}</td></tr>
+        <tr><th scope="row">発出日</th><td>{{if $c.SentDate}}{{$c.SentDate}}{{else}}－{{end}}</td></tr>
+        {{if $c.InternalDeadline}}<tr><th scope="row">内部期限</th><td>{{withWeekday $c.InternalDeadlineText}}</td></tr>{{end}}<tr><th scope="row">{{if eq $c.Kind "external_incoming"}}外部への提出期限{{else}}回答期限{{end}}</th><td>{{if $c.Deadline}}{{withWeekday $c.DeadlineText}}{{else}}－{{end}}</td></tr><tr><th scope="row">ファイルの受け渡し</th><td>{{$c.FileHandoffLabel}}</td></tr>
+        <tr><th scope="row">進捗</th><td>
           {{if $c.RecipientTotal}}
           <div class="progress"><div style="width: {{progress $c}}%"></div></div>
           <span class="muted">{{$c.RecipientDone}} / {{$c.ApplicableRecipients}} 件（対象分。全{{$c.RecipientTotal}}件）（{{progress $c}}%）{{with $c.ProgressBreakdown}}　{{.}}{{end}}</span>
           {{else}}－{{end}}
         </td></tr>
-        <tr><th>作成</th><td>{{$c.CreatedAt.Format "2006-01-02 15:04"}}</td></tr>
-        <tr><th>更新</th><td>{{$c.UpdatedAt.Format "2006-01-02 15:04"}}</td></tr>
+        <tr><th scope="row">作成</th><td>{{jstTime $c.CreatedAt}}</td></tr>
+        <tr><th scope="row">更新</th><td>{{jstTime $c.UpdatedAt}}</td></tr>
       </table>
 
       {{if .Data.CanManageCase}}
       <form method="post" action="/cases/{{$c.ID}}/owner">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <label>案件担当者の変更</label>
-        <select name="owner_user_id">
+        <label for="case-owner">案件担当者の変更</label>
+        <select id="case-owner" name="owner_user_id">
           {{if .Data.OwnerInvalid}}<option value="current" selected>現在：{{$c.OwnerName}}（要確認）</option>{{end}}
           <option value="0" {{if not $c.OwnerUserID}}selected{{end}}>未指定</option>
           {{range .Data.OwnerCandidates}}<option value="{{.ID}}" {{if eq .ID $c.OwnerUserID}}selected{{end}}>{{.Name}}</option>{{end}}
@@ -498,27 +508,31 @@
       </form>
       {{end}}
       {{if eq $c.Status "cancelled"}}<p class="muted">中止・無効の案件は再開できません。必要な場合は複写または次回分として新しい案件を作ってください。提出済みのものと履歴はこのまま残ります。</p>{{end}}
-      {{if and .Data.CanManageCase (ne $c.Status "cancelled")}}<form method="post" action="/cases/{{$c.ID}}/status">
+      {{if and .Data.CanManageCase (ne $c.Status "cancelled")}}
+      <form id="case-status" method="post" action="/cases/{{$c.ID}}/status">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <label>ステータス変更</label>
-        <select name="status">
-          {{if eq $c.Direction "outgoing"}}
-          <option value="draft">下書き</option>
-          <option value="sent">発出済</option>
-          <option value="closed">締切・完了</option>
-          <option value="cancelled">中止・無効（理由必須・再開不可）</option>
-          {{else}}
-          <option value="not_started">受付</option>
-          <option value="in_progress">組織内集約・作成中</option>
-          <option value="in_review">承認手続き中</option>
-          <option value="answered">提出済</option>
-          <option value="cancelled">中止・無効（理由必須・再開不可）</option>
-          {{end}}
+        <label for="case-status-select">ステータス変更（現在：{{caseLabel $c}}）</label>
+        <select id="case-status-select" name="status">
+          {{range .Data.StatusOptions}}<option value="{{.Value}}"{{if eq .Value $c.Status}} selected{{end}}>{{.Label}}{{if eq .Value $c.Status}}（現在）{{end}}</option>{{end}}
         </select>
-        <input type="text" name="reason" placeholder="理由（中止・未決着のままの締切・再開は必須）">
-        <p class="muted">決着していない担当先（完了・該当なし・対象外以外）があるまま締め切るときと、中止・無効、締切済みの再開には理由が要ります。</p>
+        <label for="case-status-reason">理由（未決着のままの締切・再開は必須）</label>
+        <input id="case-status-reason" type="text" name="reason">
+        <p class="muted">いまの状態から進めるものだけを出しています。決着していない担当先（完了・該当なし・対象外以外）があるまま締め切るときと、締切済みの再開には理由が要ります。</p>
         <p><button class="btn small" type="submit">変更する</button></p>
-      </form>{{end}}
+      </form>
+      {{if not $c.IsTerminal}}<div class="danger">
+        <details><summary>中止・無効にする（再開できません）</summary>
+        <form method="post" action="/cases/{{$c.ID}}/status">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <input type="hidden" name="status" value="cancelled">
+          <input type="hidden" name="confirm_required" value="1">
+          <label for="case-cancel-reason">中止・無効の理由（必須。履歴に残ります）</label>
+          <input id="case-cancel-reason" type="text" name="reason" required>
+          <label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> 再開できないことを確認しました。必要な場合は新しい案件を作ります</label>
+          <p><button class="btn small sub" type="submit">中止・無効にする</button></p>
+        </form></details>
+      </div>{{end}}
+      {{end}}
       {{if .Data.CanEdit}}
       <p><a data-shortcut="e" aria-keyshortcuts="e" class="btn sub" href="/cases/{{$c.ID}}/edit">案件を編集する</a></p>
       <p class="muted">発出前のみ編集できます（件名・根拠・文書／依頼番号・調査項目・宛先など）。</p>
@@ -526,9 +540,9 @@
       {{if .Data.CanChangeDeadline}}
       <form method="post" action="/cases/{{$c.ID}}/deadline">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <label>回答期限の変更（理由必須・履歴に残ります）</label>
-        <input type="date" name="deadline" value="{{$c.Deadline}}"> <input type="time" name="deadline_time" value="{{$c.DeadlineTime}}" aria-label="期限の時刻（任意）">
-        <input type="text" name="reason" placeholder="変更理由" required>
+        <label for="deadline-change">回答期限の変更（理由必須・履歴に残ります）</label>
+        <input id="deadline-change" type="date" name="deadline" value="{{$c.Deadline}}"> <input type="time" name="deadline_time" value="{{$c.DeadlineTime}}" aria-label="期限の時刻（任意）">
+        <input type="text" name="reason" aria-label="変更理由" placeholder="変更理由" required>
         <p><button class="btn small" type="submit">期限を変更する</button></p>
       </form>
       {{end}}
@@ -550,31 +564,34 @@
     <div class="card" id="retention">
       <h2 style="margin-top:0">保持・アーカイブ</h2>
       <table>
-        <tr><th>保持見直し日</th><td>{{if $c.RetentionReviewDate}}{{$c.RetentionReviewDate}}{{else}}－（未設定）{{end}}</td></tr>
-        <tr><th>ホールド</th><td>{{if $c.HasHold}}<span class="badge returned">{{$c.HoldLabel}}</span> {{$c.HoldPlacedByName}}／{{jstTime $c.HoldPlacedAt}}{{if .Data.CanManageRetention}}<br>理由：{{$c.HoldReason}}{{end}}{{else}}－{{end}}</td></tr>
-        <tr><th>アーカイブ</th><td>{{if $c.IsArchived}}済み（{{$c.ArchivedByName}}／{{jstTime $c.ArchivedAt}}）{{else}}－{{end}}</td></tr>
+        <tr><th scope="row">保持見直し日</th><td>{{if $c.RetentionReviewDate}}{{$c.RetentionReviewDate}}{{else}}－（未設定）{{end}}</td></tr>
+        <tr><th scope="row">ホールド</th><td>{{if $c.HasHold}}<span class="badge returned">{{$c.HoldLabel}}</span> {{$c.HoldPlacedByName}}／{{jstTime $c.HoldPlacedAt}}{{if .Data.CanManageRetention}}<br>理由：{{$c.HoldReason}}{{end}}{{else}}－{{end}}</td></tr>
+        <tr><th scope="row">アーカイブ</th><td>{{if $c.IsArchived}}済み（{{$c.ArchivedByName}}／{{jstTime $c.ArchivedAt}}）{{else}}－{{end}}</td></tr>
       </table>
+<details><summary>保持・アーカイブの設定を変える</summary>
       {{if .Data.CanManageRetention}}
       {{if not $c.IsArchived}}
       <form method="post" action="/cases/{{$c.ID}}/retention-review">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <label>保持見直し日（組織の規程で決めた日をそのまま。空にすると取り消し）</label>
-        <input type="date" name="retention_review_date" value="{{$c.RetentionReviewDate}}">
+        <label for="retention-review-date">保持見直し日（組織の規程で決めた日をそのまま。空にすると取り消し）</label>
+        <input id="retention-review-date" type="date" name="retention_review_date" value="{{$c.RetentionReviewDate}}">
         <p><button class="btn small" type="submit">見直し日を保存</button></p>
       </form>
       {{end}}
       {{if $c.HasHold}}
       <form method="post" action="/cases/{{$c.ID}}/hold/release">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <p class="muted">ホールド中はアーカイブできず、サーバの purge-hidden もこの案件に触れません。</p>
+        <input type="hidden" name="confirm_required" value="1">
+        <label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> ホールドを解除して、アーカイブや物理整理の対象に戻します</label>
+        <p class="muted">ホールド中はアーカイブできず、サーバの非表示内容の物理整理もこの案件に触れません。</p>
         <p><button class="btn small sub" type="submit">ホールドを解除する</button></p>
       </form>
       {{else}}
       <form method="post" action="/cases/{{$c.ID}}/hold">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <label>法務・事務ホールド（理由必須。理由は取りまとめ部署だけが見ます）</label>
-        <select name="hold_kind"><option value="legal">法務ホールド</option><option value="administrative">事務ホールド</option></select>
-        <input type="text" name="hold_reason" placeholder="理由（必須）" required maxlength="1000">
+        <label for="hold-kind">法務・事務ホールド（理由必須。理由は取りまとめ部署だけが見ます）</label>
+        <select id="hold-kind" name="hold_kind"><option value="legal">法務ホールド</option><option value="administrative">事務ホールド</option></select>
+        <input type="text" name="hold_reason" aria-label="理由（必須）" placeholder="理由（必須）" required maxlength="1000">
         <p><button class="btn small sub" type="submit">ホールドを設定する</button></p>
       </form>
       {{end}}
@@ -592,6 +609,7 @@
       {{else}}<p class="muted">アーカイブできるのは、終了していてホールドのない案件だけです。</p>{{end}}
       <p><a href="/archive">自部署の年次アーカイブ候補とパッケージ</a></p>
       {{end}}
+</details>
     </div>
 
     <div class="card" id="periodic">
@@ -600,9 +618,9 @@
       <a data-shortcut="[" hidden href="/cases/{{.Data.Previous.ID}}">前回分</a></p>{{end}}
       {{if .Data.Next}}<p>次回分：<a data-shortcut="]" aria-keyshortcuts="]" href="/cases/{{.Data.Next.ID}}">{{.Data.Next.Title}}</a> <span class="uid">{{.Data.Next.UID}}</span></p>{{end}}
       {{if or $c.IsPeriodic .Data.Previous .Data.Next}}
-      <table><tr><th>回</th><th>期限・発出日</th><th>状態</th><th>進捗</th></tr>
+      <table><thead><tr><th scope="col">回</th><th scope="col">期限・発出日</th><th scope="col">状態</th><th scope="col">進捗</th></tr></thead>
       {{range .Data.Editions}}<tr><td>{{if eq .ID $c.ID}}<strong>{{.Title}}</strong>{{else}}<a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a>{{end}}<br><span class="uid">{{.UID}}</span></td>
-      <td>{{if .Deadline}}{{.DeadlineText}}{{else if .SentDate}}{{.SentDate}}{{else}}{{.CreatedAt.Format "2006-01-02"}}{{end}}</td>
+      <td>{{if .Deadline}}{{withWeekday .DeadlineText}}{{else if .SentDate}}{{.SentDate}}{{else}}{{jstTime .CreatedAt}}{{end}}</td>
       <td>{{caseLabel .}}</td><td>{{.RecipientDone}}/{{.ApplicableRecipients}}{{with .ProgressBreakdown}}<br><span class="muted">{{.}}</span>{{end}}</td></tr>{{end}}</table>
       {{if gt .Data.EditionsTotal (len .Data.Editions)}}<p class="muted">自分が見られる全{{.Data.EditionsTotal}}回のうち直近{{len .Data.Editions}}回を表示しています。<a href="/cases/{{$c.ID}}?editions=all#periodic">全{{.Data.EditionsTotal}}回を表示</a></p>
       {{else if and .Data.EditionsAll (gt .Data.EditionsTotal 12)}}<p class="muted">自分が見られる全{{.Data.EditionsTotal}}回を表示しています。<a href="/cases/{{$c.ID}}#periodic">直近12回に戻す</a></p>{{end}}
@@ -610,10 +628,11 @@
       {{if and .Data.CanDuplicate (not .Data.Next) (not $c.IsArchived)}}
       <p><a class="btn" href="/cases/{{$c.ID}}/next-edition">次回分を作成</a></p>
       <p class="muted">{{if $c.CadenceLabel}}定期区分（{{$c.CadenceLabel}}）の分だけ、件名のはっきりした年月・四半期と期限を進めます。{{else}}単発案件から作ると年次になり、件名の年と期限を1年進めます。{{end}}確認画面で、廃止・新規・担当者交代を見て、現行様式・担当先・担当者・関係者の引き継ぎを選びます。回答・提出物・コメント・質疑・旧様式・履歴は引き継ぎません。</p>{{end}}
+<details><summary>定期区分・前回分の結び付けを変える</summary>
       {{if .Data.CanManagePeriodic}}
       <form method="post" action="/cases/{{$c.ID}}/periodic"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-      <label>定期照会</label>
-      <select name="cadence">
+      <label for="case-cadence">定期照会</label>
+      <select id="case-cadence" name="cadence">
         <option value="" {{if not $c.EffectiveCadence}}selected{{end}}>単発</option>
         <option value="monthly" {{if eq $c.EffectiveCadence "monthly"}}selected{{end}}>月次</option>
         <option value="quarterly" {{if eq $c.EffectiveCadence "quarterly"}}selected{{end}}>四半期</option>
@@ -623,11 +642,12 @@
       <p><button class="btn small sub" type="submit">定期区分を保存</button></p></form>
       {{if and (not $c.PreviousCaseID) .Data.LinkCandidates}}
       <form method="post" action="/cases/{{$c.ID}}/link-previous"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-      <label>既にある案件を前回分として結び付ける</label>
-      <select name="previous_case_id">{{range .Data.LinkCandidates}}<option value="{{.ID}}">{{.UID}} {{.Title}}（{{if .Deadline}}{{.DeadlineText}}{{else if .SentDate}}{{.SentDate}}{{else}}{{.CreatedAt.Format "2006-01-02"}}{{end}}）</option>{{end}}</select>
+      <label for="previous-case">既にある案件を前回分として結び付ける</label>
+      <select id="previous-case" name="previous_case_id">{{range .Data.LinkCandidates}}<option value="{{.ID}}">{{.UID}} {{.Title}}（{{if .Deadline}}{{withWeekday .DeadlineText}}{{else if .SentDate}}{{.SentDate}}{{else}}{{jstTime .CreatedAt}}{{end}}）</option>{{end}}</select>
       <p class="muted">区分・発出元が同じで定期区分の合う、自組織が関係する案件だけが候補です。</p>
       <p><button class="btn small sub" type="submit">前回分として結び付ける</button></p></form>{{end}}
       {{end}}
+</details>
     </div>
 
     <div class="card">
@@ -638,18 +658,19 @@
         {{if $.Data.CanManageWatchers}}
         <form method="post" action="/cases/{{$c.ID}}/watchers/{{.UserID}}/remove" class="inline-form">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-          <button class="btn small sub" type="submit">外す</button>
+          <button class="btn small sub" type="submit" aria-label="関係者{{.UserName}}を外す">外す</button>
         </form>
         {{end}}
       </div>
       {{else}}
       <p class="muted">関係者は登録されていません。</p>
       {{end}}
+<details><summary>関係者を追加する</summary>
       {{if and .Data.CanManageWatchers .Data.WatcherCandidates}}
       <form method="post" action="/cases/{{$c.ID}}/watchers">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <label>関係者を追加</label>
-        <select name="user_id">
+        <label for="watcher-user">関係者を追加</label>
+        <select id="watcher-user" name="user_id">
           {{range .Data.WatcherCandidates}}
           <option value="{{.UserID}}">{{.Name}}（{{.OrgName}}）</option>
           {{end}}
@@ -657,6 +678,7 @@
         <p><button class="btn small" type="submit">追加する</button></p>
       </form>
       {{end}}
+</details>
     </div>
   </aside>
 </div>

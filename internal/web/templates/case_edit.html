@@ -1,61 +1,61 @@
 {{define "content"}}
 {{$c := .Data.Case}}
 <h1>案件を編集</h1>
-{{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
+{{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
 <p class="muted">編集できるのは発出前の案件のみです。発出後は調査項目・宛先を変更できません。回答期限の変更は理由が必須で、変更履歴に残ります。</p>
 <form data-primary-form method="post" action="/cases/{{$c.ID}}/edit">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <div class="card">
-    <label>回答方法</label>
+    <p style="font-weight:bold; margin:14px 0 4px; font-size:14px">回答方法</p>
     <label style="font-weight:normal"><input type="radio" name="response_method" value="file" {{if not $c.IsForm}}checked{{end}}> 既存様式のファイル提出（標準）</label>
     <label style="font-weight:normal"><input type="radio" name="response_method" value="form" {{if $c.IsForm}}checked{{end}}> 画面入力（任意。少ない定型数値向け）</label>
     <p class="muted">回答・提出が始まった後は回答方法を変更できません。ファイル提出では調査項目は使いません。</p>
-    <label>ファイルの受け渡し</label>
+    <p style="font-weight:bold; margin:14px 0 4px; font-size:14px">ファイルの受け渡し</p>
     <label style="font-weight:normal"><input type="radio" name="file_handoff" value="reference" {{if not $c.AllowsFileUpload}}checked{{end}}> 既存経路で受け渡し、参照を記録（標準）</label>
     <label style="font-weight:normal"><input type="radio" name="file_handoff" value="upload" {{if $c.AllowsFileUpload}}checked{{end}}> Shokaiへ実体も置ける（例外）</label>
     <p class="muted">提出・最終提出の実体が既にShokaiにある案件は、実体を消したり宙に浮かせたりしないため参照標準へ戻せません。</p>
-    <label>件名 *</label>
-    <input type="text" name="title" value="{{$c.Title}}" required>
+    <label for="edit-title">件名（必須）</label>
+    <input type="text" id="edit-title" name="title" value="{{$c.Title}}" required>
 
-    <label>説明・依頼文</label>
-    <textarea name="description">{{$c.Description}}</textarea>
+    <label for="edit-description">説明・依頼文</label>
+    <textarea id="edit-description" name="description">{{$c.Description}}</textarea>
 
-    <label>根拠・参考（任意。規程・契約・依頼文書・法令など）</label>
-    <input type="text" name="basis" value="{{$c.Basis}}">
+    <label for="edit-basis">根拠・参考（任意。規程・契約・依頼文書・法令など）</label>
+    <input type="text" id="edit-basis" name="basis" value="{{$c.Basis}}">
 
-    <label>文書・依頼番号（任意）</label>
-    <input type="text" name="doc_number" value="{{$c.DocNumber}}">
+    <label for="edit-doc-number">文書・依頼番号（任意）</label>
+    <input type="text" id="edit-doc-number" name="doc_number" value="{{$c.DocNumber}}">
 
-    <label>発出日</label>
-    <input type="date" name="sent_date" value="{{$c.SentDate}}">
+    <label for="edit-sent-date">発出日</label>
+    <input type="date" id="edit-sent-date" name="sent_date" value="{{$c.SentDate}}">
 
-    <label>担当者</label>
-    <select name="owner_user_id">
+    <label for="edit-owner">担当者</label>
+    <select id="edit-owner" name="owner_user_id">
       <option value="">（未設定）</option>
       {{range .Data.OrgUsers}}<option value="{{.ID}}" {{if eq .ID $c.OwnerUserID}}selected{{end}}>{{.Name}}</option>{{end}}
     </select>
 
-    <label>承認者（記録のみ）</label>
-    <select name="approver_user_id">
+    <label for="edit-approver">承認者（記録のみ）</label>
+    <select id="edit-approver" name="approver_user_id">
       <option value="">（未設定）</option>
       {{range .Data.OrgUsers}}<option value="{{.ID}}" {{if eq .ID $c.ApproverUserID}}selected{{end}}>{{.Name}}</option>{{end}}
     </select>
     <p class="muted">承認手続きは既存の仕組みで行ってください。Shokaiは承認の経路や順序を持たず、名前を記録するだけです。</p>
 
-    <label>定期照会</label>
-    <select name="cadence">
+    <label for="edit-cadence">定期照会</label>
+    <select id="edit-cadence" name="cadence">
       <option value="" {{if not $c.EffectiveCadence}}selected{{end}}>単発</option>
       <option value="monthly" {{if eq $c.EffectiveCadence "monthly"}}selected{{end}}>月次</option>
       <option value="quarterly" {{if eq $c.EffectiveCadence "quarterly"}}selected{{end}}>四半期</option>
       <option value="annual" {{if eq $c.EffectiveCadence "annual"}}selected{{end}}>年次</option>
     </select>
     <p class="muted">過去の回と結び付いた案件は単発に戻せません。周期を変えるとシリーズ全体に適用されます。</p>
-    <label>回答期限</label>
-    <input type="date" name="deadline" value="{{$c.Deadline}}"> <input type="time" name="deadline_time" value="{{$c.DeadlineTime}}" aria-label="期限の時刻（任意）">
+    <label for="edit-deadline">回答期限</label>
+    <input type="date" id="edit-deadline" name="deadline" value="{{$c.Deadline}}"> <input type="time" name="deadline_time" value="{{$c.DeadlineTime}}" aria-label="期限の時刻（任意）">
 
-    {{if eq $c.Kind "external_incoming"}}<label>内部期限</label><input type="date" name="internal_deadline" value="{{$c.InternalDeadline}}"> <input type="time" name="internal_deadline_time" value="{{$c.InternalDeadlineTime}}" aria-label="内部期限の時刻（任意）">{{end}}
-    <label>期限変更理由（期限を変更する場合のみ必須）</label>
-    <input type="text" name="deadline_reason">
+    {{if eq $c.Kind "external_incoming"}}<label for="edit-internal-deadline">内部期限</label><input type="date" id="edit-internal-deadline" name="internal_deadline" value="{{$c.InternalDeadline}}"> <input type="time" name="internal_deadline_time" value="{{$c.InternalDeadlineTime}}" aria-label="内部期限の時刻（任意）">{{end}}
+    <label for="edit-deadline-reason">期限変更理由（期限を変更する場合のみ必須）</label>
+    <input type="text" id="edit-deadline-reason" name="deadline_reason" value="{{.Data.DeadlineReason}}">
   </div>
 
   <h2>{{if eq $c.Kind "external_incoming"}}担当部署{{else}}宛先{{end}}</h2>
@@ -72,10 +72,10 @@
     {{range .Data.Rows}}
     <div class="question-row">
       <input type="hidden" name="q{{.Index}}_id" value="{{.ID}}">
-      <label>項目{{.Index}}：項目名</label>
-      <input type="text" name="q{{.Index}}_label" value="{{.Label}}">
-      <label>形式</label>
-      <select name="q{{.Index}}_type">
+      <label for="q{{.Index}}-label">項目{{.Index}}：項目名</label>
+      <input type="text" id="q{{.Index}}-label" name="q{{.Index}}_label" value="{{.Label}}">
+      <label for="q{{.Index}}-type">形式</label>
+      <select id="q{{.Index}}-type" name="q{{.Index}}_type">
         <option value="text" {{if eq .Type "text"}}selected{{end}}>短文</option>
         <option value="number" {{if eq .Type "number"}}selected{{end}}>数値</option>
         <option value="amount" {{if eq .Type "amount"}}selected{{end}}>金額</option>
@@ -84,29 +84,29 @@
         <option value="date" {{if eq .Type "date"}}selected{{end}}>日付</option>
         <option value="free" {{if eq .Type "free"}}selected{{end}}>自由記述</option>
       </select>
-      <label>選択肢（形式が「単一選択」「複数選択」の場合のみ、1行に1つ）</label>
-      <textarea name="q{{.Index}}_options" style="min-height:54px">{{.Options}}</textarea>
+      <label for="q{{.Index}}-options">選択肢（形式が「単一選択」「複数選択」の場合のみ、1行に1つ）</label>
+      <textarea id="q{{.Index}}-options" name="q{{.Index}}_options" style="min-height:54px">{{.Options}}</textarea>
       <label style="font-weight:normal"><input type="checkbox" name="q{{.Index}}_required" value="1" {{if .Required}}checked{{end}}> 必須</label>
-      <label>セクション（見出し）</label>
-      <input type="text" name="q{{.Index}}_section" value="{{.Section}}">
-      <label>補足説明（記入要領）</label>
-      <input type="text" name="q{{.Index}}_help" value="{{.HelpText}}">
-      <label>記入例</label>
-      <input type="text" name="q{{.Index}}_example" value="{{.Example}}">
-      <label>単位（数値のみ）</label>
-      <input type="text" name="q{{.Index}}_unit" value="{{.Unit}}">
-      <label>小数桁数（数値のみ。空欄＝制限なし、0＝整数のみ）</label>
-      <input type="number" name="q{{.Index}}_decimals" min="0" max="10" value="{{if ge .DecimalPlaces 0}}{{.DecimalPlaces}}{{end}}">
-      <label>入力値の範囲（数値・金額のみ。下限）</label>
-      <input type="text" name="q{{.Index}}_min" value="{{.MinValue}}">
-      <label>入力値の範囲（数値・金額のみ。上限）</label>
-      <input type="text" name="q{{.Index}}_max" value="{{.MaxValue}}">
+      <label for="q{{.Index}}-section">セクション（見出し）</label>
+      <input type="text" id="q{{.Index}}-section" name="q{{.Index}}_section" value="{{.Section}}">
+      <label for="q{{.Index}}-help">補足説明（記入要領）</label>
+      <input type="text" id="q{{.Index}}-help" name="q{{.Index}}_help" value="{{.HelpText}}">
+      <label for="q{{.Index}}-example">記入例</label>
+      <input type="text" id="q{{.Index}}-example" name="q{{.Index}}_example" value="{{.Example}}">
+      <label for="q{{.Index}}-unit">単位（数値のみ）</label>
+      <input type="text" id="q{{.Index}}-unit" name="q{{.Index}}_unit" value="{{.Unit}}">
+      <label for="q{{.Index}}-decimals">小数桁数（数値のみ。空欄＝制限なし、0＝整数のみ）</label>
+      <input type="number" id="q{{.Index}}-decimals" name="q{{.Index}}_decimals" min="0" max="10" value="{{if .DecimalsText}}{{.DecimalsText}}{{else if ge .DecimalPlaces 0}}{{.DecimalPlaces}}{{end}}">
+      <label for="q{{.Index}}-min">入力値の範囲（数値・金額のみ。下限）</label>
+      <input type="text" id="q{{.Index}}-min" name="q{{.Index}}_min" value="{{.MinValue}}">
+      <label for="q{{.Index}}-max">入力値の範囲（数値・金額のみ。上限）</label>
+      <input type="text" id="q{{.Index}}-max" name="q{{.Index}}_max" value="{{.MaxValue}}">
     </div>
     {{end}}
     <p class="muted">項目名を空にすると、その項目は削除されます（回答が既にある項目は削除できません）。空の行は追加用の予備です。</p>
   </div></div>
 
-  <p><button class="btn" type="submit">保存する</button>
+  <p><button class="btn" data-primary-submit type="submit">保存する</button>
   <a class="btn sub" href="/cases/{{$c.ID}}">キャンセル</a></p>
 </form>
 <script>(function(){function t(){document.getElementById("question-builder").hidden=document.querySelector('input[name="response_method"]:checked').value!=="form";}document.querySelectorAll('input[name="response_method"]').forEach(function(x){x.addEventListener("change",t);});t();})();</script>

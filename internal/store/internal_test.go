@@ -2,38 +2,34 @@ package store
 
 import (
 	"database/sql"
-	"path/filepath"
-	"sort"
 	"strings"
 	"testing"
 
 	"shokai/internal/model"
 )
 
+// legacyDB is the shared old-database fixture: the schema as of the
+// named migration (testdb_test.go) plus a few rows that exist at
+// every version the migration tests start from. Seeding is fixture
+// work, so it runs in one unsynced transaction; the production Open
+// the caller then migrates with is untouched.
 func legacyDB(t *testing.T, through string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "legacy.db")
+	path := legacySchemaDB(t, through)
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	_, _ = db.Exec(`CREATE TABLE schema_migrations(version TEXT PRIMARY KEY,applied_at TEXT NOT NULL)`)
-	entries, _ := migrationsFS.ReadDir("migrations")
-	var names []string
-	for _, e := range entries {
-		if e.Name() <= through {
-			names = append(names, e.Name())
-		}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`PRAGMA synchronous=OFF`); err != nil {
+		t.Fatal(err)
 	}
-	sort.Strings(names)
-	for _, n := range names {
-		b, _ := migrationsFS.ReadFile("migrations/" + n)
-		if _, err := db.Exec(string(b)); err != nil {
-			t.Fatalf("%s: %v", n, err)
-		}
-		_, _ = db.Exec(`INSERT INTO schema_migrations VALUES(?,datetime('now'))`, n)
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer tx.Rollback()
 	stmts := []string{
 		`INSERT INTO organizations(id,name,code) VALUES(1,'企画係','own'),(2,'旧回答組織','legacy'),(3,'環境省','moe'),(4,'市','city')`,
 		`INSERT INTO users(id,org_id,name,email,role,password_hash) VALUES(1,1,'職員','a@x','sender','x'),(2,2,'旧','b@x','member','x')`,
@@ -41,9 +37,12 @@ func legacyDB(t *testing.T, through string) string {
 		`INSERT INTO case_recipients(case_id,org_id,status) VALUES(1,2,'sent'),(2,4,'sent'),(3,1,'sent')`,
 	}
 	for _, q := range stmts {
-		if _, err := db.Exec(q); err != nil {
+		if _, err := tx.Exec(q); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
 	}
 	return path
 }
@@ -73,8 +72,7 @@ func TestInternalMigrationV011AndCurrent(t *testing.T) {
 }
 
 func TestHierarchyPartiesIssuePeriodicVisibility(t *testing.T) {
-	st, _ := Open(filepath.Join(t.TempDir(), "x.db"))
-	defer st.Close()
+	st := newTestStore(t)
 	mk := func(name, code, kind string, parent int64) int64 {
 		id, err := st.CreateOrganizationFull(model.Organization{Name: name, Code: code, Kind: kind, ParentID: parent, Active: true})
 		if err != nil {

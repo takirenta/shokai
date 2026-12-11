@@ -2,25 +2,25 @@
 <h1>事故対応</h1>
 <p class="muted">管理者はアカウントの管理者で、全案件の閲覧者ではありません。この画面では案件の件名・ファイル名・本文は表示しません。項目を見られる人から報告されたIDで操作してください。</p>
 {{if .Data.Notice}}<p class="card">{{.Data.Notice}}</p>{{end}}
-{{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
+{{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
 
 <h2>提出ファイル・外部参照・コメント・質疑の非表示</h2>
 <div class="card">
-<p class="muted">個人情報や機密情報を含む誤提出・誤投稿を非表示にします。項目の横に表示されている「提出ファイルID」「提出外部参照ID」「最終提出外部参照ID」または「コメントID」と案件IDを、報告されたとおりに入力してください。非表示にすると画面・ダウンロード・ZIP・CSV・JSONからは、理由分類・管理者・日時だけの墓標が見えます。元に戻す操作はありません。物理削除はサーバコマンドでのみ行えます。外部参照の物理削除はShokaiのメタデータを空にするだけで、決裁システム・メール・共有フォルダや古いバックアップの複製は消しません。</p>
+<p class="muted">個人情報や機密情報を含む誤提出・誤投稿を非表示にします。項目の横に表示されている「提出ファイルID」「提出外部参照ID」「最終提出外部参照ID」または「コメントID」と案件IDを、報告されたとおりに入力してください。非表示にすると画面・ダウンロード・ZIP・CSV・JSONからは、理由分類・管理者・日時だけの非表示の記録が見えます。元に戻す操作はありません。物理削除はサーバコマンドでのみ行えます。外部参照の物理削除はShokaiの参照の記録を空にするだけで、決裁システム・メール・共有フォルダや古いバックアップの複製は消しません。</p>
 <form method="post" action="/admin/accidents/lookup">
 <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-<label>種別</label>
-<select name="item_type">
+<label for="accident-type">種別</label>
+<select id="accident-type" name="item_type">
 <option value="submission_file">提出ファイル</option>
 <option value="final_submission_file">最終提出ファイル</option>
 <option value="submission_reference">提出外部参照</option>
 <option value="final_submission_reference">最終提出外部参照</option>
 <option value="comment">コメント・質疑投稿</option>
 </select>
-<label>項目ID</label>
-<input type="number" name="item_id" min="1" required>
-<label>案件ID</label>
-<input type="number" name="case_id" min="1" required>
+<label for="accident-item">項目ID</label>
+<input id="accident-item" type="number" name="item_id" min="1" required>
+<label for="accident-case">案件ID</label>
+<input id="accident-case" type="number" name="case_id" min="1" required>
 <p><button class="btn small" type="submit">確認する</button></p>
 </form>
 {{with .Data.Item}}
@@ -35,11 +35,13 @@
 <input type="hidden" name="item_type" value="{{.Type}}">
 <input type="hidden" name="item_id" value="{{.ID}}">
 <input type="hidden" name="case_id" value="{{.CaseID}}">
-<label>理由分類（必須。自由記述はありません）</label>
-<select name="reason_category" required>
+<input type="hidden" name="confirm_required" value="1">
+<label for="hide-reason">理由分類（必須。自由記述はありません）</label>
+<select id="hide-reason" name="reason_category" required>
 <option value="">選んでください</option>
 {{range $.Data.Categories}}<option value="{{.}}">{{hideCategoryLabel .}}</option>{{end}}
 </select>
+<label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> 元に戻す操作がないことを確認しました</label>
 <p><button class="btn small" type="submit">非表示にする</button></p>
 </form>
 {{end}}
@@ -49,19 +51,19 @@
 <h2>取りまとめ部署に有効な担当者がいない案件</h2>
 <p class="muted">件名は表示しません。移管先の担当者を選ぶと、その部署へ案件が移り、担当者になります。担当先・関係者は変わりません。移管は案件の履歴に残ります。</p>
 <table>
-<tr><th>UID</th><th>種類</th><th>ステータス</th><th>期限</th><th>取りまとめ部署</th><th>担当先数</th><th>移管</th></tr>
+<thead><tr><th scope="col">UID</th><th scope="col">種類</th><th scope="col">ステータス</th><th scope="col">期限</th><th scope="col">取りまとめ部署</th><th scope="col">担当先数</th><th scope="col">移管</th></tr></thead>
 {{range .Data.Orphaned}}
 <tr>
 <td><span class="uid">{{.UID}}</span></td>
 <td>{{kindLabel .Kind}}</td>
 <td>{{caseStatusLabel .Direction .Status}}</td>
-<td>{{.DeadlineText}}{{if .InternalDeadline}}<br><span class="muted">組織内 {{.InternalDeadlineText}}</span>{{end}}</td>
+<td>{{withWeekday .DeadlineText}}{{if .InternalDeadline}}<br><span class="muted">組織内 {{withWeekday .InternalDeadlineText}}</span>{{end}}</td>
 <td>{{.OwnerOrgName}}</td>
 <td>{{.RecipientTotal}}</td>
 <td>
 <form method="post" action="/admin/accidents/orphaned/{{.ID}}/reassign" class="inline-form">
 <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-<select name="target_user_id" required>
+<select name="target_user_id" aria-label="移管先の担当者" required>
 <option value="">移管先の担当者</option>
 {{range $.Data.Candidates}}<option value="{{.UserID}}">{{.OrgName}}／{{.Name}}</option>{{end}}
 </select>

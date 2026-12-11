@@ -922,13 +922,16 @@ type WatcherCandidate struct {
 	OrgName string
 }
 
-// Reminder methods （催促の手段， D-03). "mail" records a reminder
-// carried out by mail outside the system; phase 1 never sends mail
-// itself (architecture doc).
+// Reminder methods （催促の手段， D-03). Every one records a contact
+// that actually happened outside Shokai; Shokai sends nothing and
+// creates no notification for a reminder. ReminderSystem is legacy
+// rows only: the screens no longer offer it, because choosing it
+// never notified anyone, and its label says so. Chat is recorded
+// as ReminderOther until a migration can widen the stored check.
 const (
 	ReminderPhone  = "phone"  // 電話
 	ReminderMail   = "mail"   // メール
-	ReminderSystem = "system" // システム内通知
+	ReminderSystem = "system" // 旧記録のみ（通知は出ていません）
 	ReminderOther  = "other"  // その他
 )
 
@@ -941,9 +944,9 @@ func ReminderMethodLabel(m string) string {
 	case ReminderMail:
 		return "メール"
 	case ReminderSystem:
-		return "システム内通知"
+		return "記録のみ（旧・通知なし）"
 	case ReminderOther:
-		return "その他"
+		return "チャット・その他"
 	}
 	return m
 }

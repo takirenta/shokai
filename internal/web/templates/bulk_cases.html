@@ -1,7 +1,7 @@
 {{define "content"}}
 {{$d := .Data}}
 <h1>表から下書き案件を作成</h1>
-{{if $d.Error}}<p class="error">{{$d.Error}}</p>{{end}}
+{{if $d.Error}}<p class="error" role="alert">{{$d.Error}}</p>{{end}}
 
 {{if eq $d.Stage "upload"}}
 <div class="card">
@@ -10,7 +10,7 @@
 <p>見出しはこの列ちょうど（順番は自由）：</p>
 <p><code>{{$d.Columns}}</code></p>
 <table>
-<tr><th>列</th><th>内容</th></tr>
+<thead><tr><th scope="col">列</th><th scope="col">内容</th></tr></thead>
 <tr><td><code>kind</code></td><td><code>internal</code>（組織内照会）か <code>external_outgoing</code>（外部への発照会（記録））。日本語表示でも可。発出元・取りまとめは常にあなたの部署です</td></tr>
 <tr><td><code>title</code></td><td>件名（必須）</td></tr>
 <tr><td><code>deadline</code>、<code>deadline_time</code></td><td>回答期限。<code>2026-12-20</code>（<code>2026/12/20</code> も可）と、任意の時刻 <code>15:00</code>。空でも可</td></tr>
@@ -49,19 +49,31 @@
 {{if or (eq $d.Stage "preview") (eq $d.Stage "result")}}
 {{$p := $d.Plan}}
 <p>{{$p.Delimiter}}／{{$p.Encoding}}／{{len $p.Rows}}行{{if $p.ActorOrgName}}／発出元・取りまとめ：{{$p.ActorOrgName}}{{end}}</p>
-{{range $p.FileErrors}}<p class="error">{{.}}</p>{{end}}
+{{range $p.FileErrors}}<p class="error" role="alert">{{.}}</p>{{end}}
 <table>
-<tr><th>行</th><th>案件</th><th>期限</th><th>宛先</th><th>担当者</th><th>警告・エラー</th></tr>
+<thead><tr><th scope="col">行</th><th scope="col">案件</th><th scope="col">期限</th><th scope="col">宛先</th><th scope="col">担当者</th><th scope="col">警告・エラー</th></tr></thead>
 {{range $p.Rows}}<tr>
 <td>{{.Line}}</td>
 <td><span class="badge">{{.KindLabel}}</span><br>{{if .CaseID}}<a href="/cases/{{.CaseID}}">{{.Title}}</a><br><span class="uid">{{.UID}}</span>{{else}}{{.Title}}{{end}}<br><span class="muted">{{.FileHandoffLabel}}</span>{{if .DocNumber}}<br>文書・依頼番号：{{.DocNumber}}{{end}}{{if .Basis}}<br>根拠・参考：{{.Basis}}{{end}}{{if .Description}}<br>{{.Description}}{{end}}</td>
-<td>{{with .DeadlineText}}{{.}}{{else}}－{{end}}</td>
+<td>{{with .DeadlineText}}{{withWeekday .}}{{else}}－{{end}}</td>
 <td>{{range .RecipientText}}{{.}}<br>{{end}}</td>
 <td>{{.OwnerName}}</td>
-<td>{{range .Warnings}}<p>{{.}}</p>{{end}}{{range .Errors}}<p class="error">{{.}}</p>{{end}}</td>
+<td>{{range .Warnings}}<p>{{.}}</p>{{end}}{{range .Errors}}<p class="error" role="alert">{{.}}</p>{{end}}</td>
 </tr>{{end}}
 </table>
 
+{{if $d.Table}}
+<div class="card">
+<h2>貼り付けた表を直す</h2>
+<p class="muted">貼り付けた内容をそのまま残しています。直して、もう一度プレビューしてください。</p>
+<form method="post" action="/bulk-cases/preview">
+<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+<label for="bulk-case-table-again">CSV・TSV</label>
+<textarea id="bulk-case-table-again" name="table" rows="12" style="min-height:220px; font-family:ui-monospace, Menlo, Consolas, monospace;">{{$d.Table}}</textarea>
+<p><button class="btn sub" type="submit">直した表をプレビュー</button></p>
+</form>
+</div>
+{{end}}
 {{if eq $d.Stage "preview"}}
 {{if $d.Token}}
 <form method="post" action="/bulk-cases/apply" data-primary-form>
@@ -71,7 +83,7 @@
 <p><button class="btn" type="submit" data-primary-submit>この内容で下書きを作成する</button></p>
 </form>
 {{else}}
-<p class="error">エラーがあるため作成できません。表を直して入れ直してください。何も作成していません。</p>
+<p class="error" role="alert">エラーがあるため作成できません。表を直して入れ直してください。何も作成していません。</p>
 {{end}}
 <p><a href="/bulk-cases">入れ直す</a></p>
 {{else}}

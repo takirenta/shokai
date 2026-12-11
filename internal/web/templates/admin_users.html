@@ -1,21 +1,21 @@
 {{define "content"}}
 <h1>ユーザー管理</h1>
 <p class="muted">アカウントの作成・無効化・パスワード再発行を行います。アカウントは削除せず無効化します（監査ログの記録を保つため）。</p>
-{{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
+{{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
 <form method="get" action="/admin/users">
   <p>
-    <select name="org" style="width:auto">
+    <select name="org" style="width:auto" aria-label="所属部署で絞り込む">
       <option value="" {{if eq .Data.OrgFilter 0}}selected{{end}}>すべての組織</option>
       {{range .Data.Orgs}}<option value="{{.ID}}" {{if eq .ID $.Data.OrgFilter}}selected{{end}}>{{.Name}}</option>{{end}}
     </select>
-    <input type="text" name="q" value="{{.Data.Query}}" placeholder="氏名・ログインID・利用者IDで検索" style="width:auto">
+    <input type="text" name="q" value="{{.Data.Query}}" aria-label="氏名・ログインID・利用者IDで検索" placeholder="氏名・ログインID・利用者IDで検索" style="width:auto">
     <button class="btn sub small" type="submit">検索・絞り込む</button>
-    <a class="btn small" href="/admin/users/new">ユーザーを作成</a>
+    <a class="btn small" href="/admin/users/new">利用者を作成</a>
     <a class="btn sub small" href="/admin/users/import">利用者CSV取り込み</a>
   </p>
 </form>
 <table>
-  <tr><th>氏名</th><th>ログインID</th><th>所属部署</th><th>役割</th><th>状態</th><th>最終ログイン</th><th>パスワード変更</th><th>操作</th></tr>
+  <thead><tr><th scope="col">氏名</th><th scope="col">ログインID</th><th scope="col">所属部署</th><th scope="col">役割</th><th scope="col">状態</th><th scope="col">最終ログイン</th><th scope="col">パスワード変更</th><th scope="col">操作</th></tr></thead>
   {{range .Data.Users}}
   <tr>
     <td>{{.Name}}</td>
@@ -31,25 +31,31 @@
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <button class="btn sub small" type="submit">ロック解除</button>
       </form>{{end}}
-      <form class="inline-form" method="post" action="/admin/users/{{.ID}}/reset-password">
+      <details><summary class="muted">パスワード再発行</summary>
+      <form method="post" action="/admin/users/{{.ID}}/reset-password">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <button class="btn sub small" type="submit">パスワード再発行</button>
-      </form>
+        <input type="hidden" name="confirm_required" value="1">
+        <label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> {{.Name}}の今のパスワードとログインを無効にして再発行します</label>
+        <button class="btn sub small" type="submit" aria-label="{{.Name}}のパスワードを再発行">パスワード再発行</button>
+      </form></details>
       {{if .Disabled}}
       <form class="inline-form" method="post" action="/admin/users/{{.ID}}/enable">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <button class="btn sub small" type="submit">有効化</button>
       </form>
       {{else}}
-      <form class="inline-form" method="post" action="/admin/users/{{.ID}}/disable">
+      <details><summary class="muted">無効化</summary>
+      <form method="post" action="/admin/users/{{.ID}}/disable">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <button class="btn sub small" type="submit">無効化</button>
-      </form>
+        <input type="hidden" name="confirm_required" value="1">
+        <label style="font-weight:normal"><input type="checkbox" name="confirm" value="1" required> {{.Name}}を無効化します（ログイン中でも切断されます。記録は残ります）</label>
+        <button class="btn sub small" type="submit" aria-label="{{.Name}}を無効化">無効化</button>
+      </form></details>
       {{end}}
     </td>
   </tr>
   {{else}}
-  <tr><td colspan="8">該当するユーザーがいません。</td></tr>
+  <tr><td colspan="8">該当する利用者がいません。条件を変えるか、<a href="/admin/users/new">利用者を作成</a>してください。</td></tr>
   {{end}}
 </table>
 {{end}}

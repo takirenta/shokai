@@ -1,5 +1,6 @@
 {{define "content"}}
-<h1>ボード</h1>
+<h1>状態別ボード</h1>
+<p class="muted">状態ごとに見るだけの画面です。ドラッグでは動かしません。状態の変更は案件詳細で行い、理由が要るものは理由と一緒に残ります。</p>
 <p class="tabs">
   <a href="/board?kind=internal">組織内照会</a> <a href="/board?kind=external_incoming">外部からの受照会</a> <a href="/board?kind=external_outgoing">外部への発照会（記録）</a>
   <a href="/cases">一覧表示に戻る</a>
@@ -14,7 +15,7 @@
     <div class="board-card">
       <p class="card-title"><a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a></p>
       <p><span class="uid">{{.UID}}</span>{{if .IsPeriodic}} <span class="badge">定期・{{.CadenceLabel}}</span>{{end}}</p>
-      <p class="muted"><span class="badge">{{.KindLabel}}</span> <span class="badge">{{.ResponseMethodLabel}}</span><br>{{.SenderOrgName}}<br>取りまとめ：{{.OwnerOrgName}}{{if .EffectiveDeadline}} ／ 期限 {{.EffectiveDeadlineText}}{{end}}</p>
+      <p class="muted"><span class="badge">{{.KindLabel}}</span> <span class="badge">{{.ResponseMethodLabel}}</span><br>{{.SenderOrgName}}<br>取りまとめ：{{.OwnerOrgName}}{{if .EffectiveDeadline}} ／ 期限 {{withWeekday .EffectiveDeadlineText}}{{end}}</p>
       {{if .RecipientTotal}}
       <div class="progress"><div style="width: {{progress .Case}}%"></div></div>
       <p class="muted">回答 {{.RecipientDone}} / {{.ApplicableRecipients}} 件（対象分。全{{.RecipientTotal}}件）{{with .ProgressBreakdown}}<br>{{.}}{{end}}</p>
@@ -23,7 +24,7 @@
       {{if .Duplicable}}
       <form method="post" action="/cases/{{.ID}}/duplicate" class="inline-form">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-        <button class="btn small sub" type="submit">複写</button>
+        <button class="btn small sub" type="submit" aria-label="「{{.Title}}」を複写">複写</button>
       </form>
       {{end}}
     </div>

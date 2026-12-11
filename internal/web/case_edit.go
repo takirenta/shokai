@@ -102,7 +102,8 @@ type editQuestionRow struct {
 	HelpText      string
 	Example       string
 	Unit          string
-	DecimalPlaces int // -1 = unconstrained (blank in the form)
+	DecimalPlaces int    // -1 = unconstrained (blank in the form)
+	DecimalsText  string // posted text on a re-render, valid or not
 	MinValue      string
 	MaxValue      string
 }
@@ -114,6 +115,7 @@ type editCaseData struct {
 	Organizations   []model.Organization
 	OrgUsers        []model.User
 	Error           string
+	DeadlineReason  string
 }
 
 func (srv *Server) buildEditCaseData(c model.Case, recipients []model.Recipient, errMsg string) (editCaseData, error) {
@@ -207,6 +209,59 @@ func (srv *Server) editCaseForm(w http.ResponseWriter, r *http.Request) {
 	srv.render(w, r, "case_edit.html", "案件を編集", data)
 }
 
+// editAgain re-renders the edit screen with the posted values in
+// place of the stored ones, so a validation error discards nothing.
+func (srv *Server) editAgain(w http.ResponseWriter, r *http.Request, c model.Case, recipients []model.Recipient, user model.User, status int, msg string) {
+	data, err := srv.buildEditCaseData(c, recipients, msg)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "編集画面の取得に失敗しました")
+		return
+	}
+	users, _ := srv.store.ListUsers()
+	data.OrgUsers = orgUsersOf(users, user.OrgID)
+	data.DeadlineReason = r.FormValue("deadline_reason")
+	v := &data.Case
+	v.Title, v.Description = r.FormValue("title"), r.FormValue("description")
+	v.Basis, v.DocNumber, v.SentDate = r.FormValue("basis"), r.FormValue("doc_number"), r.FormValue("sent_date")
+	v.Deadline, v.DeadlineTime = r.FormValue("deadline"), r.FormValue("deadline_time")
+	if _, ok := r.Form["internal_deadline"]; ok {
+		v.InternalDeadline, v.InternalDeadlineTime = r.FormValue("internal_deadline"), r.FormValue("internal_deadline_time")
+	}
+	if m := r.FormValue("response_method"); m == model.ResponseFile || m == model.ResponseForm {
+		v.ResponseMethod = m
+	}
+	if h := r.FormValue("file_handoff"); model.ValidFileHandoff(h) {
+		v.FileHandoff = h
+	}
+	if cad := r.FormValue("cadence"); model.ValidCadence(cad) {
+		v.Cadence = cad
+	}
+	v.OwnerUserID, _ = strconv.ParseInt(r.FormValue("owner_user_id"), 10, 64)
+	v.ApproverUserID, _ = strconv.ParseInt(r.FormValue("approver_user_id"), 10, 64)
+	data.RecipientOrgIDs = map[int64]bool{}
+	for _, raw := range r.Form["recipient_org_id"] {
+		if id, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			data.RecipientOrgIDs[id] = true
+		}
+	}
+	var rows []editQuestionRow
+	for i := 1; ; i++ {
+		if _, ok := r.Form[fmt.Sprintf("q%d_label", i)]; !ok {
+			break
+		}
+		q, _ := parseQuestionFields(r, fmt.Sprintf("q%d", i))
+		id, _ := strconv.ParseInt(r.FormValue(fmt.Sprintf("q%d_id", i)), 10, 64)
+		rows = append(rows, editQuestionRow{Index: i, ID: id, Label: q.Label, Type: q.Type,
+			Options: q.Options, Required: q.Required, Section: q.Section, HelpText: q.HelpText,
+			Example: q.Example, Unit: q.Unit, DecimalPlaces: q.DecimalPlaces,
+			DecimalsText: r.FormValue(fmt.Sprintf("q%d_decimals", i)), MinValue: q.MinValue, MaxValue: q.MaxValue})
+	}
+	if len(rows) > 0 {
+		data.Rows = rows
+	}
+	srv.renderStatus(w, r, status, "case_edit.html", "案件を編集", data)
+}
+
 func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
@@ -228,14 +283,7 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 	// --- validate everything before mutating --------------------
 	title := strings.TrimSpace(r.FormValue("title"))
 	if title == "" {
-		data, err := srv.buildEditCaseData(c, recipients, "件名は必須です")
-		if err != nil {
-			fail(w, http.StatusInternalServerError, "編集画面の取得に失敗しました")
-			return
-		}
-		users, _ := srv.store.ListUsers()
-		data.OrgUsers = orgUsersOf(users, user.OrgID)
-		srv.render(w, r, "case_edit.html", "案件を編集", data)
+		srv.editAgain(w, r, c, recipients, user, 0, "件名は必須です")
 		return
 	}
 	newDeadline := r.FormValue("deadline")
@@ -248,20 +296,13 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 	}
 	if !model.ValidDate(newDeadline) || !model.ValidClock(newDeadlineTime) ||
 		!model.ValidDate(r.FormValue("internal_deadline")) || !model.ValidClock(r.FormValue("internal_deadline_time")) {
-		fail(w, http.StatusBadRequest, "期限の日付・時刻が不正です")
+		srv.editAgain(w, r, c, recipients, user, http.StatusBadRequest, "期限の日付・時刻が不正です")
 		return
 	}
 	deadlineReason := strings.TrimSpace(r.FormValue("deadline_reason"))
 	deadlineChanged := newDeadline != c.Deadline || newDeadlineTime != c.DeadlineTime
 	if deadlineChanged && deadlineReason == "" {
-		data, err := srv.buildEditCaseData(c, recipients, "回答期限を変更する場合は、変更理由を入力してください（D-05：理由は変更履歴に残ります）")
-		if err != nil {
-			fail(w, http.StatusInternalServerError, "編集画面の取得に失敗しました")
-			return
-		}
-		users, _ := srv.store.ListUsers()
-		data.OrgUsers = orgUsersOf(users, user.OrgID)
-		srv.render(w, r, "case_edit.html", "案件を編集", data)
+		srv.editAgain(w, r, c, recipients, user, 0, "回答期限を変更する場合は、変更理由を入力してください（理由は変更履歴に残ります）")
 		return
 	}
 
@@ -281,14 +322,7 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 		}
 		q, defErr := parseQuestionFields(r, fmt.Sprintf("q%d", i))
 		if defErr != "" {
-			data, err := srv.buildEditCaseData(c, recipients, fmt.Sprintf("調査項目%d：%s", i, defErr))
-			if err != nil {
-				fail(w, http.StatusInternalServerError, "編集画面の取得に失敗しました")
-				return
-			}
-			users, _ := srv.store.ListUsers()
-			data.OrgUsers = orgUsersOf(users, user.OrgID)
-			srv.render(w, r, "case_edit.html", "案件を編集", data)
+			srv.editAgain(w, r, c, recipients, user, 0, fmt.Sprintf("調査項目%d：%s", i, defErr))
 			return
 		}
 		edits = append(edits, store.QuestionEdit{ID: qid, Question: q})
@@ -299,20 +333,20 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 		responseMethod = c.ResponseMethod
 	}
 	if responseMethod != model.ResponseFile && responseMethod != model.ResponseForm {
-		fail(w, http.StatusBadRequest, "不正な回答方法です")
+		srv.editAgain(w, r, c, recipients, user, http.StatusBadRequest, "不正な回答方法です")
 		return
 	}
 	if responseMethod != c.ResponseMethod {
 		has, err := srv.store.CaseHasResponses(c.ID)
 		if err != nil || has {
-			fail(w, http.StatusBadRequest, "回答・提出が始まった案件の回答方法は変更できません")
+			srv.editAgain(w, r, c, recipients, user, http.StatusBadRequest, "回答・提出が始まった案件の回答方法は変更できません")
 			return
 		}
 	}
 	if responseMethod == model.ResponseFile {
 		edits = nil
 	} else if len(edits) == 0 {
-		fail(w, http.StatusBadRequest, "画面入力の場合は調査項目を1つ以上入力してください")
+		srv.editAgain(w, r, c, recipients, user, http.StatusBadRequest, "画面入力の場合は調査項目を1つ以上入力してください")
 		return
 	}
 
@@ -332,7 +366,7 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 		existing[rec.OrgID] = true
 	}
 	if err := srv.store.ValidateCaseParties(c.Kind, c.SenderOrgID, c.OwnerOrgID, recipientOrgs, existing); err != nil {
-		fail(w, http.StatusBadRequest, "案件種類に対して担当部署・宛先の組み合わせが正しくありません")
+		srv.editAgain(w, r, c, recipients, user, http.StatusBadRequest, "案件種類に対して担当部署・宛先の組み合わせが正しくありません")
 		return
 	}
 
@@ -350,7 +384,7 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 		fileHandoff = model.FileHandoffUpload
 	}
 	if fileHandoff != "" && !model.ValidFileHandoff(fileHandoff) {
-		fail(w, http.StatusBadRequest, "ファイルの受け渡し方針が不正です")
+		srv.editAgain(w, r, c, recipients, user, http.StatusBadRequest, "ファイルの受け渡し方針が不正です")
 		return
 	}
 	basics := store.CaseBasics{
@@ -366,16 +400,16 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !model.ValidDate(basics.SentDate) {
-		fail(w, http.StatusBadRequest, "発出日が不正です")
+		srv.editAgain(w, r, c, recipients, user, http.StatusBadRequest, "発出日が不正です")
 		return
 	}
 	if err := srv.store.CheckCadenceChange(c, basics.Cadence); err != nil {
-		fail(w, http.StatusBadRequest, "定期区分が正しくありません。過去の回と結び付いた案件は単発に戻せません")
+		srv.editAgain(w, r, c, recipients, user, http.StatusBadRequest, "定期区分が正しくありません。過去の回と結び付いた案件は単発に戻せません")
 		return
 	}
 
 	if err := srv.store.CheckFileHandoffChange(c, fileHandoff); err != nil {
-		fail(w, http.StatusBadRequest, "提出・最終提出の実体が既にShokaiにあるため、参照標準へ戻せません（実体は削除していません）")
+		srv.editAgain(w, r, c, recipients, user, http.StatusBadRequest, "提出・最終提出の実体が既にShokaiにあるため、参照標準へ戻せません（実体は削除していません）")
 		return
 	}
 
@@ -592,7 +626,7 @@ func (srv *Server) changeDeadline(w http.ResponseWriter, r *http.Request) {
 	}
 	reason := strings.TrimSpace(r.FormValue("reason"))
 	if reason == "" {
-		fail(w, http.StatusBadRequest, "期限の変更には理由が必要です（D-05：理由は変更履歴に残ります）")
+		fail(w, http.StatusBadRequest, "期限の変更には理由が必要です（理由は変更履歴に残ります）")
 		return
 	}
 	newDeadline := r.FormValue("deadline")

@@ -237,7 +237,7 @@ func TestSearchShortAndLiteralKeywords(t *testing.T) {
 }
 
 func TestSearchIndexCheckRebuildAndBackup(t *testing.T) {
-	w := newSearchWorld(t)
+	w := newSearchWorldOn(t, newProductionTestStore(t)) // check/backup subject: see testdb_test.go
 	id := w.mk(t, NewCase{Kind: "internal", Title: "索引検査カッパ",
 		SenderOrgID: w.org["a"], OwnerOrgID: w.org["a"], Status: "sent",
 		RecipientOrg: []int64{w.org["b"]}})

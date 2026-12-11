@@ -1,19 +1,19 @@
 {{define "content"}}
 <h1>ユーザーを作成</h1>
-{{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
+{{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
 <div class="card">
   <form method="post" action="/admin/users">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-    <label>所属部署</label>
-    <select name="org_id">
+    <label for="admin-user-new-org-id">所属部署</label>
+    <select id="admin-user-new-org-id" name="org_id">
       {{range .Data.Orgs}}<option value="{{.ID}}" {{if eq .ID $.Data.OrgID}}selected{{end}}>{{.DisplayName}}</option>{{end}}
     </select>
-    <label>氏名</label>
-    <input type="text" name="name" value="{{.Data.Name}}" required>
-    <label>ログインID（メールアドレス）</label>
-    <input type="text" name="email" value="{{.Data.Email}}" required>
-    <label>役割</label>
-    <select name="role">
+    <label for="admin-user-new-name">氏名</label>
+    <input id="admin-user-new-name" type="text" name="name" value="{{.Data.Name}}" required>
+    <label for="admin-user-new-email">ログインID（メールアドレス）</label>
+    <input id="admin-user-new-email" type="text" name="email" value="{{.Data.Email}}" required>
+    <label for="admin-user-new-role">役割</label>
+    <select id="admin-user-new-role" name="role">
       <option value="admin" {{if eq .Data.Role "admin"}}selected{{end}}>管理者</option>
       <option value="staff" {{if eq .Data.Role "staff"}}selected{{end}}>利用者</option>
       <option value="viewer" {{if eq .Data.Role "viewer"}}selected{{end}}>閲覧者</option>

@@ -1,24 +1,13 @@
 package store
 
 import (
-	"path/filepath"
 	"testing"
 
 	"shokai/internal/model"
 )
 
-// newTestStore opens a store on a throwaway database file with all
-// migrations applied.
-func newTestStore(t *testing.T) *Store {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "test.db")
-	st, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { st.Close() })
-	return st
-}
+// newTestStore and the rest of the test database setup live in
+// testdb_test.go.
 
 // fixture is a small organization/user/case world shared by the
 // store tests: a sender organization, a recipient organization and

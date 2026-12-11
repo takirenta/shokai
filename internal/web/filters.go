@@ -308,6 +308,9 @@ func (srv *Server) applyFilter(w http.ResponseWriter, r *http.Request) {
 // deleteFilter handles POST /filters/{id}/delete. Only the owner
 // may delete a filter (store.DeleteSavedFilter enforces it).
 func (srv *Server) deleteFilter(w http.ResponseWriter, r *http.Request) {
+	if !confirmChecked(w, r, "保存済みフィルタを削除する") {
+		return
+	}
 	id, err := pathID(r, "id")
 	if err != nil {
 		fail(w, http.StatusBadRequest, "不正なIDです")

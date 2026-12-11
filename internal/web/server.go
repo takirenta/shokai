@@ -6,9 +6,11 @@ package web
 import (
 	"embed"
 	"fmt"
+	"html"
 	"html/template"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -94,6 +96,17 @@ func NewWithDeployment(st *store.Store, deployment Deployment) (*Server, error) 
 			}
 			return t.In(jst).Format("2006-01-02 15:04")
 		},
+		"withWeekday": withWeekday,
+		// jstText is jstTime for a stored timestamp still in its
+		// raw UTC text form (a recipient row's 回答日時).
+		"jstText": func(s string) string {
+			t := store.ParseTime(s)
+			if t.IsZero() {
+				return s
+			}
+			return t.In(jst).Format("2006-01-02 15:04")
+		},
+		"referenceRowsData": makeReferenceRows,
 		"contactLine": func(o model.Organization) string {
 			return store.ContactLine(o.ContactName, o.ContactDepartment, o.ContactEmail, o.ContactPhone)
 		},
@@ -120,7 +133,7 @@ func NewWithDeployment(st *store.Store, deployment Deployment) (*Server, error) 
 	}
 
 	pages := []string{
-		"dashboard.html",
+		"dashboard.html", "error.html", "help.html",
 		"cases.html", "board.html", "case_new.html", "case_detail.html", "case_edit.html",
 		"answer.html", "submission.html", "aggregate.html", "audit.html", "password.html", "reminders.html", "handover.html",
 		"notifications.html", "quick.html", "archive.html", "bulk_references.html", "bulk_cases.html",
@@ -199,6 +212,7 @@ func (srv *Server) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /healthz", srv.healthz) // system.go: asks the DB, says ok/ng only
 	mux.HandleFunc("GET /dashboard", srv.dashboard)
+	mux.HandleFunc("GET /help", srv.helpPage)
 	mux.HandleFunc("GET /cases", srv.listCases)
 	mux.HandleFunc("POST /filters", srv.saveFilter)
 	mux.HandleFunc("GET /filters/{id}/apply", srv.applyFilter)
@@ -342,11 +356,20 @@ type pageData struct {
 	// UnreadNotifications is the current user's unread count,
 	// shown as the header notification indicator (N-01).
 	UnreadNotifications int
-	Data                any
+	// Path is the request path, for aria-current in the nav.
+	Path string
+	Data any
 }
 
 // render executes a page template with the shared layout data.
 func (srv *Server) render(w http.ResponseWriter, r *http.Request, page, title string, data any) {
+	srv.renderStatus(w, r, 0, page, title, data)
+}
+
+// renderStatus is render with an explicit status, for a form
+// re-rendered after a validation error: the status the plain error
+// used to carry stays, the typing stays too.
+func (srv *Server) renderStatus(w http.ResponseWriter, r *http.Request, status int, page, title string, data any) {
 	users, _ := srv.store.ListUsers()
 	user := currentUser(r)
 	unread := 0
@@ -360,9 +383,13 @@ func (srv *Server) render(w http.ResponseWriter, r *http.Request, page, title st
 		CSRFToken:           csrfToken(r),
 		DevAuth:             srv.devAuth,
 		UnreadNotifications: unread,
+		Path:                r.URL.Path,
 		Data:                data,
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if status > 0 {
+		w.WriteHeader(status)
+	}
 	if err := srv.tmpl[page].ExecuteTemplate(w, "layout", pd); err != nil {
 		// Headers may already be sent; log and move on. The error
 		// text stays out of the log — template errors can quote
@@ -371,9 +398,78 @@ func (srv *Server) render(w http.ResponseWriter, r *http.Request, page, title st
 	}
 }
 
-// fail renders a plain error response.
+type errorData struct {
+	Status  int
+	Message string
+	BackURL string
+}
+
+// safeBackURL keeps a same-origin Referer as a local path only:
+// scheme, host and fragment are discarded, so the error page can
+// never link off this application.
+func safeBackURL(referer, host string) string {
+	u, err := url.Parse(referer)
+	if err != nil || u.Host != host || !strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//") {
+		return ""
+	}
+	if u.RawQuery != "" {
+		return u.Path + "?" + u.RawQuery
+	}
+	return u.Path
+}
+
+// fail answers with an error page instead of a plain-text dead
+// end: the shared layout (nav, back to the screen the person came
+// from, dashboard) when the request is authenticated, a small
+// standalone page otherwise. The status code and the message are
+// exactly what the caller passed, as they were when this was plain
+// text; the request facts ride on the response recorder
+// (middleware.go), so the several hundred call sites did not have
+// to learn about rendering.
 func fail(w http.ResponseWriter, status int, msg string) {
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	var state *requestState
+	for cur := w; cur != nil; {
+		if rec, ok := cur.(*responseRecorder); ok {
+			state = rec.state
+			break
+		}
+		uw, ok := cur.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			break
+		}
+		cur = uw.Unwrap()
+	}
+	back := ""
+	if state != nil {
+		back = safeBackURL(state.referer, state.host)
+	}
+	if state != nil && state.srv != nil && state.user.ID > 0 {
+		srv := state.srv
+		users, _ := srv.store.ListUsers()
+		unread, _ := srv.store.CountUnreadNotifications(state.user.ID)
+		w.WriteHeader(status)
+		pd := pageData{Title: "エラー", CurrentUser: state.user, Users: users,
+			CSRFToken: state.csrf, DevAuth: srv.devAuth, UnreadNotifications: unread,
+			Path: state.path, Data: errorData{Status: status, Message: msg, BackURL: back}}
+		if err := srv.tmpl["error.html"].ExecuteTemplate(w, "layout", pd); err == nil {
+			return
+		}
+		return // headers are sent; nothing honest is left to add
+	}
 	w.WriteHeader(status)
-	fmt.Fprintln(w, msg)
+	fmt.Fprintf(w, "<!DOCTYPE html>\n<html lang=\"ja\"><head><meta charset=\"utf-8\">"+
+		"<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"+
+		"<title>エラー - Shokai（照会）</title>"+
+		"<style>body{font-family:sans-serif;margin:0;color:#222;background:#f6f6f4}"+
+		"main{max-width:640px;margin:48px auto;padding:0 16px}"+
+		".card{background:#fff;border:1px solid #ddd;border-radius:6px;padding:16px 20px}"+
+		".error{background:#f6cfcf;padding:10px 14px;border-radius:4px}"+
+		"a{color:#1f4e5f}:focus-visible{outline:3px solid #b85c00;outline-offset:2px}</style></head>"+
+		"<body><main><h1>うまくいきませんでした</h1><div class=\"card\">"+
+		"<p class=\"error\" role=\"alert\">%s</p>", html.EscapeString(msg))
+	if back != "" {
+		fmt.Fprintf(w, "<p><a href=\"%s\">前の画面に戻る</a></p>", html.EscapeString(back))
+	}
+	fmt.Fprintln(w, "<p><a href=\"/dashboard\">ダッシュボードへ</a>／<a href=\"/login\">ログインへ</a></p></div></main></body></html>")
 }

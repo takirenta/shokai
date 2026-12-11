@@ -1,15 +1,15 @@
 {{define "content"}}
 {{$p := .Data.Preview}}{{$o := $p.Options}}
 <h1>組織改編・廃止：{{$p.Unit.DisplayName}}</h1>
-{{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
+{{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
 <p class="muted">終了した案件と過去の担当先は、当時の部署のまま履歴に残します。移せるのは、開いている案件と未完了の担当先、有効な利用者だけです。管理者は案件の中身を読む立場ではないため、ここには件数と、移管できないもののUID・理由だけを表示します（件名は表示しません）。</p>
 
 <div class="card">
 <h2 style="margin-top:0">1. 後継部署と移すものを選ぶ</h2>
 <form method="get" action="/admin/orgs/{{$p.Unit.ID}}/restructure">
 <input type="hidden" name="preview" value="1">
-<label>後継部署（任意。有効な部署のみ。この部署自身と配下は選べません）</label>
-<select name="successor_id">
+<label for="admin-restructure-successor-id">後継部署（任意。有効な部署のみ。この部署自身と配下は選べません）</label>
+<select id="admin-restructure-successor-id" name="successor_id">
 <option value="0">なし（廃止だけ）</option>
 {{range .Data.Candidates}}<option value="{{.ID}}" {{if eq .ID $o.SuccessorID}}selected{{end}}>{{.DisplayName}}</option>{{end}}
 </select>
@@ -26,8 +26,8 @@
 </fieldset>
 {{end}}
 {{if $p.Children}}
-<label>子部署（{{len $p.Children}}件：{{range $i, $c := $p.Children}}{{if $i}}、{{end}}{{$c.Name}}{{end}}）</label>
-<select name="child_mode">
+<label for="admin-restructure-child-mode">子部署（{{len $p.Children}}件：{{range $i, $c := $p.Children}}{{if $i}}、{{end}}{{$c.Name}}{{end}}）</label>
+<select id="admin-restructure-child-mode" name="child_mode">
 <option value="keep" {{if eq $o.ChildMode "keep"}}selected{{end}}>そのまま（廃止部署の下に残す）</option>
 <option value="successor" {{if eq $o.ChildMode "successor"}}selected{{end}}>後継部署の下へ</option>
 <option value="parent" {{if eq $o.ChildMode "parent"}}selected{{end}}>親部署の下へ（親がなければ最上位）</option>
@@ -40,17 +40,17 @@
 <div class="card">
 <h2 style="margin-top:0">2. 内容</h2>
 <table>
-<tr><th>部署</th><td>{{$p.Unit.DisplayName}}（{{if $p.Unit.Active}}有効{{else}}廃止済み{{end}}）</td></tr>
-<tr><th>後継部署</th><td>{{if $p.Successor}}{{$p.Successor.DisplayName}}{{else}}なし{{end}}</td></tr>
-<tr><th>利用者</th><td>有効{{$p.EnabledUsers}}件／無効化済み{{$p.DisabledUsers}}件／関係者登録{{$p.WatcherCount}}件</td></tr>
-<tr><th>開いている取りまとめ案件</th><td>{{$p.OpenOwned}}件{{if $p.OwnedBlocked}}（うち移管できないもの{{$p.OwnedBlocked}}件）{{end}}{{if $p.OpenSenderOnly}}／発出元のみの旧データ{{$p.OpenSenderOnly}}件{{end}}</td></tr>
-<tr><th>未完了の担当先</th><td>{{$p.OpenRecipients}}件{{if $p.RecipientsBlocked}}（うち移管できないもの{{$p.RecipientsBlocked}}件）{{end}}</td></tr>
-<tr><th>履歴のまま残るもの</th><td>終了した取りまとめ案件{{$p.TerminalOwned}}件／過去の担当先{{$p.PastRecipientRows}}件</td></tr>
+<tr><th scope="row">部署</th><td>{{$p.Unit.DisplayName}}（{{if $p.Unit.Active}}有効{{else}}廃止済み{{end}}）</td></tr>
+<tr><th scope="row">後継部署</th><td>{{if $p.Successor}}{{$p.Successor.DisplayName}}{{else}}なし{{end}}</td></tr>
+<tr><th scope="row">利用者</th><td>有効{{$p.EnabledUsers}}件／無効化済み{{$p.DisabledUsers}}件／関係者登録{{$p.WatcherCount}}件</td></tr>
+<tr><th scope="row">開いている取りまとめ案件</th><td>{{$p.OpenOwned}}件{{if $p.OwnedBlocked}}（うち移管できないもの{{$p.OwnedBlocked}}件）{{end}}{{if $p.OpenSenderOnly}}／発出元のみの旧データ{{$p.OpenSenderOnly}}件{{end}}</td></tr>
+<tr><th scope="row">未完了の担当先</th><td>{{$p.OpenRecipients}}件{{if $p.RecipientsBlocked}}（うち移管できないもの{{$p.RecipientsBlocked}}件）{{end}}</td></tr>
+<tr><th scope="row">履歴のまま残るもの</th><td>終了した取りまとめ案件{{$p.TerminalOwned}}件／過去の担当先{{$p.PastRecipientRows}}件</td></tr>
 </table>
 <p class="muted">移した案件・担当先の担当者は、後継部署の有効な担当者のときだけ残し、そうでなければ未指定に戻します（案件の履歴に残ります）。承認者（記録のみ）は変えません。後継部署が読めるようになるのは、実際に移した開いている案件だけです。</p>
 {{if $p.Blocked}}
 <h3>移管できないもの</h3>
-<table><tr><th>UID</th><th>区分</th><th>状態</th><th>立場</th><th>理由</th></tr>
+<table><thead><tr><th scope="col">UID</th><th scope="col">区分</th><th scope="col">状態</th><th scope="col">立場</th><th scope="col">理由</th></tr></thead>
 {{range $p.Blocked}}<tr><td><span class="uid">{{.UID}}</span></td><td>{{kindLabel .Kind}}</td><td>{{caseStatusLabel .Direction .Status}}</td><td>{{.Role}}</td><td>{{.Reason}}</td></tr>{{end}}
 </table>
 {{end}}

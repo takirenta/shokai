@@ -81,7 +81,7 @@ func writeBytes(t *testing.T, st *Store, caseID int64, storage, body string) str
 }
 
 func TestAccidentHideMaskCarriedAndPurge(t *testing.T) {
-	st := newTestStore(t)
+	st := newProductionTestStore(t) // purge subject: see testdb_test.go
 	w := newAccWorld(t, st)
 	caseID, recs := w.caseTo(t, st, "a", "b", "c")
 	secretPath := writeBytes(t, st, caseID, "storage-secret", "SECRET-BYTES")

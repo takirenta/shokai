@@ -267,7 +267,7 @@ func TestPreMigrationSnapshotFailureFailsClosed(t *testing.T) {
 // The snapshot helper itself refuses (the Open integration above is
 // skipped where a read-only directory still allows writes).
 func TestPreMigrationBackupError(t *testing.T) {
-	st := newTestStore(t)
+	st := newProductionTestStore(t) // snapshot subject: see testdb_test.go
 	dest := filepath.Join(t.TempDir(), "missing", "x.db")
 	if _, err := preMigrationBackup(st.db, dest, MigrationState{Pending: []string{"9999.sql"}}); err == nil {
 		t.Fatal("snapshot into a missing directory succeeded")

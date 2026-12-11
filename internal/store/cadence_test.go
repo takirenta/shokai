@@ -228,22 +228,10 @@ func mustCandidates(t *testing.T, st *Store, c model.Case, org int64) []model.Ca
 // A database at the previous master (0014): periodic cases were
 // annual by definition and must migrate to annual with anchors.
 func TestMigrateCadenceFrom0014(t *testing.T) {
-	path := t.TempDir() + "/old.db"
+	path := legacySchemaDB(t, "0014_file_submissions.sql")
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
 		t.Fatal(err)
-	}
-	db.Exec(`CREATE TABLE schema_migrations(version TEXT PRIMARY KEY,applied_at TEXT NOT NULL)`)
-	entries, _ := migrationsFS.ReadDir("migrations")
-	for _, e := range entries {
-		if e.Name() >= "0015" {
-			continue
-		}
-		b, _ := migrationsFS.ReadFile("migrations/" + e.Name())
-		if _, err := db.Exec(string(b)); err != nil {
-			t.Fatal(e.Name(), err)
-		}
-		db.Exec(`INSERT INTO schema_migrations VALUES(?,?)`, e.Name(), Now())
 	}
 	db.Exec(`INSERT INTO organizations(id,name,code) VALUES(1,'a','a')`)
 	db.Exec(`INSERT INTO cases(id,direction,kind,title,sender_org_id,owner_org_id,status,deadline,is_periodic,series_id) VALUES(1,'outgoing','internal','annual',1,1,'sent','2027-01-31',1,1)`)

@@ -1,0 +1,12 @@
+{{define "content"}}
+<h1>うまくいきませんでした</h1>
+<div class="card">
+<p class="error" role="alert">{{.Data.Message}}</p>
+<p>
+{{if .Data.BackURL}}<a class="btn" href="{{.Data.BackURL}}">前の画面に戻る</a> {{end}}
+<a class="btn sub" href="/dashboard">ダッシュボードへ</a>
+<a class="btn sub" href="/cases">案件一覧へ</a>
+</p>
+<p class="muted">入力していた内容がこの画面に残っていない場合は、ブラウザの「戻る」で入力画面に戻れることがあります。ファイルの選択だけはブラウザの仕様で戻せないため、選び直してください。</p>
+</div>
+{{end}}

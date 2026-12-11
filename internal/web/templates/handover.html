@@ -1,6 +1,6 @@
 {{define "handoverTable"}}
 <table>
-  <tr><th>役割</th><th>案件</th><th>状態</th><th>担当者</th><th>期限</th></tr>
+  <thead><tr><th scope="col">役割</th><th scope="col">案件</th><th scope="col">状態</th><th scope="col">担当者</th><th scope="col">期限</th></tr></thead>
   {{range .}}
   <tr>
     <td>{{.RoleLabel}}</td>
@@ -8,7 +8,7 @@
       <span class="muted">{{.Case.KindLabel}}{{if .Case.CadenceLabel}}／{{.Case.CadenceLabel}}{{end}}</span></td>
     <td>{{.StatusLabel}}{{if .RecipientStatusLabel}}<br><span class="muted">担当先：{{.RecipientStatusLabel}}</span>{{end}}</td>
     <td>{{if .PersonName}}{{.PersonName}}{{else}}－{{end}}{{if .Problem}}<br><span class="badge returned">{{.Problem}}</span>{{end}}</td>
-    <td>{{if .Case.EffectiveDeadlineText}}{{.Case.EffectiveDeadlineText}}{{else}}－{{end}}{{if .Overdue}} <span class="badge returned">期限超過</span>{{end}}</td>
+    <td>{{if .Case.EffectiveDeadlineText}}{{withWeekday .Case.EffectiveDeadlineText}}{{else}}－{{end}}{{if .Overdue}} <span class="badge returned">期限超過</span>{{end}}</td>
   </tr>
   {{else}}
   <tr><td colspan="5" class="muted">ありません。</td></tr>
@@ -18,14 +18,14 @@
 
 {{define "content"}}
 <h1>引き継ぎ{{if .Data.UnitName}}（{{.Data.UnitName}}）{{end}}</h1>
-{{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
+{{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
 {{if .Data.Moved}}<p class="card">開いている案件 {{.Data.Moved}} 件の案件担当者を移管しました。各案件の履歴に残り、新しい担当者に通知しています。</p>{{end}}
 
 <p class="muted">自部署が取りまとめる開いている案件と、自部署が担当先の開いている行の一覧です。人が替わるときに、抱えている仕事と、担当者がいなくなった案件を確かめるためのものです。個人の順位や遅延率は出しません。</p>
 
 <form method="get" action="/handover" class="card">
-  <label>対象</label>
-  <select name="user">
+  <label for="handover-user">対象</label>
+  <select id="handover-user" name="user">
     <option value="0">自部署全体</option>
     {{range .Data.People}}
     <option value="{{.ID}}" {{if and $.Data.Person (eq .ID $.Data.Person.ID)}}selected{{end}}>{{.Name}}{{if .Disabled}}（無効化）{{end}}{{if not .InUnit}}（現在の所属：{{.OrgName}}）{{end}}</option>
@@ -44,10 +44,10 @@
   {{if $cf.Cases}}
   <p><strong>{{$cf.From.Name}}</strong> が案件担当者の、開いている案件 <strong>{{len $cf.Cases}} 件</strong>を <strong>{{$cf.To.Name}}</strong> に移管します。締切・完了と提出済の案件は移管しません。担当先として回答する行も移管しません（下の一覧から案件ごとに担当者を替えてください）。</p>
   <table>
-    <tr><th>案件</th><th>状態</th><th>期限</th></tr>
+    <thead><tr><th scope="col">案件</th><th scope="col">状態</th><th scope="col">期限</th></tr></thead>
     {{range $cf.Cases}}
     <tr><td><a href="/cases/{{.ID}}">{{.Title}}</a><br><span class="uid">{{.UID}}</span></td>
-    <td>{{caseLabel .}}</td><td>{{if .EffectiveDeadline}}{{.EffectiveDeadlineText}}{{else}}－{{end}}</td></tr>
+    <td>{{caseLabel .}}</td><td>{{if .EffectiveDeadline}}{{withWeekday .EffectiveDeadlineText}}{{else}}－{{end}}</td></tr>
     {{end}}
   </table>
   <form method="post" action="/handover/transfer">
@@ -71,8 +71,8 @@
   <p class="muted">{{.Data.Person.Name}} が案件担当者の開いている案件（{{len .Data.Owned}} 件）を、自部署の別の人にまとめて移管します。実行の前に、対象案件の確認画面が出ます。</p>
   <form method="get" action="/handover">
     <input type="hidden" name="user" value="{{.Data.Person.ID}}">
-    <label>移管先</label>
-    <select name="transfer_to">
+    <label for="handover-transfer-to">移管先</label>
+    <select id="handover-transfer-to" name="transfer_to">
       {{range .Data.Targets}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
     </select>
     <p><button class="btn" type="submit">移管内容を確認する</button></p>

@@ -1,17 +1,17 @@
 {{define "content"}}
 <h1>保持・アーカイブ</h1>
-<p class="muted">{{.Data.UnitName}}が取りまとめる案件だけです。保持見直し日は組織の規程で決めた日を案件ごとに記録するもので、Shokaiが期間を推測することはありません。アーカイブは削除ではありません。日常の一覧・ボード・ダッシュボード・催促・期限カレンダー・引き継ぎから外して読み取り専用にし、案件一覧の「アーカイブ済みだけ」で検索できます。画面に案件の物理削除はありません。</p>
+<p class="muted">{{.Data.UnitName}}が取りまとめる案件だけです。保持見直し日は組織の規程で決めた日を案件ごとに記録するもので、Shokaiが期間を推測することはありません。アーカイブは削除ではありません。日常の一覧・状態別ボード・ダッシュボード・催促・期限カレンダー・引き継ぎから外して読み取り専用にし、案件一覧の「アーカイブ済みだけ」で検索できます。画面に案件の物理削除はありません。</p>
 
 <form method="get" action="/archive" class="card">
-  <label>年</label>
-  <input type="number" name="year" value="{{.Data.Year}}" min="2000" max="2100" style="width:110px">
+  <label for="archive-year">年</label>
+  <input id="archive-year" type="number" name="year" value="{{.Data.Year}}" min="2000" max="2100" style="width:110px">
   <button class="btn" type="submit">表示する</button>
 </form>
 
 <h2>{{.Data.Year}}年のアーカイブ候補（{{len .Data.Candidates}}件）</h2>
 <p class="muted">終了していて、ホールドがなく、保持見直し日が{{.Data.Year}}年末までの案件です。前の年の分も含みます。見直し日のない案件とホールド中の案件は入りません。1件ずつ確かめてアーカイブしてください。</p>
 <table>
-  <tr><th>保持見直し日</th><th>UID</th><th>件名</th><th>種類</th><th>ステータス</th><th>期限</th><th>操作</th></tr>
+  <thead><tr><th scope="col">保持見直し日</th><th scope="col">UID</th><th scope="col">件名</th><th scope="col">種類</th><th scope="col">ステータス</th><th scope="col">期限</th><th scope="col">操作</th></tr></thead>
   {{range .Data.Candidates}}
   <tr>
     <td>{{.RetentionReviewDate}}</td>
@@ -19,18 +19,18 @@
     <td><a data-kbd-item href="/cases/{{.ID}}">{{.Title}}</a></td>
     <td>{{.KindLabel}}</td>
     <td><span class="badge">{{caseLabel .}}</span></td>
-    <td>{{if .Deadline}}{{.DeadlineText}}{{else}}－{{end}}</td>
+    <td>{{if .Deadline}}{{withWeekday .DeadlineText}}{{else}}－{{end}}</td>
     <td><form method="post" action="/cases/{{.ID}}/archive" class="inline-form"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><input type="hidden" name="return_to" value="archive"><input type="hidden" name="year" value="{{$.Data.Year}}"><button class="btn small" type="submit">アーカイブする</button></form></td>
   </tr>
   {{else}}
-  <tr><td colspan="7">この年の候補はありません。</td></tr>
+  <tr><td colspan="7">この年の候補はありません。保持見直し日は案件詳細で記録できます。</td></tr>
   {{end}}
 </table>
 
 <h2>{{.Data.Year}}年にアーカイブした案件（{{len .Data.Archived}}件）</h2>
 <p class="muted">年はアーカイブした年です（期限や保持見直し日の年ではありません）。</p>
 <table>
-  <tr><th>アーカイブ日時</th><th>UID</th><th>件名</th><th>ステータス</th><th>保持見直し日</th><th>ホールド</th><th>アーカイブした人</th></tr>
+  <thead><tr><th scope="col">アーカイブ日時</th><th scope="col">UID</th><th scope="col">件名</th><th scope="col">ステータス</th><th scope="col">保持見直し日</th><th scope="col">ホールド</th><th scope="col">アーカイブした人</th></tr></thead>
   {{range .Data.Archived}}
   <tr>
     <td>{{jstTime .ArchivedAt}}</td>

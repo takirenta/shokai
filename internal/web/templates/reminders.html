@@ -1,21 +1,21 @@
 {{define "content"}}
 <h1>催促対象</h1>
-<p class="muted">自部署が取りまとめる案件のうち、未回答で期限が超過している宛先と、期限まで {{.Data.Days}} 日以内の宛先です。期限超過は状態ではなく期限からの表示です。</p>
+<p class="muted">自部署が取りまとめる案件のうち、未回答で期限が超過している宛先と、期限まで {{.Data.Days}} 日以内の宛先です。期限超過は状態ではなく期限からの表示です。連絡は既存のメール・電話・チャットで行ってください。Shokaiは送信も通知もせず、実際に連絡したことの記録だけを残します。</p>
 <form method="get" action="/reminders" class="inline-form">
-  <label style="margin:0">期限が近いとする日数</label>
-  <input type="number" name="days" value="{{.Data.Days}}" min="0" max="365" style="width:80px">
+  <label style="margin:0" for="reminder-days">期限が近いとする日数</label>
+  <input id="reminder-days" type="number" name="days" value="{{.Data.Days}}" min="0" max="365" style="width:80px">
   <button class="btn small sub" type="submit">表示</button>
 </form>
 <table style="margin-top:14px">
-  <tr>
-    <th>案件</th><th>種類</th><th>担当部署・宛先</th><th>ステータス</th><th>回答期限</th><th>残日数</th><th>催促</th><th>操作</th>
-  </tr>
+  <thead><tr>
+    <th scope="col">案件</th><th scope="col">種類</th><th scope="col">担当部署・宛先</th><th scope="col">ステータス</th><th scope="col">回答期限</th><th scope="col">残日数</th><th scope="col">催促</th><th scope="col">操作</th>
+  </tr></thead>
   {{range .Data.Targets}}
   <tr>
     <td><a data-kbd-item href="/cases/{{.CaseID}}">{{.CaseTitle}}</a><br><span class="uid">{{.CaseUID}}</span></td>
     <td><span class="badge">{{kindLabel .CaseKind}}</span></td><td>{{.Recipient.OrgName}}</td>
     <td><span class="badge {{.Recipient.Status}}">{{recipientLabel .Recipient.Status}}</span></td>
-    <td>{{.DeadlineText}}</td>
+    <td>{{withWeekday .DeadlineText}}</td>
     <td>
       {{if .Overdue}}<span class="badge returned">期限超過 {{.DaysOverdue}} 日</span>
       {{else if eq .DaysLeft 0}}<span class="badge returned">本日期限</span>
@@ -29,19 +29,18 @@
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <input type="hidden" name="back" value="worklist">
         <input type="hidden" name="days" value="{{$.Data.Days}}">
-        <select name="method">
-          <option value="system">システム内通知</option>
-          <option value="phone">電話</option>
+        <select name="method" aria-label="{{.Recipient.OrgName}}へ実際に連絡した手段">
           <option value="mail">メール</option>
-          <option value="other">その他</option>
+          <option value="phone">電話</option>
+          <option value="other">チャット・その他</option>
         </select>
-        <input type="text" name="note" placeholder="メモ（任意）" style="width:130px">
+        <input type="text" name="note" aria-label="メモ（任意）" placeholder="メモ（任意）" style="width:130px">
         <button class="btn small" type="submit">催促を記録</button>
       </form>
     </td>
   </tr>
   {{else}}
-  <tr><td colspan="8">催促対象はありません。</td></tr>
+  <tr><td colspan="8">催促対象はありません。<a href="/cases">案件一覧</a>で進み具合を確認できます。</td></tr>
   {{end}}
 </table>
 {{end}}

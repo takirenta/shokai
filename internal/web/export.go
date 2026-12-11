@@ -1182,7 +1182,18 @@ func (srv *Server) exportCasesCSV(w http.ResponseWriter, r *http.Request) {
 	}
 	user := currentUser(r)
 	kind := r.URL.Query().Get("kind")
-	cases, err := srv.store.SearchCases(store.CaseFilter{Direction: dir, Kind: kind, Archived: "all"}, user.OrgID, user.ID)
+	// The case list's own link carries filtered=1 and every
+	// condition on screen, so the CSV is the list the person is
+	// looking at. A bare request keeps the old whole-set meaning.
+	filter := store.CaseFilter{Direction: dir, Kind: kind, Archived: "all"}
+	if r.URL.Query().Get("filtered") == "1" {
+		filter = caseFilterFromValues(r.URL.Query())
+		if store.ValidateSearchQuery(filter.Query) != nil {
+			fail(w, http.StatusBadRequest, "検索語が長すぎます（500文字・8語まで）")
+			return
+		}
+	}
+	cases, err := srv.store.SearchCases(filter, user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "案件一覧の取得に失敗しました")
 		return

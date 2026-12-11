@@ -259,6 +259,9 @@ func (srv *Server) adminDisableUser(w http.ResponseWriter, r *http.Request) {
 	if !requireRole(w, r, model.RoleAdmin) {
 		return
 	}
+	if !confirmChecked(w, r, "アカウントを無効化する") {
+		return
+	}
 	actor := currentUser(r)
 	target, ok := srv.adminTargetUser(w, r)
 	if !ok {
@@ -573,6 +576,9 @@ func (srv *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 // (same semantics as the reset-password CLI).
 func (srv *Server) adminResetUserPassword(w http.ResponseWriter, r *http.Request) {
 	if !requireRole(w, r, model.RoleAdmin) {
+		return
+	}
+	if !confirmChecked(w, r, "パスワードを再発行する") {
 		return
 	}
 	actor := currentUser(r)

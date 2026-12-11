@@ -1,11 +1,13 @@
 {{define "content"}}
 <h1>クイック記録</h1>
+<p class="muted">届いた連絡の件名から、その案件の記録画面へまっすぐ進む入口です。送信や受信はしません。</p>
+{{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
 <div class="card">
 <p>届いたメールやチャットの件名（<span class="uid">[SHK-000123] 件名</span> の形）、UID、または案件ページのURLを貼ってください。自分の担当先の提出・回答画面、取りまとめ部署なら代理記録や一括参照記録へ進みます。</p>
 <form method="post" action="/quick" data-primary-form>
 <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
 <label for="quick-q">件名・UID・URL</label>
-<input type="text" id="quick-q" name="q" autofocus autocomplete="off" placeholder="Re: [SHK-000123] 売上実績の照会">
+<input type="text" id="quick-q" name="q" value="{{.Data.Query}}" autofocus autocomplete="off" placeholder="Re: [SHK-000123] 売上実績の照会">
 <p><button class="btn" type="submit" data-primary-submit>記録画面へ</button></p>
 </form>
 <p class="muted">見られる案件だけに進みます。Shokaiはメールやチャットを送受信しません。</p>

@@ -2,17 +2,17 @@
 {{$d := .Data}}
 <h1>監査ログ</h1>
 <p class="muted">誰が・いつ・どこから・何をしたかの記録です（新しい順）。送信元IPは接続元のアドレスで、X-Forwarded-Forは信用しません。リバースプロキシ越しではプロキシのアドレスになります。コマンド実行と旧記録にはIPがありません。案件の件名はこの画面では引きません（UIDで絞り込めます）。</p>
-{{if $d.Error}}<p class="error">{{$d.Error}}</p>{{end}}
+{{if $d.Error}}<p class="error" role="alert">{{$d.Error}}</p>{{end}}
 <div class="card">
 <form method="get" action="/audit">
-<label>期間（日本時間・両端含む）</label>
-<input type="date" name="from" value="{{$d.From}}"> ～ <input type="date" name="to" value="{{$d.To}}">
-<label>操作ユーザー</label>
-<select name="actor"><option value="">すべて</option>{{range $d.Users}}<option value="{{.ID}}" {{if eq .ID $d.ActorID}}selected{{end}}>{{.Name}}</option>{{end}}</select>
-<label>案件（UIDまたは案件ID。例 SHK-000123）</label>
-<input type="text" name="case" value="{{$d.CaseUID}}">
-<label>操作</label>
-<select name="action"><option value="">すべて</option>{{range $d.Actions}}<option value="{{.}}" {{if eq . $d.Action}}selected{{end}}>{{.}}</option>{{end}}</select>
+<label for="audit-from">期間（日本時間・両端含む）</label>
+<input id="audit-from" type="date" name="from" value="{{$d.From}}"> ～ <input type="date" name="to" value="{{$d.To}}">
+<label for="audit-actor">操作ユーザー</label>
+<select id="audit-actor" name="actor"><option value="">すべて</option>{{range $d.Users}}<option value="{{.ID}}" {{if eq .ID $d.ActorID}}selected{{end}}>{{.Name}}</option>{{end}}</select>
+<label for="audit-case">案件（UIDまたは案件ID。例 SHK-000123）</label>
+<input id="audit-case" type="text" name="case" value="{{$d.CaseUID}}">
+<label for="audit-action">操作</label>
+<select id="audit-action" name="action"><option value="">すべて</option>{{range $d.Actions}}<option value="{{.}}" {{if eq . $d.Action}}selected{{end}}>{{.}}</option>{{end}}</select>
 <p><button class="btn small" type="submit">絞り込む</button>
 <a class="btn small sub" href="/audit">解除</a>
 <a class="btn small sub" href="/audit/export.csv{{if $d.Query}}?{{$d.Query}}{{end}}">この条件でCSV（全件）</a></p>
@@ -20,7 +20,7 @@
 </div>
 <p class="muted">全{{$d.Total}}件／{{$d.Page}}ページ目（全{{$d.Pages}}ページ、1ページ100件）</p>
 <table>
-  <tr><th>日時（日本時間）</th><th>操作ユーザー</th><th>操作</th><th>対象</th><th>送信元IP</th><th>詳細</th></tr>
+  <thead><tr><th scope="col">日時（日本時間）</th><th scope="col">操作ユーザー</th><th scope="col">操作</th><th scope="col">対象</th><th scope="col">送信元IP</th><th scope="col">詳細</th></tr></thead>
   {{range $d.Entries}}
   <tr>
     <td>{{jstTime .CreatedAt}}</td>

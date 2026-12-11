@@ -1,20 +1,20 @@
 {{define "content"}}
-<h1>{{.Data.Heading}}</h1>{{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
+<h1>{{.Data.Heading}}</h1>{{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
 <div class="card"><form method="post" action="{{.Data.Action}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-<label>区分</label><select name="kind"><option value="internal" {{if eq .Data.Kind "internal"}}selected{{end}}>自組織の部署（部門・課・チーム・支店・拠点など）</option><option value="external" {{if eq .Data.Kind "external"}}selected{{end}}>外部組織（記録のみ）</option></select>
-<label>名称</label><input type="text" name="name" value="{{.Data.Name}}" required>
-<label>コード（部署コード／外部組織コード）</label><input type="text" name="code" value="{{.Data.Code}}" required>
-<label>親部署（自組織の部署のみ。階層がなければ「なし」）</label><select name="parent_id"><option value="0">なし（最上位）</option>{{$p:=.Data.ParentID}}{{range .Data.Parents}}<option value="{{.ID}}" {{if eq .ID $p}}selected{{end}}>{{.DisplayName}}{{if not .Active}}（廃止）{{end}}</option>{{end}}</select>
-<label>表示順</label><input type="number" name="sort_order" value="{{.Data.SortOrder}}">
+<label for="admin-org-form-kind">区分</label><select id="admin-org-form-kind" name="kind"><option value="internal" {{if eq .Data.Kind "internal"}}selected{{end}}>自組織の部署（部門・課・チーム・支店・拠点など）</option><option value="external" {{if eq .Data.Kind "external"}}selected{{end}}>外部組織（記録のみ）</option></select>
+<label for="admin-org-form-name">名称</label><input id="admin-org-form-name" type="text" name="name" value="{{.Data.Name}}" required>
+<label for="admin-org-form-code">コード（部署コード／外部組織コード）</label><input id="admin-org-form-code" type="text" name="code" value="{{.Data.Code}}" required>
+<label for="admin-org-form-parent-id">親部署（自組織の部署のみ。階層がなければ「なし」）</label><select id="admin-org-form-parent-id" name="parent_id"><option value="0">なし（最上位）</option>{{$p:=.Data.ParentID}}{{range .Data.Parents}}<option value="{{.ID}}" {{if eq .ID $p}}selected{{end}}>{{.DisplayName}}{{if not .Active}}（廃止）{{end}}</option>{{end}}</select>
+<label for="admin-org-form-sort-order">表示順</label><input id="admin-org-form-sort-order" type="number" name="sort_order" value="{{.Data.SortOrder}}">
 <label><input type="checkbox" name="active" value="1" {{if .Data.Active}}checked{{end}}> 有効（部署の廃止は「組織改編・廃止」から行います。再び有効にすると後継部署の記録は外れます）</label>
 {{if .Data.SuccessorName}}<p class="muted">後継部署：{{.Data.SuccessorName}}</p>{{end}}
 {{if and .Data.ID (eq .Data.Kind "internal")}}<p><a class="btn sub small" href="/admin/orgs/{{.Data.ID}}/restructure">組織改編・廃止</a></p>{{end}}
-{{if .Data.FormerNames}}<h2>旧名</h2><table><tr><th>旧名（当時の階層）</th><th>変更後</th><th>変更日時</th><th>変更者</th></tr>{{range .Data.FormerNames}}<tr><td>{{.OldPath}}</td><td>{{.NewName}}</td><td>{{jstTime .ChangedAt}}</td><td>{{.ChangedByName}}</td></tr>{{end}}</table>{{end}}
+{{if .Data.FormerNames}}<h2>旧名</h2><table><thead><tr><th scope="col">旧名（当時の階層）</th><th scope="col">変更後</th><th scope="col">変更日時</th><th scope="col">変更者</th></tr></thead>{{range .Data.FormerNames}}<tr><td>{{.OldPath}}</td><td>{{.NewName}}</td><td>{{jstTime .ChangedAt}}</td><td>{{.ChangedByName}}</td></tr>{{end}}</table>{{end}}
 <fieldset><legend>連絡先（外部組織のみ・1件。記録のみで、アカウントは作らず、送信もしません）</legend>
-<label>担当部署</label><input type="text" name="contact_department" value="{{.Data.ContactDepartment}}">
-<label>担当者名</label><input type="text" name="contact_name" value="{{.Data.ContactName}}">
-<label>メールアドレス</label><input type="text" name="contact_email" value="{{.Data.ContactEmail}}">
-<label>電話</label><input type="text" name="contact_phone" value="{{.Data.ContactPhone}}">
+<label for="admin-org-form-contact-department">担当部署</label><input id="admin-org-form-contact-department" type="text" name="contact_department" value="{{.Data.ContactDepartment}}">
+<label for="admin-org-form-contact-name">担当者名</label><input id="admin-org-form-contact-name" type="text" name="contact_name" value="{{.Data.ContactName}}">
+<label for="admin-org-form-contact-email">メールアドレス</label><input id="admin-org-form-contact-email" type="text" name="contact_email" value="{{.Data.ContactEmail}}">
+<label for="admin-org-form-contact-phone">電話</label><input id="admin-org-form-contact-phone" type="text" name="contact_phone" value="{{.Data.ContactPhone}}">
 </fieldset>
 <p><button class="btn" type="submit">保存する</button> <a class="btn sub" href="/admin/orgs">キャンセル</a></p></form></div>
 {{end}}

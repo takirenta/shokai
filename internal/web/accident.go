@@ -114,6 +114,9 @@ func (srv *Server) adminAccidentHide(w http.ResponseWriter, r *http.Request) {
 	if !requireRole(w, r, model.RoleAdmin) {
 		return
 	}
+	if !confirmChecked(w, r, "元に戻せない非表示にする") {
+		return
+	}
 	d := srv.accidentsData()
 	itemType, id, caseID, ok := accidentTriple(r)
 	if !ok {
@@ -130,9 +133,9 @@ func (srv *Server) adminAccidentHide(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		d.Error = "その組み合わせの項目はありません。IDと案件IDを確認してください"
 	case itemType != store.AccidentComment:
-		d.Notice = fmt.Sprintf("提出ファイル・外部参照を非表示にしました（一致する %d 行）。画面・検索・ダウンロード・ZIP・CSV・JSONからは墓標だけが見えます。物理削除はサーバコマンドで行ってください。外部システムや古いバックアップの複製は消えません。", n)
+		d.Notice = fmt.Sprintf("提出ファイル・外部参照を非表示にしました（一致する %d 行）。画面・検索・ダウンロード・ZIP・CSV・JSONからは非表示の記録だけが見えます。物理削除はサーバコマンドで行ってください。外部システムや古いバックアップの複製は消えません。", n)
 	default:
-		d.Notice = "投稿を非表示にしました。画面・出力からは墓標だけが見えます。物理削除はサーバコマンドで行ってください。"
+		d.Notice = "投稿を非表示にしました。画面・出力からは非表示の記録だけが見えます。物理削除はサーバコマンドで行ってください。"
 	}
 	if d.Error == "" {
 		d.Orphaned, _ = srv.store.ListOrphanedCases()

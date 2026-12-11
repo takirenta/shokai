@@ -133,6 +133,9 @@ func (srv *Server) placeCaseHold(w http.ResponseWriter, r *http.Request) {
 }
 
 func (srv *Server) releaseCaseHold(w http.ResponseWriter, r *http.Request) {
+	if !confirmChecked(w, r, "ホールドを解除する") {
+		return
+	}
 	srv.retentionTransition(w, r, func(c model.Case) error {
 		return srv.store.ReleaseCaseHold(currentUser(r).ID, c.ID)
 	})
@@ -281,7 +284,7 @@ func (srv *Server) downloadArchivePackage(w http.ResponseWriter, r *http.Request
 	}
 	readme := fmt.Sprintf("Shokai アーカイブパッケージ\n\n%d年にアーカイブした「%s」の案件 %d 件です（年はアーカイブした年で、期限や保持見直し日の年ではありません）。\n"+
 		"各案件は cases/<UID>/ に、案件一式ZIPと同じ中身（全版・質疑・様式・履歴・最終提出）で入っています。manifest.csv が全ファイルのSHA-256（作成時に計算した値と、登録時に記録した値を別の列で）と、実体のない行（外部参照・非表示・削除済み）の一覧です。\n\n%s\n\n"+
-		"下書きと送信元IPは含まれていません。事故対応で非表示の内容は墓標だけです。アーカイブは削除ではありません。案件はShokaiにも残っています。\n",
+		"下書きと送信元IPは含まれていません。事故対応で非表示の内容は非表示の記録だけです。アーカイブは削除ではありません。案件はShokaiにも残っています。\n",
 		year, unitName, len(cases), archiveExternalNote)
 	// Generated index files first in the manifest.
 	generated := items

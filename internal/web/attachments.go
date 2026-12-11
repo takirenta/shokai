@@ -512,6 +512,9 @@ func (srv *Server) deleteAttachment(w http.ResponseWriter, r *http.Request) {
 	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
 		return
 	}
+	if !confirmChecked(w, r, "添付を削除する") {
+		return
+	}
 	caseID, err := pathID(r, "id")
 	if err != nil {
 		fail(w, http.StatusBadRequest, "不正な案件IDです")

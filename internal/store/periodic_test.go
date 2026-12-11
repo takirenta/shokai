@@ -99,22 +99,10 @@ func TestMatchQuestionsConservative(t *testing.T) {
 }
 
 func TestMigrateV011Database(t *testing.T) {
-	path := t.TempDir() + "/old.db"
+	path := legacySchemaDB(t, "0011_question_types.sql")
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
 		t.Fatal(err)
-	}
-	db.Exec(`CREATE TABLE schema_migrations(version TEXT PRIMARY KEY,applied_at TEXT NOT NULL)`)
-	entries, _ := migrationsFS.ReadDir("migrations")
-	for _, e := range entries {
-		if e.Name() >= "0012" {
-			continue
-		}
-		b, _ := migrationsFS.ReadFile("migrations/" + e.Name())
-		if _, err := db.Exec(string(b)); err != nil {
-			t.Fatal(e.Name(), err)
-		}
-		db.Exec(`INSERT INTO schema_migrations VALUES(?,?)`, e.Name(), Now())
 	}
 	db.Exec(`INSERT INTO organizations(id,name,code) VALUES(1,'a','a')`)
 	db.Exec(`INSERT INTO cases(id,direction,title,sender_org_id,status) VALUES(1,'outgoing','old',1,'sent')`)

@@ -23,6 +23,7 @@ type bulkCaseData struct {
 	Columns string
 	Token   string
 	Plan    store.BulkCasePlan
+	Table   string // pasted table, kept for fixing on the preview
 }
 
 func (srv *Server) renderBulkCases(w http.ResponseWriter, r *http.Request, d bulkCaseData) {
@@ -38,12 +39,12 @@ func (srv *Server) bulkCaseForm(w http.ResponseWriter, r *http.Request) {
 	srv.renderBulkCases(w, r, bulkCaseData{Stage: "upload"})
 }
 
-func (srv *Server) bulkCasePreviewPage(w http.ResponseWriter, r *http.Request, data []byte, plan store.BulkCasePlan, errMsg string) {
-	d := bulkCaseData{Stage: "preview", Error: errMsg, Plan: plan}
+func (srv *Server) bulkCasePreviewPage(w http.ResponseWriter, r *http.Request, data []byte, pasted string, plan store.BulkCasePlan, errMsg string) {
+	d := bulkCaseData{Stage: "preview", Error: errMsg, Plan: plan, Table: pasted}
 	if !plan.HasErrors() {
 		token, err := srv.imports.put(importPreview{
 			kind: "bulk_cases", actorID: currentUser(r).ID, session: sessionID(r),
-			data: data, fingerprint: plan.Fingerprint()})
+			data: data, pasted: pasted, fingerprint: plan.Fingerprint()})
 		if err != nil {
 			fail(w, http.StatusInternalServerError, "プレビューの保存に失敗しました")
 			return
@@ -62,6 +63,7 @@ func (srv *Server) bulkCasePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var data []byte
+	pasted := ""
 	if r.MultipartForm != nil && len(r.MultipartForm.File["file"]) > 0 &&
 		r.MultipartForm.File["file"][0].Filename != "" {
 		f, _, err := r.FormFile("file")
@@ -76,7 +78,8 @@ func (srv *Server) bulkCasePreview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		data = []byte(r.FormValue("table"))
+		pasted = r.FormValue("table")
+		data = []byte(pasted)
 		if len(data) > maxImportFileBytes {
 			fail(w, http.StatusRequestEntityTooLarge, "貼り付けは2MBまでです。何も作成していません")
 			return
@@ -92,7 +95,7 @@ func (srv *Server) bulkCasePreview(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "表の確認に失敗しました。何も作成していません")
 		return
 	}
-	srv.bulkCasePreviewPage(w, r, data, plan, "")
+	srv.bulkCasePreviewPage(w, r, data, pasted, plan, "")
 }
 
 // bulkCaseApply handles POST /bulk-cases/apply. The token is
@@ -118,10 +121,10 @@ func (srv *Server) bulkCaseApply(w http.ResponseWriter, r *http.Request) {
 	plan, err := srv.store.ApplyBulkCases(preview.data, actor, preview.fingerprint)
 	switch {
 	case errors.Is(err, store.ErrImportStale):
-		srv.bulkCasePreviewPage(w, r, preview.data, plan,
+		srv.bulkCasePreviewPage(w, r, preview.data, preview.pasted, plan,
 			"プレビューのあとに部署・利用者・自部署の案件が変わりました。いまの状態で出し直したので、確認してから作成してください")
 	case errors.Is(err, store.ErrImportInvalid):
-		srv.bulkCasePreviewPage(w, r, preview.data, plan,
+		srv.bulkCasePreviewPage(w, r, preview.data, preview.pasted, plan,
 			"いまの状態では作成できません。エラーを確認してください。何も作成していません")
 	case err != nil:
 		fail(w, http.StatusInternalServerError, "下書きの作成に失敗しました。何も作成していません")

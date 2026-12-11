@@ -187,9 +187,9 @@ func (srv *Server) bulkRemind(w http.ResponseWriter, r *http.Request) {
 	}
 	method := r.FormValue("method")
 	switch method {
-	case model.ReminderPhone, model.ReminderMail, model.ReminderSystem, model.ReminderOther:
+	case model.ReminderPhone, model.ReminderMail, model.ReminderOther:
 	default:
-		fail(w, http.StatusBadRequest, "催促の手段を選んでください")
+		fail(w, http.StatusBadRequest, "実際に連絡した手段（メール・電話・チャットなど）を選んでください。Shokaiは送信も通知もせず、記録だけを残します")
 		return
 	}
 	var ids []int64 // nil = recompute all missing in the transaction

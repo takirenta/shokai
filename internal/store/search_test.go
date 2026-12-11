@@ -21,7 +21,14 @@ type searchWorld struct {
 
 func newSearchWorld(t *testing.T) *searchWorld {
 	t.Helper()
-	w := &searchWorld{st: newTestStore(t), org: map[string]int64{}, user: map[string]int64{}}
+	return newSearchWorldOn(t, newTestStore(t))
+}
+
+// newSearchWorldOn lets the check/backup test build the same world
+// on a production-settings store (testdb_test.go).
+func newSearchWorldOn(t *testing.T, st *Store) *searchWorld {
+	t.Helper()
+	w := &searchWorld{st: st, org: map[string]int64{}, user: map[string]int64{}}
 	w.org["parent"] = mkOrg(t, w.st, "親部パイ", "parent", "internal", 0)
 	w.org["a"] = mkOrg(t, w.st, "取りまとめ課", "a", "internal", 0)
 	w.org["b"] = mkOrg(t, w.st, "旧係アルファ", "b", "internal", w.org["parent"])
@@ -490,6 +497,18 @@ func TestSearchMigration0021(t *testing.T) {
 // re-check however it is found, so it is the honest worst case, not
 // the rare keyword the index was built for.
 func TestSearchScaleSanity(t *testing.T) {
+	// The one test whose cost is the data, not the setup: it builds
+	// a database of some two hundred megabytes through the index
+	// triggers and takes tens of seconds doing it. It
+	// runs by default — the scale assertions are coverage, not a
+	// benchmark — and is the only store test -short leaves out, for
+	// a quick edit-compile-test loop or a temporary directory too
+	// small for the database. Its store is newTestStore, so the
+	// single setup transaction is not fsynced; the searches and
+	// their time bounds read the same WAL either way.
+	if testing.Short() {
+		t.Skip("scale test: run without -short")
+	}
 	st := newTestStore(t)
 	stmts := []string{
 		`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 22)

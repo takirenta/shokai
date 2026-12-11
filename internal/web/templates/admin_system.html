@@ -4,35 +4,35 @@
 
 <h2>バージョン</h2>
 <table>
-<tr><th>Shokai</th><td>{{.Data.VersionLine}}</td></tr>
-{{if .Data.Version.Commit}}<tr><th>コミット</th><td class="uid">{{.Data.Version.Commit}}{{if .Data.Version.Dirty}}（未コミットの変更あり）{{end}}</td></tr>{{end}}
-<tr><th>ビルド</th><td>{{.Data.Version.GoVersion}} / {{.Data.Platform}}</td></tr>
-<tr><th>データベース</th><td class="uid">{{.Data.DBPath}}</td></tr>
-<tr><th>マイグレーション</th><td>適用済み {{len .Data.Status.Migrations.Applied}} 件{{with .Data.Status.Migrations.LatestApplied}}（最新 {{.}}）{{end}}{{if .Data.Status.Migrations.Pending}}／未適用 {{len .Data.Status.Migrations.Pending}} 件{{end}}{{if .Data.Status.Migrations.Unknown}}／<strong>このバイナリが知らないもの {{len .Data.Status.Migrations.Unknown}} 件</strong>{{end}}</td></tr>
+<tr><th scope="row">Shokai</th><td>{{.Data.VersionLine}}</td></tr>
+{{if .Data.Version.Commit}}<tr><th scope="row">コミット</th><td class="uid">{{.Data.Version.Commit}}{{if .Data.Version.Dirty}}（未コミットの変更あり）{{end}}</td></tr>{{end}}
+<tr><th scope="row">ビルド</th><td>{{.Data.Version.GoVersion}} / {{.Data.Platform}}</td></tr>
+<tr><th scope="row">データベース</th><td class="uid">{{.Data.DBPath}}</td></tr>
+<tr><th scope="row">マイグレーション</th><td>適用済み {{len .Data.Status.Migrations.Applied}} 件{{with .Data.Status.Migrations.LatestApplied}}（最新 {{.}}）{{end}}{{if .Data.Status.Migrations.Pending}}／未適用 {{len .Data.Status.Migrations.Pending}} 件{{end}}{{if .Data.Status.Migrations.Unknown}}／<strong>このバイナリが知らないもの {{len .Data.Status.Migrations.Unknown}} 件</strong>{{end}}</td></tr>
 </table>
 
 <h2>容量</h2>
 <table>
-<tr><th>データベース</th><td>{{.Data.DBSize}}{{if .Data.Status.Capacity.WALBytes}}（WAL {{.Data.WALSize}}）{{end}}</td></tr>
-<tr><th>Shokaiに保存されたファイル</th><td>{{.Data.AttachmentSize}}（{{.Data.Status.Capacity.AttachmentFiles}} ファイル）</td></tr>
-<tr><th>ディスク</th><td>{{if .Data.Status.Capacity.DiskKnown}}空き {{.Data.DiskAvailable}} ／ 全体 {{.Data.DiskTotal}}{{else}}この環境では取得できません{{end}}</td></tr>
+<tr><th scope="row">データベース</th><td>{{.Data.DBSize}}{{if .Data.Status.Capacity.WALBytes}}（WAL {{.Data.WALSize}}）{{end}}</td></tr>
+<tr><th scope="row">Shokaiに保存されたファイル</th><td>{{.Data.AttachmentSize}}（{{.Data.Status.Capacity.AttachmentFiles}} ファイル）</td></tr>
+<tr><th scope="row">ディスク</th><td>{{if .Data.Status.Capacity.DiskKnown}}空き {{.Data.DiskAvailable}} ／ 全体 {{.Data.DiskTotal}}{{else}}この環境では取得できません{{end}}</td></tr>
 </table>
-{{with .Data.Status.Capacity.DiskSpaceMessage}}<p class="error">{{.}}</p>{{end}}
+{{with .Data.Status.Capacity.DiskSpaceMessage}}<p class="error" role="alert">{{.}}</p>{{end}}
 <p class="muted">空きが全体の10%未満または5 GB未満で警告、全体の5%未満または1 GB未満は危険な水準として、<code>shokai check</code> も問題として終了コード1で終わります。ディスク容量を取得できない環境では警告は出しません。</p>
 
 <h2>ファイルの簡易確認</h2>
 <p class="muted">画面を開いた時点の、存在とサイズだけの確認です。中身（SHA-256）とデータベース自体の整合性は <code>shokai check</code> が見ます。</p>
 <table>
-<tr><th>外部ファイル参照</th><td>{{.Data.Status.ExternalReferences}} 件<span class="muted">（メタデータのみ。実体はShokaiにもバックアップにもなく、ここでも確認していません）</span></td></tr>
-<tr><th>保存実体を指す行</th><td>{{.Data.Status.FilesReferenced}} 件{{if .Data.Status.SkippedEmpty}}（中身を破棄済みの行 {{.Data.Status.SkippedEmpty}} 件は除く）{{end}}</td></tr>
-<tr><th>見つからない</th><td>{{if .Data.Status.FilesMissing}}<strong>{{.Data.Status.FilesMissing}} 件</strong>{{else}}0 件{{end}}</td></tr>
-<tr><th>サイズが記録と違う</th><td>{{if .Data.Status.FilesWrongSize}}<strong>{{.Data.Status.FilesWrongSize}} 件</strong>{{else}}0 件{{end}}</td></tr>
-<tr><th>SHA-256未記録</th><td>{{.Data.Status.FilesUnhashed}} 件<span class="muted">（ハッシュを記録するようになる前の添付など。後から計算して登録時のものとして扱うことはしません。<code>shokai check</code> でもサイズのみの照合です）</span></td></tr>
-<tr><th>孤立ファイル</th><td>{{.Data.Status.Orphans}} 件<span class="muted">（アップロード中のファイルも一時的にここへ入ります）</span></td></tr>
+<tr><th scope="row">外部ファイル参照</th><td>{{.Data.Status.ExternalReferences}} 件<span class="muted">（記録のみ。実体はShokaiにもバックアップにもなく、ここでも確認していません）</span></td></tr>
+<tr><th scope="row">保存実体を指す行</th><td>{{.Data.Status.FilesReferenced}} 件{{if .Data.Status.SkippedEmpty}}（中身を破棄済みの行 {{.Data.Status.SkippedEmpty}} 件は除く）{{end}}</td></tr>
+<tr><th scope="row">見つからない</th><td>{{if .Data.Status.FilesMissing}}<strong>{{.Data.Status.FilesMissing}} 件</strong>{{else}}0 件{{end}}</td></tr>
+<tr><th scope="row">サイズが記録と違う</th><td>{{if .Data.Status.FilesWrongSize}}<strong>{{.Data.Status.FilesWrongSize}} 件</strong>{{else}}0 件{{end}}</td></tr>
+<tr><th scope="row">SHA-256未記録</th><td>{{.Data.Status.FilesUnhashed}} 件<span class="muted">（ハッシュを記録するようになる前の添付など。後から計算して登録時のものとして扱うことはしません。<code>shokai check</code> でもサイズのみの照合です）</span></td></tr>
+<tr><th scope="row">孤立ファイル</th><td>{{.Data.Status.Orphans}} 件<span class="muted">（アップロード中のファイルも一時的にここへ入ります）</span></td></tr>
 </table>
-{{if or .Data.Status.FilesMissing .Data.Status.FilesWrongSize}}<p class="error">ファイルに問題があります。サーバー機で <code>shokai check</code> を実行して、どのファイルか確認してください。</p>{{end}}
+{{if or .Data.Status.FilesMissing .Data.Status.FilesWrongSize}}<p class="error" role="alert">ファイルに問題があります。サーバー機で <code>shokai check</code> を実行して、どのファイルか確認してください。</p>{{end}}
 
 <h2>管理者</h2>
-<table><tr><th>名前</th><th>ログインID</th><th>部署</th><th>状態</th></tr>
+<table><thead><tr><th scope="col">名前</th><th scope="col">ログインID</th><th scope="col">部署</th><th scope="col">状態</th></tr></thead>
 {{range .Data.Admins}}<tr><td>{{.Name}}</td><td class="uid">{{.Email}}</td><td>{{.OrgName}}</td><td>{{if .Disabled}}無効{{else}}有効{{end}}</td></tr>{{else}}<tr><td colspan="4">管理者がいません。</td></tr>{{end}}</table>
 {{end}}

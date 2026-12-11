@@ -10,7 +10,7 @@
   header { background: #1f4e5f; color: #fff; padding: 10px 20px;
            display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
   header .brand { font-weight: bold; font-size: 18px; color: #fff; text-decoration: none; }
-  header nav a { color: #d7e6ea; margin-right: 14px; text-decoration: none; }
+  header nav a { color: #e6f0f2; margin-right: 14px; text-decoration: none; }
   header nav a:hover { text-decoration: underline; }
   header .userbox { margin-left: auto; font-size: 13px; }
   header .userbox select { font-size: 13px; }
@@ -27,12 +27,12 @@
   .badge.returned { background: #f6cfcf; }
   .badge.reviewing { background: #d3e2f2; }
   .badge.not_applicable { background: #e6ddf2; }
-  .badge.excluded, .badge.cancelled { background: #c9c9c9; color: #444; }
+  .badge.excluded, .badge.cancelled { background: #c9c9c9; color: #2b2b2b; }
   .progress { background: #e3e3e3; height: 12px; border-radius: 6px; min-width: 120px; }
   .progress > div { background: #2e7d4f; height: 12px; border-radius: 6px; }
   .card { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 16px 20px; margin-bottom: 16px; }
   label { display: block; font-weight: bold; margin: 14px 0 4px; font-size: 14px; }
-  input[type=text], input[type=number], input[type=date], input[type=datetime-local], select, textarea {
+  input[type=text], input[type=number], input[type=date], input[type=datetime-local], input[type=password], input[type=time], input[type=email], input[type=search], select, textarea {
     width: 100%; padding: 7px; font-size: 14px; box-sizing: border-box;
     border: 1px solid #aaa; border-radius: 4px; }
   textarea { min-height: 90px; }
@@ -43,8 +43,8 @@
   .btn.small { padding: 3px 10px; font-size: 12px; }
   .tabs a { margin-right: 12px; }
   .error { background: #f6cfcf; padding: 10px 14px; border-radius: 4px; }
-  .muted { color: #666; font-size: 13px; }
-  .uid { color: #666; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; white-space: nowrap; }
+  .muted { color: #4f4f4f; font-size: 13px; }
+  .uid { color: #4f4f4f; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; white-space: nowrap; }
   .inline-form { display: inline-flex; gap: 6px; align-items: center; }
   .inline-form select { width: auto; }
   .question-row { border: 1px solid #ddd; border-radius: 6px; padding: 10px 14px; margin-bottom: 10px; background: #fbfbf9; }
@@ -62,10 +62,11 @@
   .issue-side th { width: 84px; }
   @media (max-width: 760px) { .issue { flex-direction: column; } .issue-side { width: 100%; } }
   .activity-item { border-bottom: 1px solid #eee; padding: 8px 0; }
-  .activity-item.log .activity-body { color: #555; font-size: 13px; }
+  .activity-item.log .activity-body { color: #444; font-size: 13px; }
   .activity-head { margin: 0; font-size: 13px; }
   .activity-body { margin: 4px 0 2px; white-space: pre-wrap; }
-  :focus-visible { outline: 3px solid #e67e22; outline-offset: 2px; }
+  :focus-visible { outline: 3px solid #b85c00; outline-offset: 2px; }
+  header :focus-visible { outline-color: #ffd28a; }
   [data-kbd-item]:focus-visible { background:#fff3d6; }
   .skip { position:absolute; left:-9999px; } .skip:focus { left:8px; top:8px; z-index:10; background:#fff; padding:8px; }
   dialog { max-width:560px; width:90%; } kbd { background:#eee; border:1px solid #bbb; padding:0 5px; border-radius:3px; }
@@ -75,8 +76,6 @@
   details > summary { font-weight: bold; font-size: 14px; cursor: pointer; padding: 6px 0; }
   fieldset { border: 1px solid #ddd; border-radius: 6px; margin: 14px 0; padding: 10px 14px; }
   fieldset > legend { font-weight: bold; font-size: 14px; padding: 0 4px; }
-  input[type=search] { width: 100%; padding: 7px; font-size: 14px; box-sizing: border-box;
-    border: 1px solid #aaa; border-radius: 4px; }
   .recipient-list { max-height: 260px; overflow-y: auto; border: 1px solid #eee; border-radius: 4px; padding: 6px 10px; }
   .recipient-list label { font-weight: normal; margin: 4px 0; }
   .picker-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
@@ -86,31 +85,63 @@
   .file-list { list-style: none; padding: 0; margin: 10px 0; }
   .file-list li { display: flex; gap: 10px; align-items: center; padding: 4px 0; font-size: 14px; flex-wrap: wrap; }
   textarea.copy-text { min-height: 170px; font-family: inherit; background: #fbfbf9; }
+  input[type=file] { width: 100%; padding: 7px; font-size: 14px; box-sizing: border-box;
+    border: 1px solid #aaa; border-radius: 4px; background: #fff; }
+  input[type=time] { width: auto; }
+  button[disabled] { opacity: .55; cursor: wait; }
+  .pre-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+  td, .card { overflow-wrap: anywhere; }
+  thead th { position: sticky; top: 0; z-index: 1; }
+  .next-action { border-left: 5px solid #1f4e5f; }
+  .danger { border: 1px solid #c99; border-radius: 6px; padding: 10px 14px; margin: 14px 0; }
+  @media (max-width: 760px) {
+    main { padding: 0 10px 40px; }
+    /* A wide ledger table scrolls inside itself instead of
+       stretching the whole page sideways. */
+    table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    th, td { padding: 6px 8px; }
+    header { gap: 10px; padding: 10px 12px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  }
+  @media print {
+    header, .skip, dialog, form, .btn, details > summary { display: none !important; }
+    body { background: #fff; }
+    main { max-width: none; margin: 0; padding: 0; }
+    .card { border: none; padding: 0 0 12px; }
+    table { display: table; font-size: 12px; }
+    thead { display: table-header-group; }
+    thead th { position: static; }
+    tr, .card { break-inside: avoid; }
+    a { color: #000; text-decoration: none; }
+  }
 </style>
 </head>
 <body>
 <a class="skip" href="#main">本文へ移動</a>
 <header>
   <a class="brand" href="/dashboard">Shokai（照会）</a>
-  <nav>
-    <a href="/dashboard" data-nav-key="d" aria-keyshortcuts="d" title="ダッシュボード (d)">ダッシュボード</a>
-    <a href="/cases" data-nav-key="l" aria-keyshortcuts="l" title="案件一覧 (l)">案件一覧</a>
-    <a href="/board" data-nav-key="b" aria-keyshortcuts="b" title="ボード (b)">ボード</a>
-    <a href="/quick" data-nav-key="q" aria-keyshortcuts="q" title="クイック記録 (q)">クイック記録</a>
-    {{if canWork .CurrentUser}}<a href="/cases/new" data-nav-key="n" aria-keyshortcuts="n" title="案件を作成 (n)">案件を作成</a>{{end}}
-    {{if canWork .CurrentUser}}<a href="/reminders" data-nav-key="r" aria-keyshortcuts="r" title="催促対象 (r)">催促対象</a>{{end}}
-    {{if canWork .CurrentUser}}<a href="/archive">保持・アーカイブ</a>{{end}}
-    <a href="/handover" data-nav-key="h" aria-keyshortcuts="h" title="引き継ぎ (h)">引き継ぎ</a>
-    <a href="/audit">監査ログ</a>
-    <a href="/notifications" data-nav-key="i" aria-keyshortcuts="i" title="通知 (i)">通知{{if .UnreadNotifications}}<span class="badge returned">{{.UnreadNotifications}}</span>{{end}}</a>
-    {{if eq .CurrentUser.Role "admin"}}<a href="/admin/users">ユーザー管理</a><a href="/admin/orgs">組織管理</a><a href="/admin/accidents">事故対応</a><a href="/admin/setup">初期設定</a><a href="/admin/system">システム</a>{{end}}
+  <nav aria-label="主な画面">
+    <a href="/dashboard"{{if eq .Path "/dashboard"}} aria-current="page"{{end}} data-nav-key="d" aria-keyshortcuts="d" title="ダッシュボード (d)">ダッシュボード</a>
+    <a href="/cases"{{if eq .Path "/cases"}} aria-current="page"{{end}} data-nav-key="l" aria-keyshortcuts="l" title="案件一覧 (l)">案件一覧</a>
+    <a href="/board"{{if eq .Path "/board"}} aria-current="page"{{end}} data-nav-key="b" aria-keyshortcuts="b" title="状態別ボード (b)">状態別ボード</a>
+    <a href="/quick"{{if eq .Path "/quick"}} aria-current="page"{{end}} data-nav-key="q" aria-keyshortcuts="q" title="クイック記録 (q)">クイック記録</a>
+    {{if canWork .CurrentUser}}<a href="/cases/new"{{if eq .Path "/cases/new"}} aria-current="page"{{end}} data-nav-key="n" aria-keyshortcuts="n" title="案件を作成 (n)">案件を作成</a>{{end}}
+    {{if canWork .CurrentUser}}<a href="/reminders"{{if eq .Path "/reminders"}} aria-current="page"{{end}} data-nav-key="r" aria-keyshortcuts="r" title="催促対象 (r)">催促対象</a>{{end}}
+    {{if canWork .CurrentUser}}<a href="/archive"{{if eq .Path "/archive"}} aria-current="page"{{end}}>保持・アーカイブ</a>{{end}}
+    <a href="/handover"{{if eq .Path "/handover"}} aria-current="page"{{end}} data-nav-key="h" aria-keyshortcuts="h" title="引き継ぎ (h)">引き継ぎ</a>
+    <a href="/audit"{{if eq .Path "/audit"}} aria-current="page"{{end}}>監査ログ</a>
+    <a href="/notifications"{{if eq .Path "/notifications"}} aria-current="page"{{end}} data-nav-key="i" aria-keyshortcuts="i" title="通知 (i)">通知{{if .UnreadNotifications}}<span class="badge returned">{{.UnreadNotifications}}</span>{{end}}</a>
+    {{if eq .CurrentUser.Role "admin"}}<a href="/admin/users">ユーザー管理</a><a href="/admin/orgs">部署・外部組織管理</a><a href="/admin/accidents">事故対応</a><a href="/admin/setup">初期設定</a><a href="/admin/system">システム</a>{{end}}
+    <a href="/help"{{if eq .Path "/help"}} aria-current="page"{{end}}>使い方</a>
     <button type="button" id="shortcut-help-open" aria-keyshortcuts="?" title="キーボード操作 (?)">キー操作</button>
   </nav>
   {{if .DevAuth}}
   <form class="userbox" method="post" action="/dev/switch-user">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-    操作ユーザー（開発用）：
-    <select name="user_id" onchange="this.form.submit()">
+    <label for="dev-user" style="display:inline;color:#fff">操作ユーザー（開発用）</label>
+    <select id="dev-user" name="user_id" onchange="this.form.submit()">
       {{range .Users}}<option value="{{.ID}}" {{if eq .ID $.CurrentUser.ID}}selected{{end}}>{{.Name}}</option>{{end}}
     </select>
   </form>
@@ -132,13 +163,13 @@
 <dialog id="shortcut-help" aria-labelledby="shortcut-help-title">
 <h2 id="shortcut-help-title">キーボード操作</h2>
 <table>
-<tr><th>キー</th><th>操作</th></tr>
+<thead><tr><th scope="col">キー</th><th scope="col">操作</th></tr></thead>
 <tr><td><kbd>?</kbd></td><td>この一覧を開く</td></tr>
-<tr><td><kbd>d</kbd> <kbd>l</kbd> <kbd>b</kbd> <kbd>q</kbd> <kbd>n</kbd> <kbd>r</kbd> <kbd>h</kbd> <kbd>i</kbd></td><td>ダッシュボード／案件一覧／ボード／クイック記録／案件作成／催促対象／引き継ぎ／通知（表示されているものだけ）</td></tr>
+<tr><td><kbd>d</kbd> <kbd>l</kbd> <kbd>b</kbd> <kbd>q</kbd> <kbd>n</kbd> <kbd>r</kbd> <kbd>h</kbd> <kbd>i</kbd></td><td>ダッシュボード／案件一覧／状態別ボード／クイック記録／案件作成／催促対象／引き継ぎ／通知（表示されているものだけ）</td></tr>
 <tr><td><kbd>/</kbd>、<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>K</kbd></td><td>案件のキーワード検索へ</td></tr>
-<tr><td><kbd>j</kbd>/<kbd>k</kbd>、<kbd>↓</kbd>/<kbd>↑</kbd></td><td>一覧の項目を移動</td></tr>
+<tr><td><kbd>j</kbd>/<kbd>k</kbd></td><td>一覧の項目を移動（<kbd>↓</kbd>/<kbd>↑</kbd>は項目を選んでいる間だけ。ふだんは画面のスクロールです）</td></tr>
 <tr><td><kbd>Enter</kbd></td><td>選択中の項目を開く</td></tr>
-<tr><td><kbd>e</kbd> <kbd>a</kbd> <kbd>p</kbd> <kbd>[</kbd> <kbd>]</kbd></td><td>案件詳細で編集／集計／前回分／前回分／次回分（あるものだけ）</td></tr>
+<tr><td><kbd>e</kbd> <kbd>a</kbd> <kbd>p</kbd> <kbd>[</kbd> <kbd>]</kbd></td><td>案件詳細で編集／集計／前回分（<kbd>p</kbd>と<kbd>[</kbd>のどちらでも）／次回分（あるものだけ）</td></tr>
 <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>案件一覧で前／次のページ（あるものだけ）</td></tr>
 <tr><td><kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>S</kbd></td><td>下書き保存がある画面で下書き保存</td></tr>
 <tr><td><kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Enter</kbd></td><td>入力中のフォーム、または主フォームを送信</td></tr>
@@ -178,11 +209,31 @@ document.addEventListener("keydown",function(e){
  if(e.target&&e.target.closest&&e.target.closest("[data-no-shortcuts]"))return;
  if(e.key==="?"){e.preventDefault();openHelp();return;}
  if(e.key==="/"){e.preventDefault();search();return;}
- if(e.key==="j"||e.key==="ArrowDown"){if(move(1))e.preventDefault();return;}
- if(e.key==="k"||e.key==="ArrowUp"){if(move(-1))e.preventDefault();return;}
+ if(e.key==="j"){if(move(1))e.preventDefault();return;}
+ if(e.key==="k"){if(move(-1))e.preventDefault();return;}
+ /* Arrows stay the browser's scrolling until a list item is
+    actually focused; then they walk the list like j/k. */
+ if((e.key==="ArrowDown"||e.key==="ArrowUp")&&document.activeElement&&document.activeElement.hasAttribute("data-kbd-item")){
+   if(move(e.key==="ArrowDown"?1:-1))e.preventDefault(); return;}
  if(e.key.length!==1)return;
  var x=document.querySelector('[data-shortcut="'+e.key+'"]')||document.querySelector('[data-nav-key="'+e.key+'"]');
  if(x){e.preventDefault(); if(x.href)location.href=x.href; else x.click();}
+});
+/* One submit per primary form: a second click while the server is
+   working must not record the same thing twice. Only forms marked
+   data-primary-form (never downloads, which are links, and never
+   the dialog), and only once the browser's own required-field
+   checks have passed, which is when submit fires. The clicked
+   button's name/value is kept by submitting first and disabling
+   in the next tick. */
+document.querySelectorAll("form[data-primary-form]").forEach(function(f){
+  f.addEventListener("submit",function(e){
+    if(f.dataset.submitted){e.preventDefault();return;}
+    f.dataset.submitted="1";
+    setTimeout(function(){
+      f.querySelectorAll('button[type="submit"], input[type="submit"]').forEach(function(b){b.disabled=true;});
+    },0);
+  });
 });
 })();
 </script>

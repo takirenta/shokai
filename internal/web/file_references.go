@@ -40,6 +40,12 @@ func parseExternalReferences(r *http.Request) ([]model.ExternalFileReference, er
 			sizeText == "" && ref.SHA256 == "" && ref.Note == "" {
 			continue // an untouched row; its route select has a default
 		}
+		if ref.Route == "" {
+			// The screens ask explicitly (a placeholder, not a silent
+			// default), so a filled row without a route is a form
+			// error here rather than the model's old-caller guess.
+			return nil, fmt.Errorf("外部ファイル参照%dの受け渡し・保管経路を選んでください", i+1)
+		}
 		if sizeText != "" {
 			size, err := strconv.ParseInt(sizeText, 10, 64)
 			if err != nil {

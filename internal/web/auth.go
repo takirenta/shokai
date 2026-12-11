@@ -80,7 +80,8 @@ func withAuthCtx(r *http.Request, user model.User, csrf, sessID string) *http.Re
 	ctx = context.WithValue(ctx, csrfCtxKey, csrf)
 	ctx = context.WithValue(ctx, sessionCtxKey, sessID)
 	if state := stateOf(r); state != nil {
-		state.userID = user.ID // for the access log (middleware.go)
+		state.userID = user.ID              // for the access log (middleware.go)
+		state.user, state.csrf = user, csrf // for the error page (server.go)
 	}
 	return r.WithContext(ctx)
 }
@@ -402,6 +403,7 @@ func (l *loginLimiter) unlockUser(loginID string) int {
 
 type loginData struct {
 	Error     string
+	LoginID   string // kept on a failed try; the password never is
 	CSRFToken string
 	Next      string // validated return-to (return_to.go), may be ""
 }
@@ -440,7 +442,7 @@ func (srv *Server) login(w http.ResponseWriter, r *http.Request) {
 	key := loginKey(loginID, r)
 
 	failLogin := func(msg string) {
-		srv.renderLogin(w, r, loginData{Error: msg, CSRFToken: csrfToken(r), Next: next})
+		srv.renderLogin(w, r, loginData{Error: msg, LoginID: loginID, CSRFToken: csrfToken(r), Next: next})
 	}
 	if len(loginID) > 254 || len(password) > 1024 {
 		failLogin("ログインIDまたはパスワードが正しくありません")

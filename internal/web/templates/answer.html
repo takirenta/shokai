@@ -4,13 +4,13 @@
 <p><span class="uid">{{$d.Case.UID}}</span></p>
 <p>{{if $d.Proxy}}外部組織（担当者による代理入力）{{else}}担当部署{{end}}：<strong>{{$d.Recipient.OrgName}}</strong>
    ／ 現在のステータス：<span class="badge {{$d.Recipient.Status}}">{{recipientLabel $d.Recipient.Status}}</span>
-   ／ 期限：{{$d.Case.RecipientDeadline $d.Recipient}}{{if $d.Recipient.DeadlineOverride}}（この担当先の例外期限。理由：{{$d.Recipient.DeadlineOverrideReason}}）{{end}}</p>
+   ／ 期限：{{withWeekday ($d.Case.RecipientDeadline $d.Recipient)}}{{if $d.Recipient.DeadlineOverride}}（この担当先の例外期限。理由：{{$d.Recipient.DeadlineOverrideReason}}）{{end}}</p>
 {{if $d.Proxy}}<p class="card"><strong>代理入力です。</strong>外部組織はログインしていません。メール・文書で受け取った回答を担当者が転記し、入力した担当者と代理入力であることが履歴に残ります。</p>{{end}}
-{{if $d.Case.Description}}<div class="card">{{$d.Case.Description}}</div>{{end}}
+{{if $d.Case.Description}}<div class="card pre-wrap">{{$d.Case.Description}}</div>{{end}}
 
 {{if $d.Drafts}}<p class="card">未提出の下書きがあります。下書きは提出するまで<strong>担当部署の担当者だけ</strong>が閲覧でき、発出元には提出済みの回答（あれば）が表示され続けます。</p>{{end}}
 
-{{if $d.FormError}}<p class="error">{{$d.FormError}}</p>{{end}}
+{{if $d.FormError}}<p class="error" role="alert">{{$d.FormError}}</p>{{end}}
 
 {{if and $d.Previous $d.PreviousAnswers}}<div class="card"><p>前回分「<a href="/cases/{{$d.Previous.ID}}">{{$d.Previous.Title}}</a> <span class="uid">{{$d.Previous.UID}}</span>」で同じ担当先が提出した回答を各項目の下に表示しています。</p>
 {{if $d.Editable}}<form method="post" action="/cases/{{$d.Case.ID}}/recipients/{{$d.Recipient.ID}}/answer/copy-previous">
@@ -24,10 +24,10 @@
     {{if $g.Section}}<h3>{{$g.Section}}</h3>{{end}}
     {{range $g.Questions}}
     {{$val := index $.Data.Answers .ID}}
-    <label>{{.Position}}. {{.Label}}{{if .Required}} *{{end}} <span class="muted">（{{questionLabel .Type}}）</span>{{if index $.Data.Drafts .ID}} <span class="badge drafting">下書き</span>{{end}}</label>
+    {{if eq .Type "select_multi"}}<p style="font-weight:bold; margin:14px 0 4px; font-size:14px">{{else}}<label for="q-{{.ID}}">{{end}}{{.Position}}. {{.Label}}{{if .Required}}（必須）{{end}} <span class="muted">（{{questionLabel .Type}}）</span>{{if index $.Data.Drafts .ID}} <span class="badge drafting">下書き</span>{{end}}{{if eq .Type "select_multi"}}</p>{{else}}</label>{{end}}
     {{if .HelpText}}<p class="muted" style="margin:2px 0 6px">{{.HelpText}}</p>{{end}}
     {{if eq .Type "select"}}
-      <select name="q_{{.ID}}" {{if not $d.Editable}}disabled{{end}}>
+      <select id="q-{{.ID}}" name="q_{{.ID}}" {{if not $d.Editable}}disabled{{end}}>
         <option value="">（選択してください）</option>
         {{range $opt := splitLines .Options}}<option value="{{$opt}}" {{if eq $opt $val}}selected{{end}}>{{$opt}}</option>{{end}}
       </select>
@@ -40,19 +40,19 @@
       </label></div>
       {{end}}
     {{else if eq .Type "number"}}
-      <input type="number" name="q_{{.ID}}" value="{{$val}}" step="any" inputmode="decimal" {{if .Example}}placeholder="{{.Example}}"{{end}} {{if not $d.Editable}}disabled{{end}}>{{if .Unit}} {{.Unit}}{{end}}
+      <input type="number" id="q-{{.ID}}" name="q_{{.ID}}" value="{{$val}}" step="any" inputmode="decimal" {{if .Example}}placeholder="{{.Example}}"{{end}} {{if not $d.Editable}}disabled{{end}}>{{if .Unit}} {{.Unit}}{{end}}
     {{else if eq .Type "amount"}}
-      <input type="text" name="q_{{.ID}}" value="{{$val}}" inputmode="numeric" {{if .Example}}placeholder="{{.Example}}"{{end}} {{if not $d.Editable}}disabled{{end}}> 円
+      <input type="text" id="q-{{.ID}}" name="q_{{.ID}}" value="{{$val}}" inputmode="numeric" {{if .Example}}placeholder="{{.Example}}"{{end}} {{if not $d.Editable}}disabled{{end}}> 円
     {{else if eq .Type "date"}}
-      <input type="date" name="q_{{.ID}}" value="{{$val}}" {{if not $d.Editable}}disabled{{end}}>
+      <input type="date" id="q-{{.ID}}" name="q_{{.ID}}" value="{{$val}}" {{if not $d.Editable}}disabled{{end}}>
     {{else if eq .Type "free"}}
-      <textarea name="q_{{.ID}}" maxlength="10000" {{if .Example}}placeholder="{{.Example}}"{{end}} {{if not $d.Editable}}disabled{{end}}>{{$val}}</textarea>
+      <textarea id="q-{{.ID}}" name="q_{{.ID}}" maxlength="10000" {{if .Example}}placeholder="{{.Example}}"{{end}} {{if not $d.Editable}}disabled{{end}}>{{$val}}</textarea>
     {{else}}
-      <input type="text" name="q_{{.ID}}" value="{{$val}}" maxlength="1000" {{if .Example}}placeholder="{{.Example}}"{{end}} {{if not $d.Editable}}disabled{{end}}>
+      <input type="text" id="q-{{.ID}}" name="q_{{.ID}}" value="{{$val}}" maxlength="1000" {{if .Example}}placeholder="{{.Example}}"{{end}} {{if not $d.Editable}}disabled{{end}}>
     {{end}}
     {{if and .Example (or (eq .Type "select") (eq .Type "select_multi") (eq .Type "date"))}}<p class="muted" style="margin:2px 0 6px">記入例：{{.Example}}</p>{{end}}
     {{with index $d.PreviousAnswers .ID}}<div class="prev-answer"><strong>前回回答</strong><br>{{.}}</div>{{end}}
-    {{with index $d.Errors .ID}}<p class="error">{{.}}</p>{{end}}
+    {{with index $d.Errors .ID}}<p class="error" role="alert">{{.}}</p>{{end}}
     {{end}}
     {{else}}
     <p class="muted">調査項目はありません。</p>
@@ -60,10 +60,10 @@
   </div>
   {{if $d.Editable}}
   {{if $d.Proxy}}<div class="card"><h3 style="margin-top:0">受領の記録（提出時に必須）</h3>
-  <label>実際に受け取った日時</label><input type="datetime-local" name="received_at" value="{{$d.NowLocal}}">
-  <label>受け取った手段</label><select name="received_method"><option value="mail">メール</option><option value="shared_storage">共有フォルダ・ストレージ</option><option value="paper">紙・対面</option><option value="other">その他</option></select></div>{{end}}
-  {{if $d.Versions}}<div class="card"><label>訂正理由（2回目以降の提出では必須。何を、なぜ直したか）</label>
-  <input type="text" name="correction_reason"><p class="muted">提出のたびに新しい版が固定され、前の版は消えません。下書き保存には理由は要りません。</p></div>{{end}}
+  <label for="received-at">実際に受け取った日時</label><input id="received-at" type="datetime-local" name="received_at" value="{{if $d.ReceivedAt}}{{$d.ReceivedAt}}{{else}}{{$d.NowLocal}}{{end}}">
+  <label for="received-method">受け取った手段</label><select id="received-method" name="received_method"><option value=""{{if not $d.ReceivedMethod}} selected{{end}}>手段を選んでください</option><option value="mail"{{if eq $d.ReceivedMethod "mail"}} selected{{end}}>メール</option><option value="shared_storage"{{if eq $d.ReceivedMethod "shared_storage"}} selected{{end}}>共有フォルダ・ストレージ</option><option value="paper"{{if eq $d.ReceivedMethod "paper"}} selected{{end}}>紙・対面</option><option value="other"{{if eq $d.ReceivedMethod "other"}} selected{{end}}>その他</option></select></div>{{end}}
+  {{if $d.Versions}}<div class="card"><label for="correction-reason">訂正理由（2回目以降の提出では必須。何を、なぜ直したか）</label>
+  <input id="correction-reason" type="text" name="correction_reason" value="{{$d.CorrectionReason}}"><p class="muted">提出のたびに新しい版が固定され、前の版は消えません。下書き保存には理由は要りません。</p></div>{{end}}
   <p>
     <button data-draft-save aria-keyshortcuts="Control+s" class="btn sub" type="submit" name="action" value="draft">下書き保存</button>
     <button data-primary-submit class="btn" type="submit" name="action" value="submit">{{if $d.Proxy}}代理入力を確定する{{else}}回答を提出する{{end}}</button>
@@ -74,13 +74,13 @@
   <p>
     <a class="btn sub" href="/cases/{{$d.Case.ID}}">案件に戻る</a>
   </p>
-  <p class="muted">現在のステータスでは回答を編集できません。提出済みの回答が表示されています。修正は差し戻し後の再提出で行います。</p>
+  <p class="muted">現在のステータスでは回答を編集できません。提出済みの回答が表示されています。修正は差し戻し後の再提出で行います。<a href="/cases/{{$d.Case.ID}}">案件詳細</a>で状況を確認できます。</p>
   {{end}}
 </form>
 <h2>提出履歴（版）</h2>
 {{range $v := $d.Versions}}<div class="card">
 <p><strong>第{{$v.Version}}版</strong>{{if $v.Legacy}} <span class="badge">旧記録</span> 移行時点の現在値です。提出者・日時・それ以前の版は記録がなく、不明です。{{else}}{{if $v.Proxy}} <span class="badge">代理入力</span>{{end}}／{{if $v.Proxy}}登録者：{{end}}{{$v.SubmittedByName}}／{{jstTime $v.CreatedAt}}{{if $v.Proxy}}／受領：{{jstTime $v.ReceivedAt}}（{{$v.ReceivedMethodLabel}}）{{end}}{{end}}</p>
 {{if $v.CorrectionReason}}<p>訂正理由：{{$v.CorrectionReason}}</p>{{end}}
-<table><tr><th>項目</th><th>値</th></tr>{{range $d.Questions}}<tr><td>{{.Position}}. {{.Label}}</td><td>{{index $v.Values .ID}}</td></tr>{{end}}</table>
+<table><thead><tr><th scope="col">項目</th><th scope="col">値</th></tr></thead>{{range $d.Questions}}<tr><td>{{.Position}}. {{.Label}}</td><td>{{index $v.Values .ID}}</td></tr>{{end}}</table>
 </div>{{else}}<p class="muted">まだ提出はありません。下書きは版になりません。</p>{{end}}
 {{end}}

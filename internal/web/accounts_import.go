@@ -40,6 +40,7 @@ type importPreview struct {
 	actorID     int64
 	session     string
 	data        []byte
+	pasted      string // the pasted table, when it was pasted (bulk screens)
 	fingerprint string
 	expires     time.Time
 }

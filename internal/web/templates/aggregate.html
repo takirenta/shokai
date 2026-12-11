@@ -7,7 +7,7 @@
 
 {{if not $d.Case.IsForm}}
 <p class="muted">提出の外部参照・保存ファイルは取りまとめ部署と提出部署だけに表示されます。外部参照の実体はShokaiにありません。ハッシュがない参照は内容未固定、ある参照もサーバ未検証の申告値です。Excelの自動読み取り・集計は今後の機能です。</p>
-<table><tr><th>担当部署・外部組織</th><th>ステータス</th><th>最新の提出</th><th>履歴</th></tr>
+<table><thead><tr><th scope="col">担当部署・外部組織</th><th scope="col">ステータス</th><th scope="col">最新の提出</th><th scope="col">履歴</th></tr></thead>
 {{range $rcp := $d.Recipients}}<tr>
 <td>{{$rcp.OrgName}}</td><td><span class="badge {{$rcp.Status}}">{{recipientLabel $rcp.Status}}</span>{{if $rcp.StatusReason}}<br>理由：{{$rcp.StatusReason}}{{end}}</td>
 <td>{{if or (eq $rcp.Status "not_applicable") (eq $rcp.Status "excluded")}}<span class="muted">{{recipientLabel $rcp.Status}}のため集約対象外です。過去の版があれば案件詳細で読めます。</span>{{else}}{{with index $d.LatestSubmissions $rcp.ID}}<strong>第{{.Version}}版</strong>{{if .Proxy}} <span class="badge">代理記録</span>{{end}}<br>{{if .Proxy}}登録者：{{end}}{{.SubmittedByName}}／{{jstTime .CreatedAt}}{{if .Proxy}}{{if .ReceivedAt}}<br>受領：{{jstTime .ReceivedAt}}（{{.ReceivedMethodLabel}}）{{else}}<br>受領記録なし（旧版）{{end}}{{end}}
@@ -15,7 +15,7 @@
 {{range .Files}}<br>{{if .IsHidden}}<span class="muted">{{hiddenText .AccidentHiding}}</span>{{else}}<a href="/cases/{{$d.Case.ID}}/recipients/{{$rcp.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}{{if .Carried}}／前版から引き継ぎ{{end}}／SHA-256 {{.SHA256}}</span>{{end}}{{end}}
 {{range .Links}}<br>{{if .IsHidden}}<span class="muted">{{hiddenText .AccidentHiding}}（提出外部参照ID {{.ID}}／案件ID {{$d.Case.ID}}）</span>{{else}}{{template "externalReference" .ExternalFileReference}} <span class="muted">{{if .Carried}}前版から引き継ぎ／{{end}}提出外部参照ID {{.ID}}／案件ID {{$d.Case.ID}}</span>{{end}}{{end}}
 {{else}}<span class="muted">{{if eq $rcp.Status "done"}}提出物なしで完了{{else}}未提出、または表示権限がありません{{end}}</span>{{end}}{{end}}</td>
-<td>{{range index $d.Submissions $rcp.ID}}第{{.Version}}版（{{.CreatedAt.Format "2006-01-02 15:04"}}）<br>{{end}}</td>
+<td>{{range index $d.Submissions $rcp.ID}}第{{.Version}}版（{{jstTime .CreatedAt}}）<br>{{end}}</td>
 </tr>{{end}}</table>
 <h2>エクスポート</h2><p>
 {{if $d.CanDownloadZIP}}<a class="btn" href="/cases/{{$d.Case.ID}}/export/submissions.zip">最新提出記録ZIP（外部参照はマニフェストのみ）</a>{{end}}
@@ -29,10 +29,10 @@
 </div>
 <h2>回答一覧</h2>
 <table>
-  <tr>
-    <th>機関</th><th>ステータス</th>
-    {{range .Data.Questions}}<th>{{.Label}}</th>{{end}}
-  </tr>
+  <thead><tr>
+    <th scope="col">機関</th><th scope="col">ステータス</th>
+    {{range .Data.Questions}}<th scope="col">{{.Label}}</th>{{end}}
+  </tr></thead>
   {{range $rcp := .Data.Recipients}}
   <tr>
     <td>{{$rcp.OrgName}}</td>
@@ -54,7 +54,7 @@
   <p><strong>{{$q.Position}}. {{$q.Label}}</strong> <span class="muted">（{{questionLabel $q.Type}}）</span></p>
   {{if or (eq $q.Type "select") (eq $q.Type "select_multi")}}
   <table>
-    <tr><th>選択肢</th><th>今回</th>{{if index $.Data.PrevMatched $q.ID}}<th>前回</th>{{end}}</tr>
+    <thead><tr><th scope="col">選択肢</th><th scope="col">今回</th>{{if index $.Data.PrevMatched $q.ID}}<th scope="col">前回</th>{{end}}</tr></thead>
     {{range $opt := splitLines $q.Options}}
     <tr><td>{{$opt}}</td><td>{{index (index $.Data.SelectCounts $q.ID) $opt}} 件</td>{{if index $.Data.PrevMatched $q.ID}}<td>{{index (index $.Data.PrevSelectCounts $q.ID) $opt}} 件</td>{{end}}</tr>
     {{end}}

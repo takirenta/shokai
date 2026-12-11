@@ -243,7 +243,7 @@ func TestArchivedSearchDailyWorkAndReadOnly(t *testing.T) {
 }
 
 func TestHoldBlocksPurgeHidden(t *testing.T) {
-	st := newTestStore(t)
+	st := newProductionTestStore(t) // purge subject: see testdb_test.go
 	w := newAccWorld(t, st)
 	caseID, recs := w.caseTo(t, st, "a", "b")
 	path := writeBytes(t, st, caseID, "storage-held", "HELD-BYTES")

@@ -85,8 +85,7 @@ func TestExceptionsMigrationFromV011AndCurrent(t *testing.T) {
 }
 
 func TestExceptionStoreRecords(t *testing.T) {
-	st, _ := Open(t.TempDir() + "/x.db")
-	defer st.Close()
+	st := newTestStore(t)
 	a, _ := st.CreateOrganization("A", "a")
 	b, _ := st.CreateOrganization("B", "b")
 	c, _ := st.CreateOrganization("C", "c")

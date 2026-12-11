@@ -17,7 +17,7 @@
     <p class="activity-head">
       <span class="badge {{if not .IsRead}}sent{{end}}">{{.KindLabel}}</span>
       {{if .IsRead}}<span class="muted">既読</span>{{else}}<strong>未読</strong>{{end}}
-      <span class="muted">{{.CreatedAt.Format "2006-01-02 15:04"}}</span>
+      <span class="muted">{{jstTime .CreatedAt}}</span>
     </p>
     <p class="activity-body">{{.Body}}</p>
     {{if .CaseID}}
@@ -34,7 +34,7 @@
     {{end}}
   </div>
   {{else}}
-  <p class="muted">通知はまだありません。</p>
+  <p class="muted">通知はまだありません。案件の発出や差し戻しがあると、ここに出ます。<a href="/dashboard">ダッシュボード</a>で対応待ちを確認できます。</p>
   {{end}}
 </div>
 {{end}}
