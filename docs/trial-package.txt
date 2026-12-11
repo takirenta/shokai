@@ -1,0 +1,65 @@
+Shokai 試用パッケージ @VERSION@ (@PLATFORM@)
+================================================
+
+まず確認
+--------
+- これは自組織内向けの照会・提出台帳です。外部組織はログインしません。
+- 実行ファイル自体は平文HTTPです。試用は自分のPCの 127.0.0.1 だけで行い、
+  デモの既知パスワードを実務やLAN公開に使わないでください。
+- Windows・macOS版はクロスビルドです。コード署名・公証はなく、実機検証も
+  主張しません。組織の審査手順がある場合はそれに従ってください。
+- 同梱: @BINARY@、manual.txt、install.md、README.md、CHANGELOG.md、
+  LICENSE、THIRD_PARTY_LICENSES.txt、DEPENDENCIES.txt、sbom.spdx.json
+
+デモ（Linux / macOS）
+--------------------
+展開したフォルダで:
+
+  ./@BINARY@ seed -demo company -db shokai-company-demo.db
+  ./@BINARY@ serve -addr 127.0.0.1:8080 -db shokai-company-demo.db
+
+ブラウザで http://127.0.0.1:8080 を開きます。会社デモ管理者は
+planning@example.com、試用専用パスワードは shokai-demo-1234 です。
+自治体デモは -demo company を外し、別のDBファイルを使ってください。
+デモは空のDBにだけ入り、既存データがあれば何もしません。
+
+デモ（Windows、PowerShell）
+--------------------------
+  .\@BINARY@ seed -demo company -db shokai-company-demo.db
+  .\@BINARY@ serve -addr 127.0.0.1:8080 -db shokai-company-demo.db
+
+実務の入口
+----------
+デモDBとは別の、権限を絞ったデータフォルダを用意し、install.md に従って
+ください。最初の管理者は、サーバ停止中に例えば:
+
+  ./@BINARY@ create-admin -db data/shokai.db -email admin@example.jp -name 管理者 -org-name 最初の部署名 -org-code 部署コード
+
+-password を省略すると初期パスワードが一度だけ表示されます。正式なLAN運用
+では組織の許可、HTTPS用リバースプロキシ、バックアップ定期実行が必要です。
+
+バックアップ・検査・復旧
+------------------------
+  ./@BINARY@ backup -db data/shokai.db -to /別の場所/shokai-backups
+  ./@BINARY@ check -db data/shokai.db
+
+backup は日時付きスナップショット（shokai.db、attachments/、
+manifest.json）を追加します。外部参照の実体は含まれません。復旧は、
+サービスを止め、スナップショットを check し、現在のデータを退避してから、
+スナップショットを新しいデータフォルダへコピーし、コピー先の
+manifest.json を外して起動します。スナップショットをその場で使ったり
+移動して消費したりしないでください。詳しくは install.md 第6章です。
+v0.1.1 からの更新では、先に CHANGELOG.md を読んでください。v0.1.1 には
+backup コマンドがないため、停止してDBと添付フォルダを丸ごと複写します。
+
+データの場所と削除（アンインストール）
+--------------------------------------
+インストーラや常駐登録はこのパッケージ自体では行いません。データは -db で
+指定したSQLiteファイル、その隣の attachments/、-wal/-shm、移行前複写
+(.pre-migration-*.bak)、指定した場合のログファイルにあります。バックアップは
+-to で指定した別の場所です。やめるときは、サービス／タスク／定期実行を
+自分で登録した場合は先に外し、プロセスを止め、必要なバックアップを残すか
+決めてから、展開フォルダ・データ・ログ・バックアップを組織の手続きで
+削除してください。外部システムにある提出実体は消えません。
+
+版の確認: ./@BINARY@ version

@@ -23,7 +23,7 @@ seed: build
 
 # Build, seed demo data if the DB is empty, and serve.
 demo: build
-	./$(BINARY) serve -addr $(ADDR) -db $(DB) -seed
+	./$(BINARY) serve -addr 127.0.0.1:8080 -db $(DB) -seed
 
 fmt:
 	gofmt -w .
