@@ -7,8 +7,10 @@ import (
 	"database/sql"
 	"embed"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -57,9 +59,29 @@ func (s *Store) WithSourceIP(ip string) *Store {
 // all pending migrations. A database carrying a migration this
 // binary does not know — newer, or unknown at a known number — is
 // refused before any migration runs (migration_state.go).
+func sqliteDSN(path, params string) string {
+	escaped := strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
+	return "file:" + escaped + "?" + params
+}
+func syncDirPath(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
 func Open(path string) (*Store, error) {
-	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)", path)
-	db, err := sql.Open("sqlite", dsn)
+	path, err := resolvePath(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	// No WAL pragma yet: a newer/unknown/gapped schema is refused
+	// before journal conversion writes anything.
+	db, err := sql.Open("sqlite", sqliteDSN(path, "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"))
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
@@ -81,6 +103,19 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, unknownMigrationError(state)
 	}
+	if err := migrationGapError(state); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	_ = os.Chmod(path, 0o600)
+	_ = os.Chmod(path+"-wal", 0o600)
+	_ = os.Chmod(path+"-shm", 0o600)
+	_ = os.MkdirAll(filepath.Join(filepath.Dir(path), "attachments"), 0o700)
+	_ = os.Chmod(filepath.Join(filepath.Dir(path), "attachments"), 0o700)
 	s := &Store{db: db, dir: filepath.Dir(path), path: path}
 	if err := s.migrate(); err != nil {
 		db.Close()
@@ -166,7 +201,11 @@ func (s *Store) applyMigration(name, body string) (err error) {
 		return fmt.Errorf("migration %s: foreign_key_check: %w", name, err)
 	}
 	broken := rows.Next()
+	rerr := rows.Err()
 	rows.Close()
+	if rerr != nil {
+		return rerr
+	}
 	if broken {
 		return fmt.Errorf("apply migration %s: foreign_key_check found a dangling reference", name)
 	}

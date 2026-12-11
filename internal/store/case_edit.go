@@ -527,10 +527,14 @@ func (s *Store) DecideExtensionRequest(id int64, approve bool, decidedBy int64, 
 	if decidedBy > 0 {
 		decider = decidedBy
 	}
-	if _, err := tx.Exec(`UPDATE extension_requests
+	res, err := tx.Exec(`UPDATE extension_requests
 			SET status = ?, decided_by = ?, decision_note = ?, decided_at = ?
-			WHERE id = ?`, status, decider, note, Now(), id); err != nil {
+			WHERE id = ? AND status='requested'`, status, decider, note, Now(), id)
+	if err != nil {
 		return model.ExtensionRequest{}, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return model.ExtensionRequest{}, ErrExtensionDecided
 	}
 	if approve {
 		var current string
@@ -539,10 +543,7 @@ func (s *Store) DecideExtensionRequest(id int64, approve bool, decidedBy int64, 
 			return model.ExtensionRequest{}, err
 		}
 		if current != req.RequestedDeadline {
-			reason := req.Reason
-			if note != "" {
-				reason += "（承認メモ：" + note + "）"
-			}
+			reason := "延長依頼の承認（理由とメモは依頼記録にあります）"
 			if _, err := applyDeadlineChange(tx, req.CaseID, req.RequestedDeadline,
 				decidedBy, reason, model.DeadlineChangeExtensionRequest, id); err != nil {
 				return model.ExtensionRequest{}, err

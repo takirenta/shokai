@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -79,6 +80,9 @@ func (r *CheckReport) OK() bool { return len(r.Problems) == 0 }
 // Check examines the database at dbPath and the attachments beside
 // it, read-only.
 func Check(dbPath string, opts CheckOptions) (*CheckReport, error) {
+	if resolved, err := resolvePath(dbPath); err == nil {
+		dbPath = resolved
+	}
 	db, err := openReadOnly(dbPath)
 	if err != nil {
 		return nil, err
@@ -109,6 +113,9 @@ func checkDB(db *sql.DB, dbPath string, opts CheckOptions) (*CheckReport, error)
 	if len(state.Unknown) > 0 {
 		report.Problems = append(report.Problems, unknownMigrationError(state).Error())
 	}
+	if err := migrationGapError(state); err != nil {
+		report.Problems = append(report.Problems, err.Error())
+	}
 	if len(state.Pending) > 0 && state.Recorded {
 		report.Warnings = append(report.Warnings, fmt.Sprintf(
 			"未適用のマイグレーションが %d 件あります（%s）。serve の起動時に適用されます。check では適用していません",
@@ -134,6 +141,10 @@ func checkDB(db *sql.DB, dbPath string, opts CheckOptions) (*CheckReport, error)
 					report.Problems = append(report.Problems, "integrity_check: "+line)
 				}
 			}
+			if err := rows.Err(); err != nil {
+				report.Problems = append(report.Problems, "integrity_check: "+err.Error())
+				report.IntegrityOK = false
+			}
 			rows.Close()
 		}
 	}
@@ -150,6 +161,9 @@ func checkDB(db *sql.DB, dbPath string, opts CheckOptions) (*CheckReport, error)
 			}
 			report.Problems = append(report.Problems, fmt.Sprintf(
 				"外部キー違反: %s の rowid %d が指す %s の行がありません", table, rowid.Int64, parent))
+		}
+		if err := rows.Err(); err != nil {
+			report.Problems = append(report.Problems, "foreign_key_check: "+err.Error())
 		}
 		rows.Close()
 	}
@@ -188,7 +202,44 @@ func checkDB(db *sql.DB, dbPath string, opts CheckOptions) (*CheckReport, error)
 			"孤立ファイル: %s%s。どの行からも参照されていません（アップロード中・中断、手作業のコピーなど）。再実行しても残るなら、内容を確認してから手で移すか消してください",
 			f.Rel, note))
 	}
+	checkManifest(report, dataDir, opts.Quick)
 	return report, nil
+}
+func checkManifest(report *CheckReport, dataDir string, quick bool) {
+	body, err := os.ReadFile(filepath.Join(dataDir, backupManifestName))
+	if err != nil {
+		return
+	}
+	var m BackupManifest
+	if json.Unmarshal(body, &m) != nil || m.FormatVersion != 1 {
+		report.Problems = append(report.Problems, "manifest.json を読めません")
+		return
+	}
+	for _, f := range m.Files {
+		if f.Path == "" || strings.Contains(f.Path, "..") || filepath.IsAbs(f.Path) {
+			report.Problems = append(report.Problems, "manifest の安全でないパス: "+f.Path)
+			continue
+		}
+		path := filepath.Join(dataDir, filepath.FromSlash(f.Path))
+		fi, err := os.Lstat(path)
+		if err != nil || !fi.Mode().IsRegular() {
+			report.Problems = append(report.Problems, "manifest のファイルがありません: "+f.Path)
+			continue
+		}
+		if fi.Size() != f.Size {
+			report.Problems = append(report.Problems, "manifest とサイズが違います: "+f.Path)
+			continue
+		}
+		if !quick && f.SHA256 != "" {
+			sum, _, err := hashFile(path)
+			if err != nil || sum != f.SHA256 {
+				report.Problems = append(report.Problems, "manifest と SHA-256 が違います: "+f.Path)
+			}
+		}
+	}
+	if len(m.Problems) > 0 {
+		report.Problems = append(report.Problems, "manifest に記録された問題があります: "+strings.Join(m.Problems, "; "))
+	}
 }
 
 // addDiskSpaceFinding files the shared disk-space judgement

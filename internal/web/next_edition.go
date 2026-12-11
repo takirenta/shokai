@@ -141,8 +141,8 @@ func (srv *Server) nextEdition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = srv.store.Audit(user.ID, "case.duplicated", "case", c.ID,
-		fmt.Sprintf("定期照会の次回分として新規案件 #%d を作成", newID))
+		"定期照会の次回分が作成されました")
 	_ = srv.store.Audit(user.ID, "case.duplicated", "case", newID,
-		fmt.Sprintf("案件 #%d「%s」の定期照会の次回分として作成", c.ID, c.Title))
+		"定期照会の次回分として作成されました")
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", newID), http.StatusSeeOther)
 }

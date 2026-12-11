@@ -46,7 +46,7 @@
 <p class="muted">登録者はあなた（{{.CurrentUser.Name}}）として残ります。受領日時と登録日時は分けて記録されます。</p>
 {{end}}
 {{with $d.Current}}
-<input type="hidden" name="submission_set" value="1">
+<input type="hidden" name="submission_set" value="1"><input type="hidden" name="expected_submission_version" value="{{.Version}}">
 <h2>前版（第{{.Version}}版）の提出物</h2>
 <p class="muted">新しい版は提出物一式として固定されます。何も変えなければ前版の外部参照（と、例外案件では保存ファイル）をそのまま引き継ぎます。外すものはチェックを外してください。外部参照を差し替えるときは古い方を外して下に新しい参照を入れてください。</p>
 {{range .Files}}

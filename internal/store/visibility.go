@@ -19,6 +19,10 @@ import (
 //     organization that is not involved at all (e.g. a supervisor or
 //     a related-department contact).
 //
+// A draft is not issued: recipient organizations gain no read or
+// write access until its status leaves draft. The owner/sender and
+// explicit watchers (read only) keep access.
+//
 // The organization clause covers both directions — for an incoming
 // case the sender is the external organization and the user's
 // organization appears as the (sole) recipient.
@@ -50,7 +54,7 @@ const involvedCaseCondition = `(
 	? IN (c.sender_org_id, c.owner_org_id)
 	OR EXISTS (
 		SELECT 1 FROM case_recipients vr
-		WHERE vr.case_id = c.id AND vr.org_id = ?
+		WHERE vr.case_id = c.id AND vr.org_id = ? AND c.status <> 'draft'
 	)
 )`
 
@@ -61,7 +65,7 @@ const visibleCaseCondition = `(
 	? IN (c.sender_org_id, c.owner_org_id)
 	OR EXISTS (
 		SELECT 1 FROM case_recipients vr
-		WHERE vr.case_id = c.id AND vr.org_id = ?
+		WHERE vr.case_id = c.id AND vr.org_id = ? AND c.status <> 'draft'
 	)
 	OR EXISTS (
 		SELECT 1 FROM case_watchers vw

@@ -62,6 +62,9 @@ func main() {
 			dbPath := fs.String("db", "shokai.db", "path to the SQLite database file")
 			demo := fs.String("demo", store.DemoGovernment, "demo to insert: government or company")
 			fs.Parse(os.Args[2:])
+			if fs.NArg() > 0 {
+				log.Fatalf("不明な引数です: %s", strings.Join(fs.Args(), " "))
+			}
 			if err := runSeed(*dbPath, *demo); err != nil {
 				log.Fatalf("seed: %v", err)
 			}
@@ -87,6 +90,9 @@ func main() {
 			}
 			return
 		case "help", "-h", "--help", "-help":
+			if len(os.Args) > 2 {
+				log.Fatalf("不明な引数です: %s", strings.Join(os.Args[2:], " "))
+			}
 			fmt.Print(usageText)
 			return
 		default:
@@ -113,6 +119,9 @@ func main() {
 	secureCookies := fs.Bool("secure-cookies", false, "Secureクッキーを強制する（TLS終端プロキシの背後で -public-url を使わない場合）")
 	logFile := fs.String("log-file", "", "JSONアクセスログの追記先（未指定なら標準エラー）。ローテーションはOS側の仕事です")
 	fs.Parse(args)
+	if fs.NArg() > 0 {
+		log.Fatalf("不明な引数です: %s", strings.Join(fs.Args(), " "))
+	}
 	if err := runServe(*addr, *dbPath, *seed, *publicURL, *secureCookies, *logFile); err != nil {
 		log.Fatalf("serve: %v", err)
 	}
@@ -180,6 +189,9 @@ func runCreateAdmin(args []string) error {
 	orgName := fs.String("org-name", "", "create a new organization with this name (default: use the first existing organization)")
 	orgCode := fs.String("org-code", "", "code for the new organization")
 	fs.Parse(args)
+	if fs.NArg() > 0 {
+		return fmt.Errorf("不明な引数です: %s", strings.Join(fs.Args(), " "))
+	}
 	if *email == "" || *name == "" {
 		return fmt.Errorf("-email と -name は必須です")
 	}
@@ -257,6 +269,9 @@ func runResetPassword(args []string) error {
 	email := fs.String("email", "", "login ID (email address) of the account")
 	password := fs.String("password", "", "new initial password (generated if omitted)")
 	fs.Parse(args)
+	if fs.NArg() > 0 {
+		return fmt.Errorf("不明な引数です: %s", strings.Join(fs.Args(), " "))
+	}
 	if *email == "" {
 		return fmt.Errorf("-email は必須です")
 	}
@@ -289,9 +304,12 @@ func runResetPassword(args []string) error {
 	if err := st.SetPasswordHash(user.ID, hash, true); err != nil {
 		return err
 	}
-	_ = st.DeleteSessionsForUser(user.ID, "")
-	_ = st.Audit(0, "auth.password_reset", "user", user.ID,
-		fmt.Sprintf("パスワードを再発行（%s）", *email))
+	if err := st.DeleteSessionsForUser(user.ID, ""); err != nil {
+		return fmt.Errorf("セッション無効化に失敗: %w", err)
+	}
+	if err := st.Audit(0, "auth.password_reset", "user", user.ID, fmt.Sprintf("パスワードを再発行（%s）", *email)); err != nil {
+		return err
+	}
 	fmt.Printf("パスワードを再発行しました: %s\n", *email)
 	if generated {
 		fmt.Printf("初期パスワード: %s\n", pw)
@@ -301,6 +319,14 @@ func runResetPassword(args []string) error {
 }
 
 func runServe(addr, dbPath string, seed bool, publicURL string, secureCookies bool, logFile string) error {
+	if os.Getenv("SHOKAI_DEV_AUTH") == "1" {
+		host, _, _ := net.SplitHostPort(addr)
+		ip := net.ParseIP(host)
+		if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			return fmt.Errorf("SHOKAI_DEV_AUTH=1 はループバック以外では使えません")
+		}
+		log.Println("警告: SHOKAI_DEV_AUTH=1（認証なし開発モード）")
+	}
 	// The deployment facts are validated before the database is
 	// opened: a broken combination (Secure cookies under an http
 	// public URL, a path prefix the routes cannot serve) is a
@@ -341,6 +367,9 @@ func runServe(addr, dbPath string, seed bool, publicURL string, secureCookies bo
 		if inserted {
 			log.Println("デモデータを投入しました")
 		}
+	}
+	if st.HasDemoUsers() {
+		log.Println("警告: 既知のデモ用認証情報を持つ可能性のあるデモ利用者がいます。本番データには使わないでください")
 	}
 	srv, err := web.NewWithDeployment(st, deployment)
 	if err != nil {

@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"strings"
 
 	"shokai/internal/model"
 )
@@ -11,10 +12,19 @@ import (
 // per-case queries in queries.go but span the whole database, in a
 // stable order so exports are reproducible.
 
+func visibleScope(caseExpr string, viewer []int64) (string, []any) {
+	if len(viewer) != 2 {
+		return "1=1", nil
+	}
+	cond := strings.ReplaceAll(visibleCaseCondition, "c.", "vc.")
+	return "EXISTS (SELECT 1 FROM cases vc WHERE vc.id=" + caseExpr + " AND " + cond + ")", []any{viewer[0], viewer[0], viewer[1]}
+}
+
 // ListAllRecipients returns every recipient row of every case,
 // ordered by case then recipient ID.
-func (s *Store) ListAllRecipients() ([]model.Recipient, error) {
-	rows, err := s.db.Query(recipientSelect + ` ORDER BY r.case_id, r.id`)
+func (s *Store) ListAllRecipients(viewer ...int64) ([]model.Recipient, error) {
+	where, args := visibleScope("r.case_id", viewer)
+	rows, err := s.db.Query(recipientSelect+` WHERE `+where+` ORDER BY r.case_id, r.id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -32,8 +42,9 @@ func (s *Store) ListAllRecipients() ([]model.Recipient, error) {
 
 // ListAllQuestions returns every question of every case, ordered by
 // case then position.
-func (s *Store) ListAllQuestions() ([]model.Question, error) {
-	rows, err := s.db.Query(questionSelect + ` ORDER BY case_id, position`)
+func (s *Store) ListAllQuestions(viewer ...int64) ([]model.Question, error) {
+	where, args := visibleScope("questions.case_id", viewer)
+	rows, err := s.db.Query(questionSelect+` WHERE `+where+` ORDER BY case_id, position`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -54,9 +65,10 @@ func (s *Store) ListAllQuestions() ([]model.Question, error) {
 // whether a draft may be exposed is the caller's decision — the
 // full JSON export attaches a draft only when the exporting user
 // belongs to the answering organization (Q-06, U-03).
-func (s *Store) ListAllAnswers() ([]model.Answer, error) {
+func (s *Store) ListAllAnswers(viewer ...int64) ([]model.Answer, error) {
+	where, args := visibleScope("(SELECT case_id FROM case_recipients WHERE id=answers.case_recipient_id)", viewer)
 	rows, err := s.db.Query(`SELECT id, case_recipient_id, question_id, value, draft_value, updated_at
-		FROM answers ORDER BY case_recipient_id, question_id`)
+		FROM answers WHERE `+where+` ORDER BY case_recipient_id, question_id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -82,15 +94,16 @@ func (s *Store) ListAllAnswers() ([]model.Answer, error) {
 // deliberately excluded: each thread is private to the sender and
 // that one recipient organization (M-02), so it must not enter a
 // full export merely because another organization can see the case.
-func (s *Store) ListAllCaseComments() ([]model.Comment, error) {
+func (s *Store) ListAllCaseComments(viewer ...int64) ([]model.Comment, error) {
+	where, args := visibleScope("c.case_id", viewer)
 	rows, err := s.db.Query(`
 		SELECT c.id, c.case_id, COALESCE(c.author_user_id, 0), c.body, c.created_at,
-		       COALESCE(u.name, ''), ` + hidingSelect("c") + `
+		       COALESCE(u.name, ''), `+hidingSelect("c")+`
 		FROM comments c
 		LEFT JOIN users u ON u.id = c.author_user_id
 		LEFT JOIN users hu ON hu.id = c.hidden_by
-		WHERE c.case_recipient_id IS NULL
-		ORDER BY c.id ASC`)
+		WHERE c.case_recipient_id IS NULL AND `+where+`
+		ORDER BY c.id ASC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -113,8 +126,12 @@ func (s *Store) ListAllCaseComments() ([]model.Comment, error) {
 }
 
 // ListAllAuditEntries returns the whole audit log, oldest first.
-func (s *Store) ListAllAuditEntries() ([]model.AuditEntry, error) {
-	rows, err := s.db.Query(auditSelect + ` ORDER BY a.id ASC`)
+func (s *Store) ListAllAuditEntries(viewer ...int64) ([]model.AuditEntry, error) {
+	where, args := visibleScope("a.entity_id", viewer)
+	if len(viewer) == 2 {
+		where = "a.entity_type='case' AND " + where
+	}
+	rows, err := s.db.Query(auditSelect+` WHERE `+where+` ORDER BY a.id ASC`, args...)
 	if err != nil {
 		return nil, err
 	}

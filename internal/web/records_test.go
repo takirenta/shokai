@@ -298,6 +298,16 @@ func TestAuditScreenFiltersCSVAndIP(t *testing.T) {
 
 	c, _ := f.store.GetCase(id)
 	_, body := get(t, admin, fmt.Sprintf("%s/audit?case=%s", f.base, c.UID()))
+	if strings.Contains(body, "CLIの記録") || strings.Contains(body, "127.0.0.1") {
+		t.Fatal("invisible case audit leaked to admin")
+	}
+	users, _ := f.store.ListUsers()
+	for _, u := range users {
+		if u.Email == "admin@x.jp" {
+			_, _ = f.store.AddWatcher(id, u.ID, f.user["a"])
+		}
+	}
+	_, body = get(t, admin, fmt.Sprintf("%s/audit?case=%s", f.base, c.UID()))
 	if !strings.Contains(body, "127.0.0.1") || strings.Contains(body, "203.0.113.99") {
 		t.Fatalf("source IP:\n%s", body)
 	}

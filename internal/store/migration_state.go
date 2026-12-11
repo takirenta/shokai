@@ -161,3 +161,20 @@ func unknownMigrationError(state MigrationState) error {
 	return fmt.Errorf("このデータベースには、このバイナリが知らないマイグレーションが記録されています（%s）。スキーマが分からないため開けません。このデータベースを作った Shokai を使ってください",
 		strings.Join(state.Unknown, ", "))
 }
+
+func migrationGapError(state MigrationState) error {
+	applied := map[string]bool{}
+	for _, a := range state.Applied {
+		applied[a] = true
+	}
+	seenPending := ""
+	for _, k := range state.Known {
+		if !applied[k] && seenPending == "" {
+			seenPending = k
+		}
+		if applied[k] && seenPending != "" {
+			return fmt.Errorf("マイグレーションに欠落があります（%s が未適用のまま %s が適用済み）。開けません。バックアップと作成したバイナリを確認してください", seenPending, k)
+		}
+	}
+	return nil
+}

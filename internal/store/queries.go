@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"log"
 
 	"shokai/internal/model"
 )
@@ -599,6 +600,9 @@ func (s *Store) Audit(actorID int64, action, entityType string, entityID int64, 
 	}
 	_, err := s.db.Exec(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, detail, source_ip)
 		VALUES (?, ?, ?, ?, ?, ?)`, actor, action, entityType, entityID, detail, s.sourceIP)
+	if err != nil {
+		log.Printf("ERROR audit log write failed action=%s entity=%s/%d: %v", action, entityType, entityID, err)
+	}
 	return err
 }
 

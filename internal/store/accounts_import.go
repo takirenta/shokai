@@ -198,6 +198,20 @@ func readDelimitedTable(data []byte, columns []string, allowTSV bool) csvTable {
 			return t
 		}
 		line, _ := r.FieldPos(0)
+		if len(rec) > 32 {
+			t.fileErrors = append(t.fileErrors, "列が多すぎます（32列まで）")
+			return t
+		}
+		for _, field := range rec {
+			if utf8.RuneCountInString(field) > 20000 {
+				t.fileErrors = append(t.fileErrors, fmt.Sprintf("%d行目：項目が長すぎます", line))
+				return t
+			}
+		}
+		if len(t.fileErrors) >= 100 {
+			t.fileErrors = append(t.fileErrors, "エラーが多すぎるため打ち切りました")
+			return t
+		}
 		if header == nil {
 			header = rec
 			for i, h := range rec {

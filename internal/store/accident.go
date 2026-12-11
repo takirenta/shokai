@@ -484,13 +484,15 @@ func (s *Store) PurgeHiddenItems() (PurgeReport, error) {
 	}
 
 	var purgeIDs []fileRow
+	var groupErrs []error
 	for _, g := range order {
 		if g.storage == "" { // nothing on disk to remove
 			purgeIDs = append(purgeIDs, g.ids...)
 			continue
 		}
-		if filepath.Base(g.storage) != g.storage || g.storage == "." || g.storage == ".." {
-			return rep, fmt.Errorf("refusing to purge unsafe storage name for case %d", g.caseID)
+		if !safeStorageName(g.storage) {
+			groupErrs = append(groupErrs, fmt.Errorf("case %d: unsafe storage name", g.caseID))
+			continue
 		}
 		var live int
 		if err := s.db.QueryRow(`SELECT
@@ -512,18 +514,29 @@ func (s *Store) PurgeHiddenItems() (PurgeReport, error) {
 		// hidden row naming a missing file, which the next purge
 		// run finishes (MissingFiles), never live bytes under a
 		// row that claims to be purged.
-		err := os.Remove(s.AttachmentFilePath(g.caseID, g.storage))
+		path := s.AttachmentFilePath(g.caseID, g.storage)
+		if fi, e := os.Lstat(path); e == nil && !fi.Mode().IsRegular() {
+			groupErrs = append(groupErrs, fmt.Errorf("case %d: not a regular file", g.caseID))
+			continue
+		}
+		if fi, e := os.Lstat(filepath.Dir(path)); e == nil && (fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir()) {
+			groupErrs = append(groupErrs, fmt.Errorf("case %d: unsafe directory", g.caseID))
+			continue
+		}
+		err := os.Remove(path)
 		switch {
 		case err == nil:
 			rep.PhysicalFilesRemoved++
 		case errors.Is(err, os.ErrNotExist):
 			rep.MissingFiles++
 		default:
-			return rep, fmt.Errorf("remove hidden file of case %d: %w", g.caseID, err)
+			groupErrs = append(groupErrs, fmt.Errorf("remove hidden file of case %d: %w", g.caseID, err))
+			continue
 		}
 		purgeIDs = append(purgeIDs, g.ids...)
 	}
 
+	_, _ = s.db.Exec(`PRAGMA secure_delete=ON`)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return rep, err
@@ -566,7 +579,18 @@ func (s *Store) PurgeHiddenItems() (PurgeReport, error) {
 			return rep, err
 		}
 	}
-	return rep, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return rep, err
+	}
+	// Best-effort physical scrub of freed pages/WAL; a busy live DB may
+	// refuse VACUUM, which is reported rather than hidden.
+	if _, err := s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		groupErrs = append(groupErrs, err)
+	}
+	if _, err := s.db.Exec(`VACUUM`); err != nil {
+		groupErrs = append(groupErrs, fmt.Errorf("VACUUM: %w", err))
+	}
+	return rep, errors.Join(groupErrs...)
 }
 
 // --- Attachment restore ---------------------------------------------------

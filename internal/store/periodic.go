@@ -17,6 +17,7 @@ var (
 	ErrInvalidEditionLink = errors.New("invalid edition link")
 	ErrInvalidCadence     = errors.New("invalid cadence")
 	ErrCadenceLocked      = errors.New("a linked series cannot become one-off")
+	ErrCadenceOtherOwner  = errors.New("series has editions owned by another unit")
 )
 
 // cadenceMonths is the step of one edition. Unknown/one-off is 0.
@@ -489,6 +490,15 @@ func (s *Store) CheckCadenceChange(c model.Case, cadence string) error {
 	if !model.ValidCadence(cadence) {
 		return ErrInvalidCadence
 	}
+	if c.SeriesID != 0 && cadence != c.EffectiveCadence() {
+		var n int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM cases WHERE series_id=? AND owner_org_id<>?`, c.SeriesID, c.OwnerOrgID).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrCadenceOtherOwner
+		}
+	}
 	if cadence != "" {
 		return nil
 	}
@@ -512,7 +522,7 @@ func applyCadence(db interface {
 		periodic = 1
 	}
 	if c.SeriesID != 0 {
-		_, err := db.Exec(`UPDATE cases SET cadence=?,is_periodic=?,updated_at=? WHERE series_id=?`, cadence, periodic, Now(), c.SeriesID)
+		_, err := db.Exec(`UPDATE cases SET cadence=?,is_periodic=?,updated_at=? WHERE series_id=? AND owner_org_id=?`, cadence, periodic, Now(), c.SeriesID, c.OwnerOrgID)
 		return err
 	}
 	_, err := db.Exec(`UPDATE cases SET cadence=?,is_periodic=?,updated_at=? WHERE id=?`, cadence, periodic, Now(), c.ID)

@@ -285,7 +285,12 @@ func planBulkCases(q querier, data []byte, actor model.User) (BulkCasePlan, erro
 			bad("recipient_codes が空です。宛先の部署・外部組織コードを ; 区切りで1つ以上入れてください")
 		}
 		seenCode := map[string]bool{}
-		for _, code := range strings.Split(rawCodes, ";") {
+		codes := strings.Split(rawCodes, ";")
+		if len(codes) > 500 {
+			bad("宛先コードは1行500件までです")
+			codes = codes[:500]
+		}
+		for _, code := range codes {
 			code = strings.TrimSpace(code)
 			if code == "" {
 				if rawCodes != "" {
@@ -326,13 +331,13 @@ func planBulkCases(q querier, data []byte, actor model.User) (BulkCasePlan, erro
 			u, ok := byLogin[strings.ToLower(row.OwnerLoginID)]
 			switch {
 			case !ok:
-				bad(fmt.Sprintf("owner_login_id %q の利用者がいません", row.OwnerLoginID))
+				bad("owner_login_id は担当者として指定できません（自部署の有効な担当者を確認してください）")
 			case u.OrgID != actor.OrgID:
-				bad("担当者は自分の部署の利用者だけです")
+				bad("owner_login_id は担当者として指定できません（自部署の有効な担当者を確認してください）")
 			case u.Disabled:
-				bad("担当者のアカウントが無効になっています")
+				bad("owner_login_id は担当者として指定できません（自部署の有効な担当者を確認してください）")
 			case model.EffectiveRole(u.Role) == model.RoleViewer:
-				bad("閲覧者は担当者にできません")
+				bad("owner_login_id は担当者として指定できません（自部署の有効な担当者を確認してください）")
 			default:
 				owner = u
 			}

@@ -116,6 +116,9 @@ func uploadedFileName(header *multipart.FileHeader) (string, error) {
 	if fileName == "" || fileName == "." || fileName == "/" {
 		return "", errors.New("ファイル名が不正です")
 	}
+	if err := validUploadFileName(fileName); err != nil {
+		return "", err
+	}
 	if !attachmentAllowedExts[strings.ToLower(filepath.Ext(fileName))] {
 		return "", errors.New("このファイル形式は登録できません（PDF、Office文書、テキスト、画像のみ）")
 	}
@@ -192,10 +195,10 @@ func (srv *Server) saveUploadedFile(caseID int64, header *multipart.FileHeader) 
 		return savedUpload{}, errors.New("保存名の生成に失敗しました")
 	}
 	path := srv.store.AttachmentFilePath(caseID, storageName)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return savedUpload{}, errors.New("保存先の作成に失敗しました")
 	}
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return savedUpload{}, errors.New("ファイルの保存に失敗しました")
 	}
@@ -207,7 +210,13 @@ func (srv *Server) saveUploadedFile(caseID int64, header *multipart.FileHeader) 
 		copied, err = io.Copy(w, io.LimitReader(file, maxAttachmentSize-int64(len(head))+1))
 		written += int(copied)
 	}
+	if err == nil {
+		err = out.Sync()
+	}
 	closeErr := out.Close()
+	if err == nil && closeErr == nil {
+		err = syncDir(filepath.Dir(path))
+	}
 	if err != nil || closeErr != nil {
 		_ = os.Remove(path)
 		return savedUpload{}, errors.New("ファイルの保存に失敗しました")
@@ -488,8 +497,11 @@ func (srv *Server) downloadAttachment(w http.ResponseWriter, r *http.Request) {
 	if att.Size > 0 {
 		w.Header().Set("Content-Length", fmt.Sprint(att.Size))
 	}
-	_ = srv.store.Audit(user.ID, "attachment.download", "case", caseID,
-		fmt.Sprintf("添付ファイル「%s」をダウンロード", att.FileName))
+	if err := srv.store.Audit(user.ID, "attachment.download", "case", caseID,
+		fmt.Sprintf("添付ファイル「%s」をダウンロード", att.FileName)); err != nil {
+		fail(w, http.StatusInternalServerError, "監査ログを記録できないためダウンロードしません")
+		return
+	}
 	_, _ = io.Copy(w, f)
 }
 
@@ -497,6 +509,9 @@ func (srv *Server) downloadAttachment(w http.ResponseWriter, r *http.Request) {
 // the uploader themselves, or a 管理者 of an involved organization.
 // The deletion is logical and audit-logged.
 func (srv *Server) deleteAttachment(w http.ResponseWriter, r *http.Request) {
+	if !requireRole(w, r, model.RoleAdmin, model.RoleStaff) {
+		return
+	}
 	caseID, err := pathID(r, "id")
 	if err != nil {
 		fail(w, http.StatusBadRequest, "不正な案件IDです")
@@ -508,13 +523,18 @@ func (srv *Server) deleteAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := currentUser(r)
-	if _, err := srv.store.GetCaseInvolved(caseID, user.OrgID); err != nil {
+	c, err := srv.store.GetCaseInvolved(caseID, user.OrgID)
+	if err != nil {
 		fail(w, http.StatusNotFound, "案件が見つかりません")
 		return
 	}
 	att, err := srv.store.GetAttachment(attID)
 	if err != nil || att.CaseID != caseID || !att.DeletedAt.IsZero() {
 		fail(w, http.StatusNotFound, "添付ファイルが見つかりません")
+		return
+	}
+	if att.Kind != model.AttachmentReference && !caseOwnedByOrg(c, nil, user.OrgID) {
+		fail(w, http.StatusForbidden, "様式・原本を削除できるのは取りまとめ部署だけです")
 		return
 	}
 	if att.UploadedBy != user.ID && !hasRole(user, model.RoleAdmin) {
@@ -526,7 +546,7 @@ func (srv *Server) deleteAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = srv.store.Audit(user.ID, "attachment.delete", "case", caseID,
-		fmt.Sprintf("添付ファイル「%s」を削除", att.FileName))
+		"添付ファイルが削除されました")
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
 }
 
@@ -558,22 +578,17 @@ func (srv *Server) attachCreatedCaseFiles(caseID, userID int64, kind string, hea
 		}
 		saved = append(saved, s)
 	}
-	var registered []int64
+	var atts []model.Attachment
 	for _, s := range saved {
-		att := model.Attachment{CaseID: caseID, FileName: s.FileName,
-			ContentType: s.ContentType, Size: s.Size, StorageName: s.StorageName, SHA256: s.SHA256, UploadedBy: userID, Kind: kind}
+		att := model.Attachment{CaseID: caseID, FileName: s.FileName, ContentType: s.ContentType, Size: s.Size, StorageName: s.StorageName, SHA256: s.SHA256, UploadedBy: userID, Kind: kind}
 		if kind == model.AttachmentTemplate {
 			att.TemplateState = model.TemplateCurrent
 		}
-		id, err := srv.store.CreateAttachment(att)
-		if err != nil {
-			for _, rid := range registered {
-				_ = srv.store.DeleteAttachment(rid)
-			}
-			cleanup()
-			return fmt.Errorf("「%s」の登録に失敗しました", s.FileName)
-		}
-		registered = append(registered, id)
+		atts = append(atts, att)
+	}
+	if _, err := srv.store.CreateAttachments(atts); err != nil {
+		cleanup()
+		return fmt.Errorf("添付の登録に失敗しました（行は1件も登録していません）")
 	}
 	for _, s := range saved {
 		_ = srv.store.Audit(userID, "attachment.upload", "case", caseID,
@@ -586,19 +601,15 @@ func (srv *Server) attachCreatedCaseFiles(caseID, userID int64, kind string, hea
 // template/original/reference metadata. No bytes rode along: the
 // browser's hashing input has no form name.
 func (srv *Server) attachCreatedCaseReferences(caseID, userID int64, kind string, refs []model.ExternalFileReference) error {
-	var registered []int64
+	var atts []model.Attachment
 	for _, ref := range refs {
-		att := attachmentFromReference(caseID, userID, kind, ref)
-		id, err := srv.store.CreateAttachment(att)
-		if err != nil {
-			for _, rid := range registered {
-				_ = srv.store.DeleteAttachment(rid)
-			}
-			return err
-		}
-		registered = append(registered, id)
-		_ = srv.store.Audit(userID, "attachment.reference", "case", caseID,
-			fmt.Sprintf("%sの外部参照を記録（案件作成時・実体はShokaiにありません）", att.KindLabel()))
+		atts = append(atts, attachmentFromReference(caseID, userID, kind, ref))
+	}
+	if _, err := srv.store.CreateAttachments(atts); err != nil {
+		return err
+	}
+	for _, att := range atts {
+		_ = srv.store.Audit(userID, "attachment.reference", "case", caseID, fmt.Sprintf("%sの外部参照を記録（案件作成時・実体はShokaiにありません）", att.KindLabel()))
 	}
 	return nil
 }

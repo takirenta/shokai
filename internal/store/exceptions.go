@@ -112,3 +112,33 @@ func (s *Store) AddRecipients(caseID int64, orgIDs []int64) ([]model.Recipient, 
 	}
 	return out, nil
 }
+
+var ErrStatusChanged = errors.New("status changed")
+
+func (s *Store) SetCaseStatusWithReasonFrom(caseID int64, from, status, reason string, actorID int64) error {
+	var by any
+	if actorID > 0 {
+		by = actorID
+	}
+	now := Now()
+	res, err := s.db.Exec(`UPDATE cases SET status=?,status_reason=?,status_set_by=?,status_set_at=?,updated_at=? WHERE id=? AND status=?`, status, reason, by, now, now, caseID, from)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n != 1 {
+		return ErrStatusChanged
+	}
+	return nil
+}
+func (s *Store) UpdateCaseStatusFrom(caseID int64, from, status string) error {
+	res, err := s.db.Exec(`UPDATE cases SET status=?,status_reason='',status_set_by=NULL,status_set_at=NULL,updated_at=? WHERE id=? AND status=?`, status, Now(), caseID, from)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n != 1 {
+		return ErrStatusChanged
+	}
+	return nil
+}

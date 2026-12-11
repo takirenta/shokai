@@ -61,10 +61,10 @@ func (s *Store) writeSeedFile(caseID int64, name, body string) (model.Submission
 		return model.SubmissionFile{}, err
 	}
 	path := s.AttachmentFilePath(caseID, storage)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return model.SubmissionFile{}, err
 	}
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		return model.SubmissionFile{}, err
 	}
 	sum := sha256.Sum256([]byte(body))
@@ -464,4 +464,10 @@ func (s *Store) seedCompany() (bool, error) {
 	_ = s.Audit(aoki, "case.create", "case", audit, "外部からの受照会を登録（会社デモ）")
 	_ = s.Audit(aoki, "recipient.answer", "case", external, "取りまとめ部署の担当者が「デモ子会社株式会社」から受け取った提出を代理記録（第1版）")
 	return true, nil
+}
+
+func (s *Store) HasDemoUsers() bool {
+	var n int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM users WHERE disabled=0 AND (email LIKE '%@aozora-city.example.com' OR email IN ('planning@example.com','accounting@example.com','it@example.com','east@example.com','west@example.com','factory@example.com'))`).Scan(&n)
+	return n > 0
 }

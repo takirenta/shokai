@@ -231,7 +231,7 @@ func (srv *Server) loginGate(w http.ResponseWriter, r *http.Request, next http.H
 // validCSRF compares the submitted csrf_token form field with the
 // expected token in constant time.
 func validCSRF(r *http.Request, want string) bool {
-	got := r.FormValue("csrf_token")
+	got := r.PostFormValue("csrf_token")
 	return want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
@@ -309,6 +309,34 @@ func loginKey(loginID string, r *http.Request) string {
 	return strings.ToLower(loginID) + "|" + host
 }
 
+// reserve counts an attempt before Argon2, under lock, so parallel
+// guesses cannot all pass a check-then-fail window. False = locked/full.
+func (l *loginLimiter) reserve(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	for k, a := range l.attempts {
+		if now.Sub(a.firstFailed) > loginFailureDecay && !now.Before(a.lockedUntil) {
+			delete(l.attempts, k)
+		}
+	}
+	a, ok := l.attempts[key]
+	if ok && now.Before(a.lockedUntil) {
+		return false
+	}
+	if !ok {
+		if len(l.attempts) >= 10000 {
+			return false
+		}
+		a = &loginAttempt{firstFailed: now}
+		l.attempts[key] = a
+	}
+	a.failures++
+	if a.failures >= loginMaxFailures {
+		a.lockedUntil = now.Add(loginLockDuration)
+	}
+	return true
+}
 func (l *loginLimiter) locked(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -414,10 +442,21 @@ func (srv *Server) login(w http.ResponseWriter, r *http.Request) {
 	failLogin := func(msg string) {
 		srv.renderLogin(w, r, loginData{Error: msg, CSRFToken: csrfToken(r), Next: next})
 	}
-	if srv.limiter.locked(key) {
+	if len(loginID) > 254 || len(password) > 1024 {
+		failLogin("ログインIDまたはパスワードが正しくありません")
+		return
+	}
+	if !srv.limiter.reserve(key) {
+		w.Header().Set("Retry-After", "600")
 		failLogin("ログイン試行が続いたため、一時的にロックされています。しばらく待ってから再度お試しください")
 		return
 	}
+	releaseArgon, ok := acquireArgon2()
+	if !ok {
+		fail(w, http.StatusTooManyRequests, "ログイン処理が混み合っています。少し待ってから再度お試しください")
+		return
+	}
+	defer releaseArgon()
 
 	user, err := srv.store.GetUserByLoginID(loginID)
 	verified := false
@@ -429,13 +468,12 @@ func (srv *Server) login(w http.ResponseWriter, r *http.Request) {
 		_, _ = auth.VerifyPassword(password, srv.dummyHash)
 	}
 	if !verified {
-		srv.limiter.fail(key)
 		actor := int64(0)
 		if err == nil {
 			actor = user.ID
 		}
 		_ = srv.store.Audit(actor, "auth.login_failed", "user", actor,
-			fmt.Sprintf("ログイン失敗（ID: %s）", loginID))
+			fmt.Sprintf("ログイン失敗（ID: %s）", truncateRunes(loginID, 64)))
 		failLogin("ログインIDまたはパスワードが正しくありません")
 		return
 	}
@@ -493,6 +531,21 @@ func (srv *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		renderErr("新しいパスワード（確認）が一致しません")
 		return
 	}
+	if len(current) > 1024 || len(next) > 1024 {
+		renderErr("パスワードが長すぎます")
+		return
+	}
+	pwKey := fmt.Sprintf("pwchange-%d|local", user.ID)
+	if !srv.limiter.reserve(pwKey) {
+		fail(w, http.StatusTooManyRequests, "試行が続いたため一時的にロックされています")
+		return
+	}
+	releaseArgon, ok := acquireArgon2()
+	if !ok {
+		fail(w, http.StatusTooManyRequests, "処理が混み合っています")
+		return
+	}
+	defer releaseArgon()
 	fresh, err := srv.store.GetUserAuth(user.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "ユーザー情報の取得に失敗しました")
@@ -502,6 +555,7 @@ func (srv *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		renderErr("現在のパスワードが正しくありません")
 		return
 	}
+	srv.limiter.reset(pwKey)
 	if err := auth.ValidatePassword(next, fresh.Email, current); err != nil {
 		renderErr(err.Error())
 		return

@@ -196,8 +196,24 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 		}
 	}
 
-	subs, _ := srv.store.ListSubmissionsForRecipient(data.Recipient.ID)
+	subs, err := srv.store.ListSubmissionsForRecipient(data.Recipient.ID)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "前版の取得に失敗しました。何も記録していません")
+		return
+	}
 	previous := latestSubmission(subs)
+	if v := r.FormValue("expected_submission_version"); v != "" {
+		exp, e := strconv.Atoi(v)
+		cur := 0
+		if previous != nil {
+			cur = previous.Version
+		}
+		if e != nil || exp != cur {
+			fail(w, http.StatusConflict, "提出状況が変わっています。画面を再読み込みしてください。何も記録していません")
+			return
+		}
+	}
+	var carriedFileIDs, carriedLinkIDs []int64
 	setPresent := r.FormValue("submission_set") != ""
 	keepFiles, keepLinks := map[int64]bool{}, map[int64]bool{}
 	for _, v := range r.Form["keep_file_id"] {
@@ -266,6 +282,7 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 				// version, marker or no marker; a replacement
 				// upload above is the way back (accident.go).
 			} else if !setPresent || keepFiles[old.ID] {
+				carriedFileIDs = append(carriedFileIDs, old.ID)
 				carried := old
 				carried.ID, carried.SubmissionID, carried.Carried = 0, 0, true
 				files = append(files, carried)
@@ -290,6 +307,7 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 				continue // hidden reference metadata never carries
 			}
 			if !setPresent || keepLinks[old.ID] {
+				carriedLinkIDs = append(carriedLinkIDs, old.ID)
 				carried := old
 				carried.ID, carried.SubmissionID, carried.Carried = 0, 0, true
 				links = append(links, carried)
@@ -311,11 +329,17 @@ func (srv *Server) submitFiles(w http.ResponseWriter, r *http.Request, data answ
 		return
 	}
 
-	sub, err := srv.store.CreateSubmissionRecord(data.Recipient.ID, user.ID,
-		strings.TrimSpace(r.FormValue("note")), data.Proxy, receivedAt, receivedMethod, files, links)
+	expected := 0
+	if previous != nil {
+		expected = previous.Version
+	}
+	sub, err := srv.store.CreateSubmissionRecordGuarded(data.Recipient.ID, user.ID,
+		strings.TrimSpace(r.FormValue("note")), data.Proxy, receivedAt, receivedMethod, files, links, store.SubmissionGuard{ExpectedVersion: expected, CarriedFileIDs: carriedFileIDs, CarriedLinkIDs: carriedLinkIDs})
 	if err != nil {
 		cleanup()
-		if err == store.ErrFileBytesNotAllowed {
+		if err == store.ErrSubmissionStale {
+			fail(w, http.StatusConflict, "提出状況が変わっています。画面を再読み込みしてください。何も記録していません")
+		} else if err == store.ErrFileBytesNotAllowed {
 			fail(w, http.StatusBadRequest, "この案件は既存経路で受け渡し、Shokaiには参照だけを記録します")
 		} else {
 			fail(w, http.StatusInternalServerError, "提出記録の保存に失敗しました")
@@ -387,8 +411,11 @@ func (srv *Server) downloadSubmissionFile(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", `attachment; filename="submission"; filename*=UTF-8''`+url.PathEscape(f.FileName))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_ = srv.store.Audit(user.ID, "submission.download", "case", caseID,
-		fmt.Sprintf("%s の提出ファイル（第%d版）をダウンロード", rec.OrgName, f.Version))
+	if err := srv.store.Audit(user.ID, "submission.download", "case", caseID,
+		fmt.Sprintf("%s の提出ファイル（第%d版）をダウンロード", rec.OrgName, f.Version)); err != nil {
+		fail(w, http.StatusInternalServerError, "監査ログを記録できないためダウンロードしません")
+		return
+	}
 	_, _ = io.Copy(w, body)
 }
 
@@ -419,6 +446,11 @@ func safeZIPPart(s string) string {
 // disk fails the download whole, before any header is sent — a ZIP
 // that silently lacks a submission is worse than no ZIP.
 func (srv *Server) downloadSubmissionsZIP(w http.ResponseWriter, r *http.Request) {
+	release, ok := acquireHeavyExport(w)
+	if !ok {
+		return
+	}
+	defer release()
 	id, _ := pathID(r, "id")
 	user := currentUser(r)
 	c, err := srv.store.GetCaseVisible(id, user.OrgID, user.ID)
@@ -430,7 +462,7 @@ func (srv *Server) downloadSubmissionsZIP(w http.ResponseWriter, r *http.Request
 	all, _ := srv.store.ListSubmissionsForCase(id)
 	byRec := visibleSubmissions(c, recipients, all, user)
 	var manifest bytes.Buffer
-	mw := csv.NewWriter(&manifest)
+	mw := safeCSVWriter{csv.NewWriter(&manifest)}
 	_ = mw.Write([]string{"UID", "担当部署・外部組織", "ステータス", "ステータス理由", "最新版", "提出者・登録者", "提出・登録日時", "代理記録", "受領日時", "受領手段", "種別", "前版から引き継ぎ", "ファイル名・保存先", "表示名", "SHA-256", "ZIP内パス", "経路", "文書・受付番号", "保存先", "申告サイズ", "備考", "実体"})
 	type item struct{ name, path string }
 	var items []item
@@ -481,6 +513,10 @@ func (srv *Server) downloadSubmissionsZIP(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	if err := srv.store.Audit(user.ID, "submission.zip_download", "case", id, "最新提出記録のZIPをダウンロード（外部参照はマニフェストのみ）"); err != nil {
+		fail(w, 500, "監査ログを記録できないためダウンロードしません")
+		return
+	}
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-submissions.zip"`, c.UID()))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -499,5 +535,4 @@ func (srv *Server) downloadSubmissionsZIP(w http.ResponseWriter, r *http.Request
 		body.Close()
 	}
 	_ = zw.Close()
-	_ = srv.store.Audit(user.ID, "submission.zip_download", "case", id, "最新提出記録のZIPをダウンロード（外部参照はマニフェストのみ）")
 }

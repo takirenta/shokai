@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"strings"
 	"unicode/utf8"
 
@@ -249,7 +250,7 @@ const maskedCaseUIDCondition = `(COALESCE(c.series_id, 0) <> 0 AND c.series_id <
 		SELECT 1 FROM cases rc WHERE rc.id = c.series_id AND (
 			? IN (rc.sender_org_id, rc.owner_org_id)
 			OR EXISTS (SELECT 1 FROM case_recipients rvr
-				WHERE rvr.case_id = rc.id AND rvr.org_id = ?)
+				WHERE rvr.case_id = rc.id AND rvr.org_id = ? AND rc.status <> 'draft')
 			OR EXISTS (SELECT 1 FROM case_watchers rvw
 				WHERE rvw.case_id = rc.id AND rvw.user_id = ?)
 		)
@@ -425,34 +426,35 @@ func keywordTermCondition(term string, orgID, userID int64) (string, []any) {
 // the set. It always starts from the read-visibility scope
 // (visibility.go); every condition after it only narrows.
 func caseFilterWhere(f CaseFilter, orgID, userID int64) (string, []any) {
-	q := visibleCaseCondition
+	var q strings.Builder
+	q.WriteString(visibleCaseCondition)
 	args := []any{orgID, orgID, userID}
 	if f.Direction != "" {
-		q += ` AND c.direction = ?`
+		q.WriteString(` AND c.direction = ?`)
 		args = append(args, f.Direction)
 	}
 	if f.Kind != "" {
-		q += ` AND c.kind = ?`
+		q.WriteString(` AND c.kind = ?`)
 		args = append(args, f.Kind)
 	}
 	if f.Status != "" {
-		q += ` AND c.status = ?`
+		q.WriteString(` AND c.status = ?`)
 		args = append(args, f.Status)
 	}
 	if f.OwnerUserID > 0 {
-		q += ` AND c.owner_user_id = ?`
+		q.WriteString(` AND c.owner_user_id = ?`)
 		args = append(args, f.OwnerUserID)
 	}
 	if f.OpenOnly {
-		q += ` AND c.status NOT IN ` + terminalCaseStatuses
+		q.WriteString(` AND c.status NOT IN ` + terminalCaseStatuses)
 	}
 	if f.OwnerOrgID > 0 {
-		q += ` AND COALESCE(NULLIF(c.owner_org_id, 0), c.sender_org_id) = ?`
+		q.WriteString(` AND COALESCE(NULLIF(c.owner_org_id, 0), c.sender_org_id) = ?`)
 		args = append(args, f.OwnerOrgID)
 	}
 	if f.RecipientOrgID > 0 {
-		q += ` AND EXISTS (SELECT 1 FROM case_recipients fr
-			WHERE fr.case_id = c.id AND fr.org_id = ?)`
+		q.WriteString(` AND EXISTS (SELECT 1 FROM case_recipients fr
+			WHERE fr.case_id = c.id AND fr.org_id = ?)`)
 		args = append(args, f.RecipientOrgID)
 	}
 	if f.DeadlineFrom != "" || f.DeadlineTo != "" {
@@ -466,35 +468,35 @@ func caseFilterWhere(f CaseFilter, orgID, userID int64) (string, []any) {
 			args = append(args, f.DeadlineTo)
 		}
 		if f.IncludeUndated {
-			q += ` AND (` + effectiveDeadlineExpr + ` = '' OR (` + period + `))`
+			q.WriteString(` AND (` + effectiveDeadlineExpr + ` = '' OR (` + period + `))`)
 		} else {
-			q += ` AND (` + period + `)`
+			q.WriteString(` AND (` + period + `)`)
 		}
 	}
 	switch f.Deadline {
 	case "overdue":
-		q += ` AND ` + effectiveDeadlineExpr + ` <> '' AND ` + effectiveDeadlineExpr + ` < ?
-			AND c.status NOT IN ` + terminalCaseStatuses
+		q.WriteString(` AND ` + effectiveDeadlineExpr + ` <> '' AND ` + effectiveDeadlineExpr + ` < ?
+			AND c.status NOT IN ` + terminalCaseStatuses)
 		args = append(args, f.Today)
 	case "soon":
-		q += ` AND ` + effectiveDeadlineExpr + ` <> '' AND ` + effectiveDeadlineExpr + ` >= ? AND ` + effectiveDeadlineExpr + ` <= ?
-			AND c.status NOT IN ` + terminalCaseStatuses
+		q.WriteString(` AND ` + effectiveDeadlineExpr + ` <> '' AND ` + effectiveDeadlineExpr + ` >= ? AND ` + effectiveDeadlineExpr + ` <= ?
+			AND c.status NOT IN ` + terminalCaseStatuses)
 		args = append(args, f.Today, f.SoonLimit)
 	}
 	if f.Review {
-		q += ` AND ` + pendingApprovalCondition
+		q.WriteString(` AND ` + pendingApprovalCondition)
 		args = append(args, orgID, orgID)
 	}
 	if f.Waiting {
-		q += ` AND ` + actionWaitingCondition
+		q.WriteString(` AND ` + actionWaitingCondition)
 		args = append(args, orgID)
 	}
 	if f.Mine {
-		q += ` AND ` + myOpenCasesCondition
+		q.WriteString(` AND ` + myOpenCasesCondition)
 		args = append(args, userID, userID)
 	}
 	if f.Consolidating {
-		q += ` AND c.owner_org_id = ? AND c.status NOT IN ` + terminalCaseStatuses
+		q.WriteString(` AND c.owner_org_id = ? AND c.status NOT IN ` + terminalCaseStatuses)
 		args = append(args, orgID)
 	}
 	// Keywords AND: strings.Fields also splits on the full-width
@@ -502,17 +504,38 @@ func caseFilterWhere(f CaseFilter, orgID, userID int64) (string, []any) {
 	// keywords, not one unmatchable phrase.
 	for _, term := range strings.Fields(f.Query) {
 		cond, termArgs := keywordTermCondition(term, orgID, userID)
-		q += ` AND ` + cond
+		q.WriteString(` AND ` + cond)
 		args = append(args, termArgs...)
 	}
-	return q, args
+	return q.String(), args
 }
 
 // SearchCases returns every case visible to the user (the U-03 /
 // C-09 visibility scope of ListCases) that also matches the filter,
 // newest first. The exports want the whole set; the case list and
 // each board column go through SearchCasesPage.
+var ErrSearchTooLong = errors.New("search query too long")
+
+// ValidateSearchQuery bounds keyword work: total, terms, term length.
+func ValidateSearchQuery(q string) error {
+	if utf8.RuneCountInString(q) > 500 {
+		return ErrSearchTooLong
+	}
+	terms := strings.Fields(q)
+	if len(terms) > 8 {
+		return ErrSearchTooLong
+	}
+	for _, t := range terms {
+		if utf8.RuneCountInString(t) > 100 {
+			return ErrSearchTooLong
+		}
+	}
+	return nil
+}
 func (s *Store) SearchCases(f CaseFilter, orgID, userID int64) ([]model.Case, error) {
+	if err := ValidateSearchQuery(f.Query); err != nil {
+		return nil, err
+	}
 	where, args := caseFilterWhere(f, orgID, userID)
 	return s.queryCases(caseSelect+` WHERE `+where+` ORDER BY c.id DESC`, args...)
 }
@@ -564,6 +587,9 @@ func (p CasePage) Last() int {
 // total and order (20,000 IDs are trivial), then caseSelect and its
 // progress subqueries run only for the page actually shown.
 func (s *Store) SearchCasesPage(f CaseFilter, orgID, userID int64, page, perPage int) (CasePage, error) {
+	if err := ValidateSearchQuery(f.Query); err != nil {
+		return CasePage{}, err
+	}
 	if perPage <= 0 {
 		perPage = CaseListPerPage
 	}

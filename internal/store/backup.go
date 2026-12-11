@@ -227,6 +227,26 @@ func Backup(dbPath, destRoot string, opts BackupOptions) (*BackupResult, error) 
 	if err == nil {
 		inv, err = collectFileRefs(snap)
 	}
+	if err == nil {
+		rep := &CheckReport{Migrations: snapState}
+		if rows, e := snap.Query(`PRAGMA foreign_key_check`); e != nil {
+			inv.Problems = append(inv.Problems, "foreign_key_check: "+e.Error())
+		} else {
+			for rows.Next() {
+				inv.Problems = append(inv.Problems, "外部キー違反があります")
+				break
+			}
+			if e := rows.Err(); e != nil {
+				inv.Problems = append(inv.Problems, "foreign_key_check: "+e.Error())
+			}
+			rows.Close()
+		}
+		checkSearchIndex(snap, rep)
+		inv.Problems = append(inv.Problems, rep.Problems...)
+		if e := migrationGapError(snapState); e != nil {
+			inv.Problems = append(inv.Problems, e.Error())
+		}
+	}
 	snap.Close()
 	if err != nil {
 		return nil, err
@@ -276,7 +296,21 @@ func fillSnapshot(tmp, dataDir string, previous *previousBackup, inv *fileInvent
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(tmp, backupManifestName), append(body, '\n'), 0o600)
+	path := filepath.Join(tmp, backupManifestName)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(append(body, '\n')); err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return syncDirPath(tmp)
 }
 
 // placeFile puts one referenced file into the snapshot. A missing or
@@ -347,6 +381,9 @@ func copyFileHashed(src, dest string) (string, int64, error) {
 	if err != nil {
 		return "", 0, err
 	}
+	if err := syncDirPath(filepath.Dir(dest)); err != nil {
+		return "", 0, err
+	}
 	return hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
@@ -360,6 +397,7 @@ func finishBackup(tmp, final string, done *bool) (*BackupResult, error) {
 		return nil, err
 	}
 	*done = true
+	_ = syncDirPath(filepath.Dir(final))
 	body, err := os.ReadFile(filepath.Join(final, backupManifestName))
 	if err != nil {
 		return nil, err

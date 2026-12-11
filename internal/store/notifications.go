@@ -36,8 +36,20 @@ func (s *Store) NotifyUsers(userIDs []int64, caseID int64, kind, body string) er
 	}
 	defer tx.Rollback()
 	for _, uid := range userIDs {
-		if _, err := tx.Exec(`INSERT INTO notifications (user_id, case_id, kind, body)
-			VALUES (?, ?, ?, ?)`, uid, cid, kind, body); err != nil {
+		// Revalidate at write time: current internal worker, and for a
+		// case, current visibility (transferred/viewer/inactive old
+		// owners and draft recipients receive nothing).
+		q := `INSERT INTO notifications (user_id, case_id, kind, body)
+			SELECT u.id, ?, ?, ? FROM users u JOIN organizations o ON o.id=u.org_id AND o.kind='internal'
+			WHERE u.id=? AND u.disabled=0 AND u.role IN ('admin','staff','sender','responder','member')`
+		args := []any{cid, kind, body, uid}
+		if caseID > 0 {
+			q += ` AND EXISTS (SELECT 1 FROM cases c WHERE c.id=? AND (u.org_id IN (c.sender_org_id,c.owner_org_id)
+				OR (c.status<>'draft' AND EXISTS (SELECT 1 FROM case_recipients vr WHERE vr.case_id=c.id AND vr.org_id=u.org_id))
+				OR EXISTS (SELECT 1 FROM case_watchers vw WHERE vw.case_id=c.id AND vw.user_id=u.id)))`
+			args = append(args, caseID)
+		}
+		if _, err := tx.Exec(q, args...); err != nil {
 			return err
 		}
 	}
@@ -49,8 +61,8 @@ func (s *Store) ListNotifications(userID int64, limit int) ([]model.Notification
 	rows, err := s.db.Query(`
 		SELECT n.id, n.user_id, COALESCE(n.case_id, 0), n.kind, n.body,
 		       n.is_read, n.created_at, COALESCE(c.title, ''),
-		       COALESCE(c.previous_case_id, 0), COALESCE(c.series_id, 0), COALESCE(c.is_periodic, 0)
-		FROM notifications n
+		       COALESCE(c.previous_case_id, 0), COALESCE(c.series_id, 0), COALESCE(c.is_periodic, 0), CASE WHEN n.case_id IS NULL THEN 1 WHEN c.id IS NOT NULL AND (nu.org_id IN (c.sender_org_id,c.owner_org_id) OR (c.status<>'draft' AND EXISTS (SELECT 1 FROM case_recipients vr WHERE vr.case_id=c.id AND vr.org_id=nu.org_id)) OR EXISTS (SELECT 1 FROM case_watchers vw WHERE vw.case_id=c.id AND vw.user_id=nu.id)) THEN 1 ELSE 0 END
+		FROM notifications n JOIN users nu ON nu.id=n.user_id
 		LEFT JOIN cases c ON c.id = n.case_id
 		WHERE n.user_id = ?
 		ORDER BY n.id DESC LIMIT ?`, userID, limit)
@@ -61,14 +73,17 @@ func (s *Store) ListNotifications(userID int64, limit int) ([]model.Notification
 	var out []model.Notification
 	for rows.Next() {
 		var n model.Notification
-		var isRead, periodic int
+		var isRead, periodic, visible int
 		var previousID, seriesID int64
 		var created string
 		if err := rows.Scan(&n.ID, &n.UserID, &n.CaseID, &n.Kind, &n.Body,
-			&isRead, &created, &n.CaseTitle, &previousID, &seriesID, &periodic); err != nil {
+			&isRead, &created, &n.CaseTitle, &previousID, &seriesID, &periodic, &visible); err != nil {
 			return nil, err
 		}
 		n.IsRead = isRead != 0
+		if visible == 0 {
+			n.CaseID, n.CaseTitle, n.Body = 0, "", "現在はアクセスできない案件に関する通知です"
+		}
 		if n.CaseID != 0 {
 			n.CaseUID = model.Case{ID: n.CaseID, PreviousCaseID: previousID, SeriesID: seriesID, IsPeriodic: periodic != 0}.UID()
 		}
@@ -108,19 +123,22 @@ func (s *Store) MarkAllNotificationsRead(userID int64) error {
 // like MarkNotificationRead.
 func (s *Store) GetNotification(userID, notificationID int64) (model.Notification, error) {
 	var n model.Notification
-	var isRead, periodic int
+	var isRead, periodic, visible int
 	var previousID, seriesID int64
 	var created string
 	err := s.db.QueryRow(`
 		SELECT n.id, n.user_id, COALESCE(n.case_id, 0), n.kind, n.body,
 		       n.is_read, n.created_at, COALESCE(c.title, ''),
-		       COALESCE(c.previous_case_id, 0), COALESCE(c.series_id, 0), COALESCE(c.is_periodic, 0)
-		FROM notifications n
+		       COALESCE(c.previous_case_id, 0), COALESCE(c.series_id, 0), COALESCE(c.is_periodic, 0), CASE WHEN n.case_id IS NULL THEN 1 WHEN c.id IS NOT NULL AND (nu.org_id IN (c.sender_org_id,c.owner_org_id) OR (c.status<>'draft' AND EXISTS (SELECT 1 FROM case_recipients vr WHERE vr.case_id=c.id AND vr.org_id=nu.org_id)) OR EXISTS (SELECT 1 FROM case_watchers vw WHERE vw.case_id=c.id AND vw.user_id=nu.id)) THEN 1 ELSE 0 END
+		FROM notifications n JOIN users nu ON nu.id=n.user_id
 		LEFT JOIN cases c ON c.id = n.case_id
 		WHERE n.id = ? AND n.user_id = ?`, notificationID, userID).
 		Scan(&n.ID, &n.UserID, &n.CaseID, &n.Kind, &n.Body,
-			&isRead, &created, &n.CaseTitle, &previousID, &seriesID, &periodic)
+			&isRead, &created, &n.CaseTitle, &previousID, &seriesID, &periodic, &visible)
 	n.IsRead = isRead != 0
+	if visible == 0 {
+		n.CaseID, n.CaseTitle, n.Body = 0, "", "現在はアクセスできない案件に関する通知です"
+	}
 	if n.CaseID != 0 {
 		n.CaseUID = model.Case{ID: n.CaseID, PreviousCaseID: previousID, SeriesID: seriesID, IsPeriodic: periodic != 0}.UID()
 	}
@@ -165,7 +183,7 @@ func (s *Store) WatcherIDs(caseID int64) ([]int64, error) {
 		SELECT w.user_id FROM case_watchers w
 		JOIN organizations wo ON wo.id=(SELECT org_id FROM users WHERE id=w.user_id) AND wo.kind='internal'
 		JOIN users u ON u.id = w.user_id
-		WHERE w.case_id = ? AND u.disabled = 0
+		WHERE w.case_id = ? AND u.disabled = 0 AND u.role IN ('admin','staff','sender','responder','member')
 		ORDER BY w.user_id`, caseID)
 	if err != nil {
 		return nil, err

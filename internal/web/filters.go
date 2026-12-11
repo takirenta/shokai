@@ -258,6 +258,10 @@ func (srv *Server) saveFilter(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, caseListURL(f), http.StatusSeeOther)
 		return
 	}
+	if store.ValidateSearchQuery(f.Query) != nil {
+		fail(w, http.StatusBadRequest, "検索語が長すぎます（500文字・8語まで）")
+		return
+	}
 	params := caseFilterValues(f).Encode()
 	if _, err := srv.store.CreateSavedFilter(user.ID, user.OrgID, name, params, r.FormValue("shared") != ""); err != nil {
 		fail(w, http.StatusInternalServerError, "保存済みフィルタの保存に失敗しました")
@@ -282,6 +286,10 @@ func (srv *Server) applyFilter(w http.ResponseWriter, r *http.Request) {
 	f, err := srv.store.GetSavedFilterForUser(id, user.ID, user.OrgID)
 	if err != nil {
 		fail(w, http.StatusNotFound, "保存済みフィルタが見つかりません")
+		return
+	}
+	if vals, err := url.ParseQuery(f.Params); err != nil || store.ValidateSearchQuery(vals.Get("q")) != nil {
+		fail(w, http.StatusBadRequest, "保存済みフィルタの検索語が長すぎます")
 		return
 	}
 	if f.Params != "" {

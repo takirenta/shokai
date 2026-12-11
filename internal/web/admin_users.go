@@ -598,9 +598,14 @@ func (srv *Server) adminResetUserPassword(w http.ResponseWriter, r *http.Request
 		fail(w, http.StatusInternalServerError, "パスワードの再発行に失敗しました")
 		return
 	}
-	_ = srv.store.DeleteSessionsForUser(target.ID, "")
-	_ = srv.store.Audit(actor.ID, "auth.password_reset", "user", target.ID,
-		fmt.Sprintf("パスワードを再発行（%s）", target.Email))
+	if err := srv.store.DeleteSessionsForUser(target.ID, ""); err != nil {
+		fail(w, http.StatusInternalServerError, "セッションを無効化できませんでした。管理者に連絡してください")
+		return
+	}
+	if err := srv.store.Audit(actor.ID, "auth.password_reset", "user", target.ID, fmt.Sprintf("パスワードを再発行（%s）", target.Email)); err != nil {
+		fail(w, http.StatusInternalServerError, "監査ログを記録できませんでした")
+		return
+	}
 	orgName := ""
 	if orgs, err := srv.store.ListOrganizations(); err == nil {
 		for _, o := range orgs {

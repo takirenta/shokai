@@ -707,8 +707,8 @@ func (s *Store) ApplyBulkReferences(data []byte, actor model.User, expected stri
 				if id == actor.ID {
 					continue
 				}
-				if _, err := tx.Exec(`INSERT INTO notifications (user_id, case_id, kind, body) VALUES (?, ?, ?, ?)`,
-					id, g.CaseID, model.NotifyProxySubmission, body); err != nil {
+				if _, err := tx.Exec(`INSERT INTO notifications (user_id, case_id, kind, body) SELECT ?, id, ?, ? FROM cases WHERE id=? AND status<>'draft'`,
+					id, model.NotifyProxySubmission, body, g.CaseID); err != nil {
 					return plan, err
 				}
 			}

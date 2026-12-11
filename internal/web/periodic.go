@@ -41,7 +41,7 @@ func (srv *Server) linkPrevious(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "前回分として結び付けられません。区分・発出元が同じで定期区分の合う、自組織が関係する案件だけを選べます")
 		return
 	}
-	_ = srv.store.Audit(currentUser(r).ID, "case.periodic_link", "case", c.ID, fmt.Sprintf("案件 #%d を前回分として結び付け", prev))
+	_ = srv.store.Audit(currentUser(r).ID, "case.periodic_link", "case", c.ID, "前回分と結び付けられました")
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", c.ID), 303)
 }
 func (srv *Server) setPeriodic(w http.ResponseWriter, r *http.Request) {

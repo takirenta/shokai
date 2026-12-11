@@ -83,13 +83,18 @@ func csvBytes(rows [][]string) []byte {
 	w := csv.NewWriter(&buf)
 	w.UseCRLF = true
 	for _, r := range rows {
-		_ = w.Write(r)
+		_ = w.Write(safeCSVRow(r))
 	}
 	w.Flush()
 	return buf.Bytes()
 }
 
 func (srv *Server) downloadCaseZIP(w http.ResponseWriter, r *http.Request) {
+	release, ok := acquireHeavyExport(w)
+	if !ok {
+		return
+	}
+	defer release()
 	id, _ := pathID(r, "id")
 	user := currentUser(r)
 	c, err := srv.store.GetCaseVisible(id, user.OrgID, user.ID)
@@ -107,6 +112,7 @@ func (srv *Server) downloadCaseZIP(w http.ResponseWriter, r *http.Request) {
 	forms, _ := srv.store.ListFormSubmissionsForCase(id)
 	finals, _ := srv.store.ListFinalSubmissions(id)
 	logs, _ := srv.store.ListAuditForCase(id)
+	logs = srv.sanitizeAuditEntries(logs)
 	changes, _ := srv.store.ListDeadlineChanges(id)
 	extensions, _ := srv.store.ListExtensionRequests(id)
 	watchers, _ := srv.store.ListWatchers(id)
@@ -269,10 +275,7 @@ func (srv *Server) downloadCaseZIP(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, a := range attachments {
 		if !a.DeletedAt.IsZero() {
-			note := fmt.Sprintf("添付ID %d／%s／削除 %s", a.ID, a.FileName, formatTimeCSV(a.DeletedAt))
-			if a.IsExternal() {
-				note = fmt.Sprintf("添付ID %d／削除 %s／%s／実体はこのZIPにありません", a.ID, formatTimeCSV(a.DeletedAt), externalReferenceText(a.Reference()))
-			}
+			note := fmt.Sprintf("添付ID %d／削除 %s（メタデータは墓標のみ）", a.ID, formatTimeCSV(a.DeletedAt))
 			items = append(items, zipItem{kind: a.KindLabel() + "（削除済み・ZIPに実体なし）", note: note})
 			continue
 		}
@@ -351,6 +354,10 @@ func (srv *Server) downloadCaseZIP(w http.ResponseWriter, r *http.Request) {
 	}
 	manifest = append(manifest, []string{"manifest.csv", "この一覧（自身のハッシュは含みません）", "", "", "", ""})
 
+	if err := srv.store.Audit(user.ID, "export.case_zip", "case", id, "案件一式ZIPをダウンロード（取りまとめ部署）"); err != nil {
+		fail(w, 500, "監査ログを記録できないためダウンロードしません")
+		return
+	}
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-case-package.zip"`, c.UID()))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -378,5 +385,4 @@ func (srv *Server) downloadCaseZIP(w http.ResponseWriter, r *http.Request) {
 		body.Close()
 	}
 	_ = zw.Close()
-	_ = srv.store.Audit(user.ID, "export.case_zip", "case", id, "案件一式ZIPをダウンロード（取りまとめ部署）")
 }

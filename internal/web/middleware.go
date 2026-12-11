@@ -142,6 +142,13 @@ func (srv *Server) limitAndParseBody(w http.ResponseWriter, r *http.Request) (fu
 		}
 		return noop, false
 	}
+	if !validFieldLengths(r) {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+		fail(w, http.StatusBadRequest, "入力項目が長すぎます。何も登録していません")
+		return noop, false
+	}
 	if r.MultipartForm != nil {
 		return func() { _ = r.MultipartForm.RemoveAll() }, true
 	}

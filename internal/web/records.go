@@ -45,7 +45,8 @@ type auditData struct {
 func (srv *Server) parseAuditFilter(r *http.Request) (store.AuditFilter, auditData, string) {
 	q := r.URL.Query()
 	d := auditData{From: q.Get("from"), To: q.Get("to"), CaseUID: strings.TrimSpace(q.Get("case")), Action: q.Get("action")}
-	f := store.AuditFilter{Action: d.Action}
+	u := currentUser(r)
+	f := store.AuditFilter{Action: d.Action, ViewerOrgID: u.OrgID, ViewerUserID: u.ID}
 	if d.From != "" {
 		t, err := time.ParseInLocation("2006-01-02", d.From, jst)
 		if err != nil {
@@ -63,7 +64,7 @@ func (srv *Server) parseAuditFilter(r *http.Request) (store.AuditFilter, auditDa
 	d.ActorID, _ = strconv.ParseInt(q.Get("actor"), 10, 64)
 	f.ActorID = d.ActorID
 	if d.CaseUID != "" {
-		id, err := srv.store.CaseIDByUID(d.CaseUID)
+		id, err := srv.store.CaseIDByUIDVisible(d.CaseUID, u.OrgID, u.ID)
 		if err != nil || id == 0 {
 			return f, d, "そのUID・案件IDの案件はありません"
 		}
@@ -88,7 +89,7 @@ func (srv *Server) auditLog(w http.ResponseWriter, r *http.Request) {
 	}
 	f, d, problem := srv.parseAuditFilter(r)
 	d.Users, _ = srv.store.ListUsers()
-	d.Actions, _ = srv.store.ListAuditActions()
+	d.Actions, _ = srv.store.ListAuditActions(currentUser(r).OrgID, currentUser(r).ID)
 	d.Page = 1
 	if problem != "" {
 		d.Error = problem
@@ -103,7 +104,7 @@ func (srv *Server) auditLog(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "監査ログの取得に失敗しました")
 		return
 	}
-	d.Entries, d.Total = entries, total
+	d.Entries, d.Total = srv.sanitizeAuditEntries(entries), total
 	d.Pages = (total + auditPageSize - 1) / auditPageSize
 	if d.Pages == 0 {
 		d.Pages = 1
@@ -125,6 +126,7 @@ func (srv *Server) auditCSV(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "監査ログの取得に失敗しました")
 		return
 	}
+	entries = srv.sanitizeAuditEntries(entries)
 	rows := [][]string{{"ID", "日時（日本時間）", "操作ユーザーID", "操作ユーザー", "操作", "対象種別", "対象ID", "送信元IP", "詳細"}}
 	for _, e := range entries {
 		rows = append(rows, []string{fmt.Sprint(e.ID), e.CreatedAt.In(jst).Format("2006-01-02 15:04:05"),
@@ -284,8 +286,11 @@ func (srv *Server) downloadFinalFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", `attachment; filename="final-submission"; filename*=UTF-8''`+url.PathEscape(f.FileName))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_ = srv.store.Audit(user.ID, "final_submission.download", "case", caseID,
-		fmt.Sprintf("最終提出ファイル（第%d版）をダウンロード", f.Version))
+	if err := srv.store.Audit(user.ID, "final_submission.download", "case", caseID,
+		fmt.Sprintf("最終提出ファイル（第%d版）をダウンロード", f.Version)); err != nil {
+		fail(w, http.StatusInternalServerError, "監査ログを記録できないためダウンロードしません")
+		return
+	}
 	_, _ = io.Copy(w, body)
 }
 

@@ -15,6 +15,12 @@ import (
 // transaction); if this returns an error the caller removes them.
 
 var ErrEmptySubmission = errors.New("submission has no files or external references")
+var ErrSubmissionStale = errors.New("submission set changed")
+
+type SubmissionGuard struct {
+	ExpectedVersion                int
+	CarriedFileIDs, CarriedLinkIDs []int64
+}
 
 // ErrFileBytesNotAllowed is the reference-case rule at the store
 // boundary, not merely a hidden form field.
@@ -33,11 +39,37 @@ func (s *Store) CreateSubmission(recipientID, submittedBy int64, note string, pr
 // files arrive here with the previous version's storage name and
 // hash, so no bytes are written for them at all.
 func (s *Store) CreateSubmissionRecord(recipientID, submittedBy int64, note string, proxy bool, receivedAt time.Time, receivedMethod string, files []model.SubmissionFile, links []model.SubmissionLink) (model.Submission, error) {
+	return s.createSubmissionRecord(recipientID, submittedBy, note, proxy, receivedAt, receivedMethod, files, links, nil)
+}
+func (s *Store) CreateSubmissionRecordGuarded(recipientID, submittedBy int64, note string, proxy bool, receivedAt time.Time, receivedMethod string, files []model.SubmissionFile, links []model.SubmissionLink, guard SubmissionGuard) (model.Submission, error) {
+	return s.createSubmissionRecord(recipientID, submittedBy, note, proxy, receivedAt, receivedMethod, files, links, &guard)
+}
+func (s *Store) createSubmissionRecord(recipientID, submittedBy int64, note string, proxy bool, receivedAt time.Time, receivedMethod string, files []model.SubmissionFile, links []model.SubmissionLink, guard *SubmissionGuard) (model.Submission, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return model.Submission{}, err
 	}
 	defer tx.Rollback()
+	if guard != nil {
+		var latest int
+		var latestID int64
+		_ = tx.QueryRow(`SELECT COALESCE(MAX(version),0), COALESCE((SELECT id FROM submissions WHERE case_recipient_id=? ORDER BY version DESC LIMIT 1),0) FROM submissions WHERE case_recipient_id=?`, recipientID, recipientID).Scan(&latest, &latestID)
+		if latest != guard.ExpectedVersion {
+			return model.Submission{}, ErrSubmissionStale
+		}
+		for _, id := range guard.CarriedFileIDs {
+			var n int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM submission_files WHERE id=? AND submission_id=? AND hidden_at IS NULL`, id, latestID).Scan(&n); err != nil || n != 1 {
+				return model.Submission{}, ErrSubmissionStale
+			}
+		}
+		for _, id := range guard.CarriedLinkIDs {
+			var n int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM submission_links WHERE id=? AND submission_id=? AND hidden_at IS NULL`, id, latestID).Scan(&n); err != nil || n != 1 {
+				return model.Submission{}, ErrSubmissionStale
+			}
+		}
+	}
 	sub, err := createSubmissionTx(tx, recipientID, submittedBy, note, proxy, receivedAt, receivedMethod, files, links)
 	if err != nil {
 		return model.Submission{}, err
@@ -231,8 +263,9 @@ func (s *Store) ListSubmissionsForCase(caseID int64) ([]model.Submission, error)
 func (s *Store) ListSubmissionsForRecipient(recipientID int64) ([]model.Submission, error) {
 	return s.listSubmissions(`s.case_recipient_id=?`, recipientID)
 }
-func (s *Store) ListAllSubmissions() ([]model.Submission, error) {
-	return s.listSubmissions(`1=1`)
+func (s *Store) ListAllSubmissions(viewer ...int64) ([]model.Submission, error) {
+	where, args := visibleScope("r.case_id", viewer)
+	return s.listSubmissions(where, args...)
 }
 
 func (s *Store) GetSubmissionFile(id int64) (model.SubmissionFile, error) {

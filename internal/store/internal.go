@@ -58,14 +58,25 @@ func (s *Store) ValidateCaseParties(kind string, senderID, ownerID int64, recipi
 
 // IssueCase changes a draft to sent and every not-sent recipient to
 // sent in one transaction. Staff no longer flip recipients one by one.
-func (s *Store) IssueCase(caseID int64) error {
+func (s *Store) IssueCase(caseID int64) error { return s.IssueCaseFrom(caseID, "") }
+func (s *Store) IssueCaseFrom(caseID int64, from string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`UPDATE cases SET status='sent',updated_at=? WHERE id=?`, Now(), caseID); err != nil {
+	q := `UPDATE cases SET status='sent',updated_at=? WHERE id=?`
+	args := []any{Now(), caseID}
+	if from != "" {
+		q += ` AND status=?`
+		args = append(args, from)
+	}
+	res, err := tx.Exec(q, args...)
+	if err != nil {
 		return err
+	}
+	if n, _ := res.RowsAffected(); from != "" && n != 1 {
+		return ErrStatusChanged
 	}
 	if _, err := tx.Exec(`UPDATE case_recipients SET status='sent',updated_at=? WHERE case_id=? AND status='not_sent'`, Now(), caseID); err != nil {
 		return err

@@ -235,8 +235,9 @@ func (s *Store) listAttachments(caseID int64, includeDeleted bool) ([]model.Atta
 // ListAllAttachments returns every attachment row in the database,
 // including logically deleted ones — the full-data export filters
 // by case visibility itself.
-func (s *Store) ListAllAttachments() ([]model.Attachment, error) {
-	rows, err := s.db.Query(attachmentSelect + ` ORDER BY a.id ASC`)
+func (s *Store) ListAllAttachments(viewer ...int64) ([]model.Attachment, error) {
+	where, args := visibleScope("a.case_id", viewer)
+	rows, err := s.db.Query(attachmentSelect+` WHERE `+where+` ORDER BY a.id ASC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -268,4 +269,22 @@ func (s *Store) DeleteAttachment(id int64) error {
 	_, err := s.db.Exec(`UPDATE attachments SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL`,
 		Now(), id)
 	return err
+}
+
+// CreateAttachments registers a set in one transaction: all rows or none.
+func (s *Store) CreateAttachments(atts []model.Attachment) ([]int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var ids []int64
+	for _, a := range atts {
+		id, err := insertAttachment(tx, a)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, tx.Commit()
 }

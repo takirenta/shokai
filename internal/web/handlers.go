@@ -103,6 +103,10 @@ func statusOptions(direction string) []statusOption {
 func (srv *Server) listCases(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	f := caseFilterFromValues(r.URL.Query())
+	if store.ValidateSearchQuery(f.Query) != nil {
+		fail(w, http.StatusBadRequest, "検索語が長すぎます（500文字・8語まで）")
+		return
+	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	found, err := srv.store.SearchCasesPage(f, user.OrgID, user.ID, page, store.CaseListPerPage)
 	if err != nil {
@@ -415,7 +419,7 @@ func (srv *Server) createCase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !model.ValidClock(r.FormValue("deadline_time")) || !model.ValidClock(r.FormValue("internal_deadline_time")) ||
-		!model.ValidDate(r.FormValue("deadline")) || !model.ValidDate(r.FormValue("internal_deadline")) {
+		!model.ValidDate(r.FormValue("deadline")) || !model.ValidDate(r.FormValue("internal_deadline")) || !model.ValidDate(sentDate) {
 		fail(w, http.StatusBadRequest, "期限の日付・時刻が不正です")
 		return
 	}
@@ -517,11 +521,10 @@ func (srv *Server) duplicateCase(w http.ResponseWriter, r *http.Request) {
 	// The duplication is recorded on BOTH cases' histories: the
 	// source shows where it was copied to, the copy shows where it
 	// came from.
-	what := "複写"
 	_ = srv.store.Audit(user.ID, "case.duplicated", "case", id,
-		fmt.Sprintf("%sとして新規案件 #%d を作成", what, newID))
+		"複写が作成されました")
 	_ = srv.store.Audit(user.ID, "case.duplicated", "case", newID,
-		fmt.Sprintf("案件 #%d「%s」の%sとして作成", id, c.Title, what))
+		"複写として作成されました")
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", newID), http.StatusSeeOther)
 }
 
@@ -797,6 +800,11 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "期限変更履歴の取得に失敗しました")
 		return
 	}
+	for i := range deadlineChanges {
+		if deadlineChanges[i].Source == model.DeadlineChangeExtensionRequest {
+			deadlineChanges[i].Reason = "延長依頼の承認"
+		}
+	}
 	data.DeadlineChanges = deadlineChanges
 	extRequests, err := srv.store.ListExtensionRequests(id)
 	if err != nil {
@@ -809,10 +817,10 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	data.PendingExtension = map[int64]bool{}
 	for _, ext := range extRequests {
-		if ext.Status == model.ExtensionRequested {
-			data.PendingExtension[ext.CaseRecipientID] = true
-		}
 		if caseOwnedByOrg(c, nil, user.OrgID) || recipientOrg[ext.CaseRecipientID] == user.OrgID {
+			if ext.Status == model.ExtensionRequested {
+				data.PendingExtension[ext.CaseRecipientID] = true
+			}
 			data.ExtensionRequests = append(data.ExtensionRequests, ext)
 		}
 	}
@@ -835,7 +843,7 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		data.Attachments = append(data.Attachments, attachmentView{
 			Attachment: a,
-			CanDelete:  a.UploadedBy == user.ID || hasRole(user, model.RoleAdmin),
+			CanDelete:  hasRole(user, model.RoleAdmin, model.RoleStaff) && (a.UploadedBy == user.ID || hasRole(user, model.RoleAdmin)) && (a.Kind == model.AttachmentReference || caseOwnedByOrg(c, nil, user.OrgID)),
 		})
 	}
 	if data.CanUpload {
@@ -919,7 +927,7 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 			Scope: "質疑：" + cm.RecipientOrgName,
 		})
 	}
-	for _, e := range logs {
+	for _, e := range srv.sanitizeAuditEntries(logs) {
 		text := e.Detail
 		if text == "" {
 			text = e.Action
@@ -1107,16 +1115,20 @@ func (srv *Server) updateCaseStatus(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	var statusErr error
 	if c.Direction == model.DirectionOutgoing && status == model.CaseSent {
-		statusErr = srv.store.IssueCase(id)
+		statusErr = srv.store.IssueCaseFrom(id, c.Status)
 		if statusErr == nil && reason != "" {
-			statusErr = srv.store.SetCaseStatusWithReason(id, status, reason, user.ID)
+			statusErr = srv.store.SetCaseStatusWithReasonFrom(id, model.CaseSent, status, reason, user.ID)
 		}
 	} else if reason != "" {
-		statusErr = srv.store.SetCaseStatusWithReason(id, status, reason, user.ID)
+		statusErr = srv.store.SetCaseStatusWithReasonFrom(id, c.Status, status, reason, user.ID)
 	} else {
-		statusErr = srv.store.UpdateCaseStatus(id, status)
+		statusErr = srv.store.UpdateCaseStatusFrom(id, c.Status, status)
 	}
 	if statusErr != nil {
+		if statusErr == store.ErrStatusChanged {
+			fail(w, http.StatusConflict, "ステータスが変わっています。画面を再読み込みしてください")
+			return
+		}
 		fail(w, http.StatusInternalServerError, "ステータスの更新に失敗しました")
 		return
 	}
@@ -1337,8 +1349,10 @@ func (srv *Server) submitAnswer(w http.ResponseWriter, r *http.Request) {
 			// Checkboxes post one value per chosen option; the
 			// stored answer joins them with newlines.
 			var chosen []string
+			seen := map[string]bool{}
 			for _, v := range r.Form[name] {
-				if v = strings.TrimSpace(v); v != "" {
+				if v = strings.TrimSpace(v); v != "" && !seen[v] {
+					seen[v] = true
 					chosen = append(chosen, v)
 				}
 			}

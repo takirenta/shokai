@@ -365,6 +365,10 @@ func (srv *Server) updateCase(w http.ResponseWriter, r *http.Request) {
 		InternalDeadlineTime: internalDeadlineTime, FileHandoff: fileHandoff,
 	}
 
+	if !model.ValidDate(basics.SentDate) {
+		fail(w, http.StatusBadRequest, "発出日が不正です")
+		return
+	}
 	if err := srv.store.CheckCadenceChange(c, basics.Cadence); err != nil {
 		fail(w, http.StatusBadRequest, "定期区分が正しくありません。過去の回と結び付いた案件は単発に戻せません")
 		return
@@ -698,8 +702,7 @@ func (srv *Server) requestExtension(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = srv.store.Audit(user.ID, "case.extension_request", "case", caseID,
-		fmt.Sprintf("%s が期限延長を依頼：%s → %s（理由：%s）",
-			rec.OrgName, c.Deadline, requested, reason))
+		"期限延長が依頼されました")
 	srv.notifyExtensionRequested(c, rec, requested, reason, user.ID)
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
 }
@@ -711,8 +714,8 @@ func (srv *Server) notifyExtensionRequested(c model.Case, rec model.Recipient, r
 	if c.OwnerUserID > 0 {
 		ids = append(ids, c.OwnerUserID)
 	}
-	body := fmt.Sprintf("%sが照会「%s」の期限延長を依頼しました（現在 %s → 希望 %s、理由：%s）",
-		rec.OrgName, c.Title, c.Deadline, requested, reason)
+	_ = reason
+	body := fmt.Sprintf("%sが照会「%s」の期限延長を依頼しました（現在 %s → 希望 %s）", rec.OrgName, c.Title, c.Deadline, requested)
 	srv.notifyUsers(ids, c.ID, model.NotifyExtensionAsked, body, actorID)
 }
 
@@ -770,10 +773,8 @@ func (srv *Server) decideExtension(w http.ResponseWriter, r *http.Request) {
 		action = "case.extension_approved"
 		verb = "承認"
 	}
-	detail := fmt.Sprintf("%s の期限延長依頼（希望 %s）を%s", ext.RecipientOrgName, ext.RequestedDeadline, verb)
-	if note != "" {
-		detail += "（メモ：" + note + "）"
-	}
+	_ = verb
+	detail := "期限延長依頼が決定されました"
 	_ = srv.store.Audit(user.ID, action, "case", caseID, detail)
 	srv.notifyExtensionDecided(c, decided, user.ID)
 	http.Redirect(w, r, fmt.Sprintf("/cases/%d", caseID), http.StatusSeeOther)
@@ -791,9 +792,6 @@ func (srv *Server) notifyExtensionDecided(c model.Case, ext model.ExtensionReque
 		body = fmt.Sprintf("照会「%s」の期限延長依頼が承認されました（新期限：%s）", c.Title, ext.RequestedDeadline)
 	} else {
 		body = fmt.Sprintf("照会「%s」の期限延長依頼が却下されました", c.Title)
-	}
-	if ext.DecisionNote != "" {
-		body += "（メモ：" + ext.DecisionNote + "）"
 	}
 	srv.notifyUsers(srv.orgWorkers(rec.OrgID), c.ID, model.NotifyExtensionDecided, body, actorID)
 }

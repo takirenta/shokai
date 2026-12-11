@@ -149,8 +149,9 @@ func (s *Store) ListFormSubmissionsForCase(caseID int64) ([]model.FormSubmission
 func (s *Store) ListFormSubmissionsForRecipient(recipientID int64) ([]model.FormSubmission, error) {
 	return s.listFormSubmissions(`f.case_recipient_id=?`, recipientID)
 }
-func (s *Store) ListAllFormSubmissions() ([]model.FormSubmission, error) {
-	return s.listFormSubmissions(`1=1`)
+func (s *Store) ListAllFormSubmissions(viewer ...int64) ([]model.FormSubmission, error) {
+	where, args := visibleScope("r.case_id", viewer)
+	return s.listFormSubmissions(where, args...)
 }
 
 // LatestFormValues is the latest submitted version's values, or nil
@@ -262,8 +263,9 @@ func maskHiddenFinalFile(f *model.FinalSubmissionFile) {
 func (s *Store) ListFinalSubmissions(caseID int64) ([]model.FinalSubmission, error) {
 	return s.listFinalSubmissions(`v.case_id=?`, caseID)
 }
-func (s *Store) ListAllFinalSubmissions() ([]model.FinalSubmission, error) {
-	return s.listFinalSubmissions(`1=1`)
+func (s *Store) ListAllFinalSubmissions(viewer ...int64) ([]model.FinalSubmission, error) {
+	where, args := visibleScope("v.case_id", viewer)
+	return s.listFinalSubmissions(where, args...)
 }
 
 func (s *Store) listFinalSubmissions(where string, args ...any) ([]model.FinalSubmission, error) {
@@ -381,15 +383,21 @@ func (s *Store) SetRecipientDeadlineOverride(recipientID, actorID int64, date, c
 // matches case-entity rows only (a UID is resolved to an ID before
 // this, without joining the case — no title ever enters the query).
 type AuditFilter struct {
-	From, To string
-	ActorID  int64
-	CaseID   int64
-	Action   string
+	From, To     string
+	ActorID      int64
+	CaseID       int64
+	Action       string
+	ViewerOrgID  int64
+	ViewerUserID int64
 }
 
 func (f AuditFilter) where() (string, []any) {
 	q := ` WHERE 1=1`
 	var args []any
+	if f.ViewerUserID > 0 {
+		q += ` AND (a.entity_type <> 'case' OR COALESCE(a.entity_id,0)=0 OR EXISTS (SELECT 1 FROM cases c WHERE c.id=a.entity_id AND ` + visibleCaseCondition + `))`
+		args = append(args, f.ViewerOrgID, f.ViewerOrgID, f.ViewerUserID)
+	}
 	if f.From != "" {
 		q += ` AND a.created_at >= ?`
 		args = append(args, f.From)
@@ -434,8 +442,13 @@ func (s *Store) ListAuditFiltered(f AuditFilter, limit, offset int) ([]model.Aud
 }
 
 // ListAuditActions is the distinct action list for the filter select.
-func (s *Store) ListAuditActions() ([]string, error) {
-	rows, err := s.db.Query(`SELECT DISTINCT action FROM audit_log ORDER BY action`)
+func (s *Store) ListAuditActions(viewer ...int64) ([]string, error) {
+	where, args := "", []any(nil)
+	if len(viewer) == 2 && viewer[1] > 0 {
+		where = ` WHERE (a.entity_type <> 'case' OR COALESCE(a.entity_id,0)=0 OR EXISTS (SELECT 1 FROM cases c WHERE c.id=a.entity_id AND ` + visibleCaseCondition + `))`
+		args = []any{viewer[0], viewer[0], viewer[1]}
+	}
+	rows, err := s.db.Query(`SELECT DISTINCT action FROM audit_log a`+where+` ORDER BY action`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -483,6 +496,19 @@ func (s *Store) CaseIDByUID(raw string) (int64, error) {
 	c.IsPeriodic = periodic != 0
 	if raw != tail && !strings.EqualFold(raw, c.UID()) {
 		return 0, nil
+	}
+	return id, nil
+}
+
+// CaseIDByUIDVisible resolves only inside current visibility.
+func (s *Store) CaseIDByUIDVisible(raw string, orgID, userID int64) (int64, error) {
+	id, err := s.CaseIDByUID(raw)
+	if err != nil || id == 0 {
+		return 0, err
+	}
+	ok, err := s.CaseVisibleTo(id, orgID, userID)
+	if err != nil || !ok {
+		return 0, err
 	}
 	return id, nil
 }

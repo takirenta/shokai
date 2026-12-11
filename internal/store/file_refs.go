@@ -355,8 +355,10 @@ func openReadOnly(path string) (*sql.DB, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("データベースがありません: %s", path)
 	}
-	escaped := strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
-	dsn := fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(5000)", escaped)
+	if resolved, err := resolvePath(path); err == nil {
+		path = resolved
+	}
+	dsn := sqliteDSN(path, "mode=ro&_pragma=busy_timeout(5000)")
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)

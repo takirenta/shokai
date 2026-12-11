@@ -60,7 +60,7 @@ func (s *Store) RebuildSearchIndex() ([]SearchIndexCount, error) {
 			`INSERT INTO ` + src.FTS + ` (` + src.FTS + `) VALUES ('optimize')`,
 		} {
 			if _, err := tx.Exec(q); err != nil {
-				return nil, fmt.Errorf("検索索引 %s を作り直せません: %w", src.FTS, err)
+				return nil, fmt.Errorf("検索索引 %s を作り直せません（索引スキーマ自体が壊れている可能性があります。check の結果を保存し、バックアップからの復旧を検討してください。台帳は変更していません）: %w", src.FTS, err)
 			}
 		}
 	}

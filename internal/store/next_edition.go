@@ -627,16 +627,22 @@ func copyFileExclusive(src, dst string, size int64, recordedSHA string) (string,
 		return "", err
 	}
 	defer in.Close()
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return "", err
 	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return "", err
 	}
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(out, h), in)
+	if err == nil {
+		err = out.Sync()
+	}
 	closeErr := out.Close()
+	if err == nil && closeErr == nil {
+		err = syncDirPath(filepath.Dir(dst))
+	}
 	sum := hex.EncodeToString(h.Sum(nil))
 	if err != nil || closeErr != nil || n != size || (recordedSHA != "" && sum != strings.ToLower(recordedSHA)) {
 		_ = os.Remove(dst)

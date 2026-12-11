@@ -61,7 +61,7 @@ func (p *importPreviews) put(v importPreview) (string, error) {
 	}
 	now := time.Now()
 	for k, old := range p.m {
-		if now.After(old.expires) {
+		if now.After(old.expires) || (old.actorID == v.actorID && old.kind == v.kind) {
 			delete(p.m, k)
 		}
 	}

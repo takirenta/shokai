@@ -93,7 +93,7 @@ type userJSON struct {
 	ID        int64  `json:"id"`
 	OrgID     int64  `json:"org_id"`
 	Name      string `json:"name"`
-	Email     string `json:"email"`
+	Email     string `json:"email,omitempty"`
 	Role      string `json:"role"`
 	CreatedAt string `json:"created_at"`
 }
@@ -258,6 +258,9 @@ type attachmentJSON struct {
 }
 
 func toAttachmentJSON(a model.Attachment) attachmentJSON {
+	if !a.DeletedAt.IsZero() {
+		return attachmentJSON{ID: a.ID, CaseID: a.CaseID, DeletedAt: formatTimeJSON(a.DeletedAt), Kind: a.Kind}
+	}
 	status := ""
 	if a.IsExternal() {
 		status = a.Reference().ContentStatus()
@@ -485,7 +488,7 @@ func toOrgJSON(o model.Organization, histories map[int64][]model.OrganizationNam
 }
 
 func toUserJSON(u model.User) userJSON {
-	return userJSON{ID: u.ID, OrgID: u.OrgID, Name: u.Name, Email: u.Email, Role: model.EffectiveRole(u.Role),
+	return userJSON{ID: u.ID, OrgID: u.OrgID, Name: u.Name, Role: model.EffectiveRole(u.Role),
 		CreatedAt: formatTimeJSON(u.CreatedAt)}
 }
 
@@ -577,6 +580,7 @@ func toCommentJSON(c model.Comment) commentJSON {
 }
 
 func toAuditJSON(e model.AuditEntry) auditJSON {
+	e = sanitizeAuditEntry(e, nil)
 	return auditJSON{ID: e.ID, ActorID: e.ActorUserID, ActorName: e.ActorName, Action: e.Action,
 		EntityType: e.EntityType, EntityID: e.EntityID, Detail: e.Detail,
 		CreatedAt: formatTimeJSON(e.CreatedAt)}
@@ -614,7 +618,7 @@ func writeCSVDownload(w http.ResponseWriter, r *http.Request, filename string, r
 	cw := csv.NewWriter(&buf)
 	cw.UseCRLF = true
 	for _, row := range rows {
-		if err := cw.Write(row); err != nil {
+		if err := cw.Write(safeCSVRow(row)); err != nil {
 			fail(w, http.StatusInternalServerError, "CSVの生成に失敗しました")
 			return
 		}
@@ -663,6 +667,11 @@ type fullExport struct {
 }
 
 func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
+	release, ok := acquireHeavyExport(w)
+	if !ok {
+		return
+	}
+	defer release()
 	user := currentUser(r)
 	out := fullExport{
 		Format:     "shokai-full-export",
@@ -696,7 +705,7 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 		out.Cases = append(out.Cases, caseJSONVisible(c, visibleCases))
 	}
 
-	recipients, err := srv.store.ListAllRecipients()
+	recipients, err := srv.store.ListAllRecipients(user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "宛先の取得に失敗しました")
 		return
@@ -732,14 +741,9 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "利用者の取得に失敗しました")
 		return
 	}
-	out.Users = make([]userJSON, 0, len(users))
-	for _, u := range users {
-		if involvedOrgs[u.OrgID] {
-			out.Users = append(out.Users, toUserJSON(u))
-		}
-	}
+	out.Users = []userJSON{}
 
-	questions, err := srv.store.ListAllQuestions()
+	questions, err := srv.store.ListAllQuestions(user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "調査項目の取得に失敗しました")
 		return
@@ -751,7 +755,7 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	answers, err := srv.store.ListAllAnswers()
+	answers, err := srv.store.ListAllAnswers(user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "回答の取得に失敗しました")
 		return
@@ -765,7 +769,7 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 
 	// Case-level comments only. Recipient-specific Q&A threads are
 	// private to their two organizations and are not exported here.
-	comments, err := srv.store.ListAllCaseComments()
+	comments, err := srv.store.ListAllCaseComments(user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "コメントの取得に失敗しました")
 		return
@@ -777,7 +781,7 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	attachments, err := srv.store.ListAllAttachments()
+	attachments, err := srv.store.ListAllAttachments(user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "添付ファイルの取得に失敗しました")
 		return
@@ -789,7 +793,7 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	allSubs, err := srv.store.ListAllSubmissions()
+	allSubs, err := srv.store.ListAllSubmissions(user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "提出物の取得に失敗しました")
 		return
@@ -805,8 +809,8 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 		out.Submissions = append(out.Submissions, submissionJSONs(c, recs, allSubs, user)...)
 	}
 
-	allForms, _ := srv.store.ListAllFormSubmissions()
-	allFinals, _ := srv.store.ListAllFinalSubmissions()
+	allForms, _ := srv.store.ListAllFormSubmissions(user.OrgID, user.ID)
+	allFinals, _ := srv.store.ListAllFinalSubmissions(user.OrgID, user.ID)
 	out.FormSubmissions, out.FinalSubmissions = []formSubmissionJSON{}, []finalSubmissionJSON{}
 	for _, c := range cases {
 		var recs []model.Recipient
@@ -825,18 +829,27 @@ func (srv *Server) exportAllJSON(w http.ResponseWriter, r *http.Request) {
 		out.FinalSubmissions = append(out.FinalSubmissions, finalSubmissionJSONs(c, finals, user)...)
 	}
 
-	logs, err := srv.store.ListAllAuditEntries()
+	logs, err := srv.store.ListAllAuditEntries(user.OrgID, user.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "監査ログの取得に失敗しました")
 		return
 	}
 	out.AuditLog = make([]auditJSON, 0, len(logs))
+	logs = srv.sanitizeAuditEntries(logs)
 	for _, e := range logs {
 		if e.EntityType == "case" && visibleCases[e.EntityID] {
 			out.AuditLog = append(out.AuditLog, toAuditJSON(e))
 		}
 	}
 
+	// Only users actually referenced by exported rows (plus exporter); login/email omitted.
+	refs := referencedUserIDs(out)
+	refs[user.ID] = true
+	for _, u := range users {
+		if refs[u.ID] {
+			out.Users = append(out.Users, toUserJSON(u))
+		}
+	}
 	_ = srv.store.Audit(user.ID, "export.full_json", "export", 0, "全データJSONエクスポートを実行")
 	writeJSONDownload(w, "shokai-export.json", out)
 }
@@ -959,7 +972,7 @@ func (srv *Server) exportCasePackageJSON(w http.ResponseWriter, r *http.Request)
 	pkg.FormSubmissions = formSubmissionJSONs(c, recipients, allForms, currentUser(r))
 	allFinals, _ := srv.store.ListFinalSubmissions(id)
 	pkg.FinalSubmissions = finalSubmissionJSONs(c, allFinals, currentUser(r))
-	for _, e := range logs {
+	for _, e := range srv.sanitizeAuditEntries(logs) {
 		pkg.History = append(pkg.History, toAuditJSON(e))
 	}
 

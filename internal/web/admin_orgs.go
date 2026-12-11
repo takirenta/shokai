@@ -264,7 +264,7 @@ func (srv *Server) adminImportUnits(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 	records, err := csv.NewReader(f).ReadAll()
-	if err != nil || len(records) < 2 {
+	if err != nil || len(records) < 2 || len(records) > 5001 {
 		fail(w, 400, "CSVの形式が正しくありません")
 		return
 	}
@@ -273,7 +273,7 @@ func (srv *Server) adminImportUnits(w http.ResponseWriter, r *http.Request) {
 		if i == 0 {
 			continue
 		}
-		if len(rec) < 5 {
+		if len(rec) < 5 || len(rec) > 32 {
 			fail(w, 400, "列は code,name,parent_code,sort_order,active です")
 			return
 		}
