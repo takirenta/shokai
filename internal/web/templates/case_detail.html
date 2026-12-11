@@ -14,7 +14,7 @@
     <div class="card" data-handoff data-no-shortcuts>
       <details>
         <summary>連絡文をコピー（メール・Teams・Slack・LoGoチャット用）{{if $h.Reminder}} <span class="badge returned">催促対象 {{$h.Missing}}件</span>{{end}}</summary>
-        <p class="muted">Shokaiは送信しません。文面をコピーして、いつものメールやチャットに貼ってください。提出ファイル名・保存先・メモは文面に入りません。{{if not $h.ExternalOK}}この案件の文面は組織内向けの記録共有です。外部組織はログインできないので、案件ページのURLを外部へ送らないでください。{{end}}</p>
+        <p class="muted">Shokaiは送信しません。文面をコピーして、いつものメールやチャットに貼ってください。提出ファイル名・保存先・メモは文面に入りません。{{if not $h.ExternalOK}}この案件の文面は組織内向けの記録共有です。外部組織はログインできないので、案件ページのURLを外部へ送らないでください。外部メールに使えるのは、UID入り件名の1行だけです。{{end}}</p>
         <label for="handoff-announcement">案内文</label>
         <textarea class="copy-text" id="handoff-announcement" readonly>{{$h.Announcement}}</textarea>
         <p><button class="btn small" type="button" data-copy-target="handoff-announcement">案内文をコピー</button>
@@ -39,6 +39,7 @@
         {{else}}
         <p class="muted" data-handoff-no-reminder>催促対象はありません（未提出・対応中の担当先がないか、まだ発出していません）。</p>
         {{end}}
+        {{if not $c.IsForm}}<p><a href="/bulk-references?case={{$c.UID}}">既存経路の提出参照を一括記録</a><span class="muted">（決裁・承認システムの書き出しやメール受領の一覧から、プレビューしてから反映）</span></p>{{end}}
       </details>
     </div>
     <script>

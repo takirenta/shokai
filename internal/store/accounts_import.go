@@ -113,6 +113,7 @@ type csvRecord struct {
 
 type csvTable struct {
 	encoding   string
+	delimiter  string // "CSV" or "TSV"
 	header     map[string]int
 	records    []csvRecord
 	fileErrors []string
@@ -157,12 +158,34 @@ func decodeCSV(data []byte) (string, string, error) {
 // and a row bound. Shape problems are file errors; row problems are
 // left to each import's own validation.
 func readCSVTable(data []byte, columns []string) csvTable {
+	return readDelimitedTable(data, columns, false)
+}
+
+// readDelimitedTable is readCSVTable plus, when allowTSV, the
+// tab-separated shape a spreadsheet paste arrives in. The delimiter
+// is read off the header line alone — the documented column names
+// contain neither character, so a tab there is a TSV and anything
+// else is a CSV; data rows are never sniffed.
+func readDelimitedTable(data []byte, columns []string, allowTSV bool) csvTable {
 	text, encoding, err := decodeCSV(data)
 	if err != nil {
 		return csvTable{fileErrors: []string{err.Error()}}
 	}
-	t := csvTable{encoding: encoding, header: map[string]int{}}
+	t := csvTable{encoding: encoding, delimiter: "CSV", header: map[string]int{}}
 	r := csv.NewReader(strings.NewReader(text))
+	if allowTSV {
+		head := ""
+		for _, line := range strings.Split(text, "\n") {
+			if strings.TrimSpace(line) != "" {
+				head = line
+				break
+			}
+		}
+		if strings.Contains(head, "\t") {
+			t.delimiter = "TSV"
+			r.Comma = '\t'
+		}
+	}
 	r.FieldsPerRecord = -1
 	var header []string
 	for {
@@ -171,7 +194,7 @@ func readCSVTable(data []byte, columns []string) csvTable {
 			break
 		}
 		if err != nil {
-			t.fileErrors = append(t.fileErrors, fmt.Sprintf("CSVとして読めません（%v）", err))
+			t.fileErrors = append(t.fileErrors, fmt.Sprintf("%sとして読めません（%v）", t.delimiter, err))
 			return t
 		}
 		line, _ := r.FieldPos(0)

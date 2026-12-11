@@ -123,9 +123,9 @@ func NewWithDeployment(st *store.Store, deployment Deployment) (*Server, error) 
 		"dashboard.html",
 		"cases.html", "board.html", "case_new.html", "case_detail.html", "case_edit.html",
 		"answer.html", "submission.html", "aggregate.html", "audit.html", "password.html", "reminders.html", "handover.html",
-		"notifications.html",
+		"notifications.html", "quick.html", "bulk_references.html", "bulk_cases.html",
 		"admin_users.html", "admin_user_new.html", "admin_user_created.html", "admin_user_edit.html",
-		"admin_orgs.html", "admin_org_form.html", "admin_restructure.html", "next_edition.html", "admin_user_import.html", "admin_external_import.html", "admin_system.html", "admin_accidents.html",
+		"admin_orgs.html", "admin_org_form.html", "admin_restructure.html", "next_edition.html", "admin_user_import.html", "admin_external_import.html", "admin_system.html", "admin_setup.html", "admin_accidents.html",
 	}
 	tmpl := map[string]*template.Template{}
 	for _, page := range pages {
@@ -242,6 +242,20 @@ func (srv *Server) handler() http.Handler {
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/remind", srv.remindRecipient)
 	mux.HandleFunc("POST /cases/{id}/recipients/{rid}/assign", srv.assignRecipient)
 	mux.HandleFunc("POST /cases/{id}/owner", srv.changeCaseOwner)
+	// Case code in ordinary communication, and bulk recording of
+	// existing-route references (quick.go, bulk_references.go).
+	mux.HandleFunc("GET /quick", srv.quickForm)
+	mux.HandleFunc("POST /quick", srv.quickJump)
+	mux.HandleFunc("GET /bulk-references", srv.bulkReferenceForm)
+	mux.HandleFunc("POST /bulk-references/preview", srv.bulkReferencePreview)
+	mux.HandleFunc("POST /bulk-references/apply", srv.bulkReferenceApply)
+	// Draft cases from a table, and the authenticated deadline
+	// calendar download (bulk_cases.go, calendar.go). No public or
+	// token calendar URL exists.
+	mux.HandleFunc("GET /bulk-cases", srv.bulkCaseForm)
+	mux.HandleFunc("POST /bulk-cases/preview", srv.bulkCasePreview)
+	mux.HandleFunc("POST /bulk-cases/apply", srv.bulkCaseApply)
+	mux.HandleFunc("GET /calendar.ics", srv.calendarICS)
 	mux.HandleFunc("GET /reminders", srv.reminderWorklist)
 	mux.HandleFunc("GET /handover", srv.handoverPage)
 	mux.HandleFunc("GET /handover/export.csv", srv.handoverCSV)
@@ -295,6 +309,7 @@ func (srv *Server) handler() http.Handler {
 	mux.HandleFunc("POST /admin/accidents/orphaned/{id}/reassign", srv.adminReassignOrphaned)
 	// Admin: system screen (handler in system.go; read-only).
 	mux.HandleFunc("GET /admin/system", srv.adminSystem)
+	mux.HandleFunc("GET /admin/setup", srv.adminSetup)
 	// Authentication routes (handlers in auth.go).
 	mux.HandleFunc("GET /login", srv.loginForm)
 	mux.HandleFunc("POST /login", srv.login)

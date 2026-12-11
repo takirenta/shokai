@@ -133,7 +133,11 @@ func (s *Store) GetNotification(userID, notificationID int64) (model.Notificatio
 // (see the file header for the definition). Ordered by user ID so
 // fan-out is deterministic.
 func (s *Store) OrgWorkerIDs(orgID int64) ([]int64, error) {
-	rows, err := s.db.Query(`
+	return orgWorkerIDsQ(s.db, orgID)
+}
+
+func orgWorkerIDsQ(q querier, orgID int64) ([]int64, error) {
+	rows, err := q.Query(`
 		SELECT id FROM users
 		WHERE org_id = ? AND disabled = 0
 		  AND role IN ('admin','staff','sender','responder','member')

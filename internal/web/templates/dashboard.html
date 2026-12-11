@@ -15,6 +15,7 @@
 {{end}}
 {{define "content"}}
 <h1>ダッシュボード</h1>
+<p class="muted">期限のカレンダー（ICS）：<a href="/calendar.ics">自部署の対応待ちと取りまとめ案件</a>／<a href="/calendar.ics?scope=mine">自分の担当分</a>。ログインした人だけがダウンロードでき、公開URLはありません。件名と期限だけが入り、依頼文・ファイル名・質疑は入りません。</p>
 
 {{with .Data}}
 <h2>自部署の対応待ち（{{.WaitingTotal}}件）</h2>

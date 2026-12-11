@@ -499,6 +499,44 @@ func (c Case) UID() string {
 	return fmt.Sprintf("SHK-P%d-%06d", series, c.ID)
 }
 
+// OwnedByOrg reports whether orgID is the consolidating unit.
+// OwnerOrgID is authoritative; the sender fallback is only for a
+// hand-built or very old row that somehow carries no owner.
+func (c Case) OwnedByOrg(orgID int64) bool {
+	if c.OwnerOrgID > 0 {
+		return c.OwnerOrgID == orgID
+	}
+	return c.SenderOrgID == orgID
+}
+
+// SubmissionEditable is the one window rule for recipient work,
+// shared by the individual screens and bulk reference recording so
+// the two can never drift apart.
+//
+// A draft or terminal case （締切・完了 / 提出済 / 中止・無効） accepts
+// nothing. In a file case the submitting unit may also
+// self-correct while its row is 回答済 — a new complete version,
+// before anyone starts checking — and the consolidating unit's
+// proxy registration has exactly the same window. 確認中 closes both
+// (a correction then goes through 差し戻し, so the checker is never
+// reading a set that changes under them), as do 完了・該当なし・対象外.
+// Form input has versions since 0022, so it has the same
+// self-correction window, with a mandatory correction reason; the
+// external form proxy may still correct a transcription until the
+// row is resolved.
+func SubmissionEditable(c Case, rec Recipient, proxy bool) bool {
+	if !c.IsOpenForWork() || rec.Status == RecipientNotSent {
+		return false
+	}
+	working := rec.Status == RecipientSent || rec.Status == RecipientDrafting ||
+		rec.Status == RecipientReturned
+	if c.IsForm() {
+		return working || rec.Status == RecipientAnswered ||
+			(proxy && !RecipientIsResolved(rec.Status))
+	}
+	return working || rec.Status == RecipientAnswered
+}
+
 // Deadline change sources (D-05).
 const (
 	DeadlineChangeDirect           = "direct"            // 期限変更の直接操作

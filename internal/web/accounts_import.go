@@ -89,6 +89,19 @@ func (p *importPreviews) get(token, kind string, actorID int64, session string) 
 	return v, true
 }
 
+// take is get plus removal in one lock: a single-use preview, so
+// two applies of the same token can never both proceed.
+func (p *importPreviews) take(token, kind string, actorID int64, session string) (importPreview, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	v, ok := p.m[token]
+	if !ok || v.kind != kind || v.actorID != actorID || v.session != session || time.Now().After(v.expires) {
+		return importPreview{}, false
+	}
+	delete(p.m, token)
+	return v, true
+}
+
 func (p *importPreviews) drop(token string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

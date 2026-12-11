@@ -1,6 +1,11 @@
 package store
 
-import "shokai/internal/model"
+import (
+	"database/sql"
+	"strings"
+
+	"shokai/internal/model"
+)
 
 // Organization-level access control (requirements U-03, NF-14) and
 // watchers （関係者， C-09).
@@ -95,3 +100,28 @@ func (s *Store) GetCaseInvolved(id, orgID int64) (model.Case, error) {
 // Parent units deliberately gain no implicit access: a 部 does not
 // see every 課 case merely through the hierarchy. Add a watcher when
 // broader visibility is intended.
+
+// GetCaseVisibleByUID resolves one whole case UID inside the
+// user's read visibility. The in-app UID and — only while the
+// series root is invisible to this user — the masked UID an export
+// prints are accepted, exactly as keyword search accepts them
+// (filters.go); the match here is whole-UID, never partial, because
+// a quick-record or bulk row must name one case, not search.
+// A malformed, nonexistent and invisible UID all return the same
+// not-found error: the code is not an oracle.
+func (s *Store) GetCaseVisibleByUID(uid string, orgID, userID int64) (model.Case, error) {
+	return getCaseVisibleByUIDQ(s.db, uid, orgID, userID)
+}
+
+func getCaseVisibleByUIDQ(q querier, uid string, orgID, userID int64) (model.Case, error) {
+	uid = strings.TrimSpace(uid)
+	if !model.ValidCaseUID(uid) {
+		return model.Case{}, sql.ErrNoRows
+	}
+	// LIKE with the literal escaped is SQLite's ASCII
+	// case-insensitive equality, the same folding search uses.
+	exact := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(uid)
+	return scanCase(q.QueryRow(caseSelect+` WHERE `+visibleCaseCondition+
+		` AND (`+caseUIDExpr+` LIKE ? ESCAPE '\' OR `+maskedCaseUIDCondition+`)`,
+		orgID, orgID, userID, exact, orgID, orgID, userID, exact))
+}

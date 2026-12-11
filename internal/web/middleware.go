@@ -76,7 +76,8 @@ func defaultBodyLimits() bodyLimits {
 // and which kind a case is, is a database question this layer does
 // not ask). Next-edition and duplicate carry no files. The units
 // CSV joins the two previewed imports under the CSV limit; it
-// previously had no whole-request limit at all.
+// previously had no whole-request limit at all. The bulk reference
+// table (paste or file) is under the same limit.
 var (
 	multiUploadPath  = regexp.MustCompile(`^(/cases|/cases/[^/]+/final-submission|/cases/[^/]+/recipients/[^/]+/answer)$`)
 	singleUploadPath = regexp.MustCompile(`^/cases/[^/]+/attachments$`)
@@ -84,6 +85,8 @@ var (
 		"/admin/users/import/preview":         true,
 		"/admin/orgs/external/import/preview": true,
 		"/admin/orgs/import":                  true,
+		"/bulk-references/preview":            true,
+		"/bulk-cases/preview":                 true,
 	}
 )
 
@@ -97,7 +100,7 @@ func (l bodyLimits) bodyLimitFor(path string) (int64, string) {
 	case singleUploadPath.MatchString(path):
 		return l.singleUpload, "ファイルが大きすぎます。添付は1件20MBまでです。何も登録していません"
 	case csvImportPaths[path]:
-		return l.csvImport, "CSVファイルは2MBまでです。何も取り込んでいません"
+		return l.csvImport, "CSV・TSVは2MBまでです。何も取り込んでいません"
 	default:
 		return l.form, "送信内容が大きすぎます。何も登録していません"
 	}

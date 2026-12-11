@@ -1182,38 +1182,10 @@ type answerData struct {
 	NowLocal string
 }
 
-// answerEditable reports whether a recipient in the given status
-// may save drafts and submit.
-func answerEditable(status string) bool {
-	switch status {
-	case model.RecipientSent, model.RecipientDrafting, model.RecipientReturned:
-		return true
-	}
-	return false
-}
-
-// submissionEditable is the one window rule for the answer screens.
-//
-// A draft or terminal case （締切・完了 / 提出済 / 中止・無効） accepts
-// nothing. In a file case the submitting unit may also
-// self-correct while its row is 回答済 — a new complete version,
-// before anyone starts checking — and the consolidating unit's
-// proxy registration has exactly the same window. 確認中 closes both
-// (a correction then goes through 差し戻し, so the checker is never
-// reading a set that changes under them), as do 完了・該当なし・対象外.
-// Form input has versions since 0022, so it has the same
-// self-correction window, with a mandatory correction reason; the
-// external form proxy may still correct a transcription until the
-// row is resolved.
+// submissionEditable is model.SubmissionEditable: the one window
+// rule, shared with bulk reference recording in the store.
 func submissionEditable(c model.Case, rec model.Recipient, proxy bool) bool {
-	if !c.IsOpenForWork() || rec.Status == model.RecipientNotSent {
-		return false
-	}
-	if c.IsForm() {
-		return answerEditable(rec.Status) || rec.Status == model.RecipientAnswered ||
-			(proxy && !model.RecipientIsResolved(rec.Status))
-	}
-	return answerEditable(rec.Status) || rec.Status == model.RecipientAnswered
+	return model.SubmissionEditable(c, rec, proxy)
 }
 
 func (srv *Server) loadAnswerContext(w http.ResponseWriter, r *http.Request) (answerData, bool) {

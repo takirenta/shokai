@@ -96,12 +96,13 @@
     <a href="/dashboard" data-nav-key="d" aria-keyshortcuts="d" title="ダッシュボード (d)">ダッシュボード</a>
     <a href="/cases" data-nav-key="l" aria-keyshortcuts="l" title="案件一覧 (l)">案件一覧</a>
     <a href="/board" data-nav-key="b" aria-keyshortcuts="b" title="ボード (b)">ボード</a>
+    <a href="/quick" data-nav-key="q" aria-keyshortcuts="q" title="クイック記録 (q)">クイック記録</a>
     {{if canWork .CurrentUser}}<a href="/cases/new" data-nav-key="n" aria-keyshortcuts="n" title="案件を作成 (n)">案件を作成</a>{{end}}
     {{if canWork .CurrentUser}}<a href="/reminders" data-nav-key="r" aria-keyshortcuts="r" title="催促対象 (r)">催促対象</a>{{end}}
     <a href="/handover" data-nav-key="h" aria-keyshortcuts="h" title="引き継ぎ (h)">引き継ぎ</a>
     <a href="/audit">監査ログ</a>
     <a href="/notifications" data-nav-key="i" aria-keyshortcuts="i" title="通知 (i)">通知{{if .UnreadNotifications}}<span class="badge returned">{{.UnreadNotifications}}</span>{{end}}</a>
-    {{if eq .CurrentUser.Role "admin"}}<a href="/admin/users">ユーザー管理</a><a href="/admin/orgs">組織管理</a><a href="/admin/accidents">事故対応</a><a href="/admin/system">システム</a>{{end}}
+    {{if eq .CurrentUser.Role "admin"}}<a href="/admin/users">ユーザー管理</a><a href="/admin/orgs">組織管理</a><a href="/admin/accidents">事故対応</a><a href="/admin/setup">初期設定</a><a href="/admin/system">システム</a>{{end}}
     <button type="button" id="shortcut-help-open" aria-keyshortcuts="?" title="キーボード操作 (?)">キー操作</button>
   </nav>
   {{if .DevAuth}}
@@ -132,7 +133,7 @@
 <table>
 <tr><th>キー</th><th>操作</th></tr>
 <tr><td><kbd>?</kbd></td><td>この一覧を開く</td></tr>
-<tr><td><kbd>d</kbd> <kbd>l</kbd> <kbd>b</kbd> <kbd>n</kbd> <kbd>r</kbd> <kbd>h</kbd> <kbd>i</kbd></td><td>ダッシュボード／案件一覧／ボード／案件作成／催促対象／引き継ぎ／通知（表示されているものだけ）</td></tr>
+<tr><td><kbd>d</kbd> <kbd>l</kbd> <kbd>b</kbd> <kbd>q</kbd> <kbd>n</kbd> <kbd>r</kbd> <kbd>h</kbd> <kbd>i</kbd></td><td>ダッシュボード／案件一覧／ボード／クイック記録／案件作成／催促対象／引き継ぎ／通知（表示されているものだけ）</td></tr>
 <tr><td><kbd>/</kbd>、<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>K</kbd></td><td>案件のキーワード検索へ</td></tr>
 <tr><td><kbd>j</kbd>/<kbd>k</kbd>、<kbd>↓</kbd>/<kbd>↑</kbd></td><td>一覧の項目を移動</td></tr>
 <tr><td><kbd>Enter</kbd></td><td>選択中の項目を開く</td></tr>

@@ -87,7 +87,6 @@ func handoffHead(c model.Case, caseURL string) []string {
 		deadlineLabel = "外部への提出期限"
 	}
 	lines := []string{
-		fmt.Sprintf("件名：%s", c.Title),
 		fmt.Sprintf("UID：%s（%s／%s）", c.UID(), model.CaseKindLabel(c.Kind), c.ResponseMethodLabel()),
 	}
 	if c.Kind == model.CaseKindExternalIncoming && c.SenderOrgName != "" {
@@ -101,6 +100,27 @@ func handoffHead(c model.Case, caseURL string) []string {
 		"案件ページ："+caseURL,
 	)
 	return lines
+}
+
+// handoffSubject is the labelled subject line both texts open
+// with. Inside the organization it is simply the mail/chat subject
+// to keep on replies, so a pasted reply subject finds the case in
+// the quick-record entry. For external_outgoing the line is split
+// deliberately: the subject alone — code and title, no URL — may
+// travel in the real external mail, while everything under it,
+// case page URL included, is the internal record note and says so.
+func handoffSubject(c model.Case, marker string) []string {
+	subject := model.CaseSubjectLine(c, marker)
+	if c.Kind == model.CaseKindExternalOutgoing {
+		return []string{
+			"外部メールに使える件名（この1行だけ）：" + subject,
+			"※以下の本文は組織内向けの記録共有です。案件ページのURLを外部へ送らないでください。返信がこの件名のままなら、件名をクイック記録に貼って代理記録できます。",
+		}
+	}
+	return []string{
+		"件名：" + subject,
+		"※返信・提出の連絡では、この件名をそのまま使ってください。",
+	}
 }
 
 // buildHandoffTexts renders the announcement and reminder for one
@@ -128,6 +148,7 @@ func buildHandoffTexts(c model.Case, recipients []model.Recipient, caseURL strin
 	if c.Status == model.CaseCancelled {
 		a = append(a, "※この案件は中止・無効です。提出は不要です。")
 	}
+	a = append(a, handoffSubject(c, "")...)
 	switch c.Kind {
 	case model.CaseKindExternalOutgoing:
 		a = append(a, "外部への発照会をShokaiに記録しました。",
@@ -155,7 +176,7 @@ func buildHandoffTexts(c model.Case, recipients []model.Recipient, caseURL strin
 	if len(missing) == 0 {
 		return out
 	}
-	var r []string
+	r := handoffSubject(c, "催促")
 	if c.Kind == model.CaseKindExternalOutgoing {
 		r = append(r, "外部への発照会で、まだ回答が返っていない相手先です。",
 			"外部組織はShokaiにログインしません。メール・電話などで催促し、結果を案件ページに記録してください。")

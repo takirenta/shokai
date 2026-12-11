@@ -48,10 +48,7 @@ import (
 // case's content: the sender organization for outgoing cases, a
 // recipient organization for incoming ones.
 func caseOwnedByOrg(c model.Case, recipients []model.Recipient, orgID int64) bool {
-	if c.OwnerOrgID > 0 {
-		return c.OwnerOrgID == orgID
-	}
-	return c.SenderOrgID == orgID
+	return c.OwnedByOrg(orgID)
 }
 
 // caseEditableState reports whether the case is in a state where

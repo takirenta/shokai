@@ -33,6 +33,25 @@ func (s *Store) CreateSubmission(recipientID, submittedBy int64, note string, pr
 // files arrive here with the previous version's storage name and
 // hash, so no bytes are written for them at all.
 func (s *Store) CreateSubmissionRecord(recipientID, submittedBy int64, note string, proxy bool, receivedAt time.Time, receivedMethod string, files []model.SubmissionFile, links []model.SubmissionLink) (model.Submission, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return model.Submission{}, err
+	}
+	defer tx.Rollback()
+	sub, err := createSubmissionTx(tx, recipientID, submittedBy, note, proxy, receivedAt, receivedMethod, files, links)
+	if err != nil {
+		return model.Submission{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.Submission{}, err
+	}
+	return sub, nil
+}
+
+// createSubmissionTx is CreateSubmissionRecord inside a caller's
+// transaction, so bulk reference recording can fix many versions,
+// their audit rows and their notifications in one transaction.
+func createSubmissionTx(tx querier, recipientID, submittedBy int64, note string, proxy bool, receivedAt time.Time, receivedMethod string, files []model.SubmissionFile, links []model.SubmissionLink) (model.Submission, error) {
 	if len(files) == 0 && len(links) == 0 {
 		return model.Submission{}, ErrEmptySubmission
 	}
@@ -53,11 +72,6 @@ func (s *Store) CreateSubmissionRecord(recipientID, submittedBy int64, note stri
 		}
 		links[i].ExternalFileReference = ref
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return model.Submission{}, err
-	}
-	defer tx.Rollback()
 	var handoff string
 	if err := tx.QueryRow(`SELECT c.file_handoff FROM cases c JOIN case_recipients r ON r.case_id=c.id WHERE r.id=?`, recipientID).Scan(&handoff); err != nil {
 		return model.Submission{}, err
@@ -111,9 +125,6 @@ func (s *Store) CreateSubmissionRecord(recipientID, submittedBy int64, note stri
 		model.RecipientAnswered, now, now, recipientID); err != nil {
 		return model.Submission{}, err
 	}
-	if err := tx.Commit(); err != nil {
-		return model.Submission{}, err
-	}
 	return model.Submission{ID: id, CaseRecipientID: recipientID, Version: version, SubmittedBy: submittedBy,
 		Note: note, Proxy: proxy, ReceivedAt: ParseTime(received), ReceivedMethod: receivedMethod,
 		CreatedAt: ParseTime(now), Files: files, Links: links}, nil
@@ -127,7 +138,11 @@ func boolInt(b bool) int {
 }
 
 func (s *Store) listSubmissions(where string, args ...any) ([]model.Submission, error) {
-	rows, err := s.db.Query(`SELECT s.id,s.case_recipient_id,s.version,COALESCE(s.submitted_by,0),COALESCE(u.name,''),s.note,s.proxy,s.created_at,s.received_at,s.received_method
+	return listSubmissionsQ(s.db, where, args...)
+}
+
+func listSubmissionsQ(q querier, where string, args ...any) ([]model.Submission, error) {
+	rows, err := q.Query(`SELECT s.id,s.case_recipient_id,s.version,COALESCE(s.submitted_by,0),COALESCE(u.name,''),s.note,s.proxy,s.created_at,s.received_at,s.received_method
 		FROM submissions s JOIN case_recipients r ON r.id=s.case_recipient_id LEFT JOIN users u ON u.id=s.submitted_by
 		WHERE `+where+` ORDER BY s.case_recipient_id,s.version`, args...)
 	if err != nil {
@@ -158,7 +173,7 @@ func (s *Store) listSubmissions(where string, args ...any) ([]model.Submission, 
 	// Child rows use the same case/recipient scope. Fetching every
 	// file in a years-old ledger to render one case was the obvious
 	// scale failure at hundreds of thousands of recipient rows.
-	frows, err := s.db.Query(`SELECT f.id,f.submission_id,f.file_name,f.content_type,f.size,f.storage_name,f.sha256,f.carried, `+hidingSelect("f")+`
+	frows, err := q.Query(`SELECT f.id,f.submission_id,f.file_name,f.content_type,f.size,f.storage_name,f.sha256,f.carried, `+hidingSelect("f")+`
 		FROM submission_files f JOIN submissions s ON s.id=f.submission_id
 		JOIN case_recipients r ON r.id=s.case_recipient_id
 		LEFT JOIN users hu ON hu.id = f.hidden_by WHERE `+where+` ORDER BY f.id`, args...)
@@ -184,7 +199,7 @@ func (s *Store) listSubmissions(where string, args ...any) ([]model.Submission, 
 	if err := frows.Err(); err != nil {
 		return nil, err
 	}
-	lrows, err := s.db.Query(`SELECT l.id,l.submission_id,l.route,l.document_number,l.location,l.label,l.file_name,l.size,l.sha256,l.note,l.carried, `+hidingSelect("l")+`
+	lrows, err := q.Query(`SELECT l.id,l.submission_id,l.route,l.document_number,l.location,l.label,l.file_name,l.size,l.sha256,l.note,l.carried, `+hidingSelect("l")+`
 		FROM submission_links l JOIN submissions s ON s.id=l.submission_id
 		JOIN case_recipients r ON r.id=s.case_recipient_id
 		LEFT JOIN users hu ON hu.id=l.hidden_by WHERE `+where+` ORDER BY l.id`, args...)

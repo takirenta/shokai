@@ -1,5 +1,6 @@
 {{define "content"}}
 <h1>案件を作成</h1>
+<p class="muted">年間の照会一覧のような表が既にある場合は、<a href="/bulk-cases">表から下書きをまとめて作成</a>できます（組織内照会と外部への発照会、ファイル提出のみ。発出はしません）。</p>
 {{if .Data.Error}}<p class="error">{{.Data.Error}}</p>{{end}}
 <form data-primary-form method="post" action="/cases" enctype="multipart/form-data">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
