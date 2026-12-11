@@ -258,6 +258,26 @@ type User struct {
 	// 0017); zero means never recorded — a new account, or one
 	// that has not logged in since the column existed.
 	LastLoginAt time.Time
+	// InitialPasswordExpiresAt is when an issued (initial or
+	// reissued) password stops working (migration 0028). Zero
+	// means no expiry is recorded: either the person has chosen
+	// their own password, or the initial password is a legacy one
+	// issued before expiries existed — see InitialPasswordExpiredAt.
+	InitialPasswordExpiresAt time.Time
+}
+
+// InitialPasswordExpiredAt reports whether the account's issued
+// password is past its expiry at now (the expiry instant itself is
+// already expired). Only a must-change account can be expired: a
+// password the person chose themselves never expires here, whatever
+// a stale column says. A must-change account with no recorded expiry
+// is a legacy one from before migration 0028 and is never expired
+// either — upgrading must not suddenly lock anyone out; an
+// administrator who wants a deadline on it reissues the password,
+// and the reissue carries one.
+func (u User) InitialPasswordExpiredAt(now time.Time) bool {
+	return u.MustChangePassword && !u.InitialPasswordExpiresAt.IsZero() &&
+		!now.Before(u.InitialPasswordExpiresAt)
 }
 
 // Session is a server-side login session (architecture doc §3.3).

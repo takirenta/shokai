@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -144,11 +145,107 @@ type userImportData struct {
 	Token   string
 	Plan    store.UserImportPlan
 	Issued  []store.IssuedAccount
+	// Derived in renderUserImport, never stored: Summary is the
+	// preview's personnel-transfer reading of Plan, Sheets the
+	// issued accounts grouped for printing in this one response.
+	Summary             userImportSummary
+	Sheets              []issuedUnitSheet
+	InitialPasswordDays int
+	PublicURL           string // operator-configured origin only, for the slips
+}
+
+// userImportSummary counts a plan the way a personnel transfer is
+// checked. The action counts partition the rows; the change counts
+// overlap (one person can move unit, change role and be deactivated
+// in a single row) and cover only rows that could be applied, so an
+// error row's half-read flags never inflate them.
+type userImportSummary struct {
+	Rows           int
+	New            int
+	Update         int
+	Deactivate     int
+	Unchanged      int
+	ErrorRows      int
+	FileErrors     int
+	UnitChanges    int
+	RoleChanges    int
+	Reactivations  int // disabled -> enabled; the old password stays
+	WatcherChoices int // unit changes still needing a keep/remove answer
+}
+
+func summarizeUserImport(plan store.UserImportPlan) userImportSummary {
+	d := userImportSummary{Rows: len(plan.Rows), FileErrors: len(plan.FileErrors)}
+	for _, row := range plan.Rows {
+		switch row.Action {
+		case store.ImportNew:
+			d.New++
+		case store.ImportUpdate:
+			d.Update++
+		case store.ImportDeactivate:
+			d.Deactivate++
+		case store.ImportUnchanged:
+			d.Unchanged++
+		case store.ImportError:
+			d.ErrorRows++
+			continue
+		}
+		if row.UnitChanged {
+			d.UnitChanges++
+		}
+		if row.RoleChanged {
+			d.RoleChanges++
+		}
+		if row.StatusChanged && row.Active {
+			d.Reactivations++
+		}
+		if row.NeedsWatcherChoice {
+			d.WatcherChoices++
+		}
+	}
+	return d
+}
+
+// issuedUnitSheet is one unit's initial-password slips. The
+// plaintext is grouped, never copied anywhere else: the result
+// page prints these slips instead of a table plus slips, so each
+// password appears exactly once in the one no-store response, and
+// there is no download, URL or log line carrying it.
+type issuedUnitSheet struct {
+	UnitName string
+	Accounts []store.IssuedAccount
+}
+
+func groupIssuedByUnit(issued []store.IssuedAccount) []issuedUnitSheet {
+	byUnit := map[string][]store.IssuedAccount{}
+	for _, a := range issued {
+		byUnit[a.UnitName] = append(byUnit[a.UnitName], a)
+	}
+	names := make([]string, 0, len(byUnit))
+	for name := range byUnit {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	sheets := make([]issuedUnitSheet, 0, len(names))
+	for _, name := range names {
+		accounts := byUnit[name]
+		sort.Slice(accounts, func(i, j int) bool {
+			if accounts[i].Name != accounts[j].Name {
+				return accounts[i].Name < accounts[j].Name
+			}
+			return accounts[i].LoginID < accounts[j].LoginID
+		})
+		sheets = append(sheets, issuedUnitSheet{UnitName: name, Accounts: accounts})
+	}
+	return sheets
 }
 
 func (srv *Server) renderUserImport(w http.ResponseWriter, r *http.Request, d userImportData) {
 	noStore(w)
 	d.Columns = store.UserCSVColumns()
+	d.Summary = summarizeUserImport(d.Plan)
+	d.Sheets = groupIssuedByUnit(d.Issued)
+	d.InitialPasswordDays = int(store.InitialPasswordTTL.Hours() / 24)
+	d.PublicURL = srv.deployment.PublicURL
 	srv.render(w, r, "admin_user_import.html", "利用者CSV取り込み", d)
 }
 

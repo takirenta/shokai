@@ -10,7 +10,8 @@
   <h2>初期パスワード</h2>
   <p style="font-family: monospace; font-size: 20px; background: #fdf0c0; padding: 12px 16px; border-radius: 4px;">{{.Data.Password}}</p>
   <p class="error" role="alert">このパスワードはこの画面で一度だけ表示されます。再表示はできません。本人に安全な方法で伝えてください。</p>
-  <p class="muted">対象ユーザーは次回ログイン時にパスワードの変更が求められます。既存のログインセッションはすべて無効化されています。</p>
+  {{if not .Data.ExpiresAt.IsZero}}<p>有効期限：{{jstTime .Data.ExpiresAt}} まで。期限を過ぎるとこのパスワードではログインできず、再発行が必要になります。</p>{{end}}
+  <p class="muted">対象ユーザーは次回ログイン時にパスワードの変更が求められます。既存のログインセッションはすべて無効化されています。メールや共有フォルダでは送らず、本人へ直接渡してください。</p>
   <p><a class="btn" href="/admin/users">ユーザー一覧へ戻る</a></p>
 </div>
 {{end}}

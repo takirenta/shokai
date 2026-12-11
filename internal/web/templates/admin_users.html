@@ -24,7 +24,7 @@
     <td>{{roleLabel .Role}}</td>
     <td>{{if .Disabled}}<span class="badge returned">無効</span>{{else}}<span class="badge answered">有効</span>{{end}}{{if .Locked}} <span class="badge returned">ログインロック中</span>{{end}}</td>
     <td>{{if .LastLoginAt.IsZero}}<span class="muted">記録なし</span>{{else}}{{jstTime .LastLoginAt}}{{end}}</td>
-    <td>{{if .MustChangePassword}}要変更{{else}}―{{end}}</td>
+    <td>{{if .InitialPasswordExpired}}<span class="badge returned">初期パスワード期限切れ</span><div class="muted">{{jstTime .InitialPasswordExpiresAt}} まででした。右の「パスワード再発行」で新しいものを発行してください。</div>{{else if .MustChangePassword}}要変更{{if .InitialPasswordExpiresAt.IsZero}}<div class="muted">期限の記録なし（期限が導入される前の初期パスワードです。期限を付けたい場合は再発行してください）</div>{{else}}<div class="muted">初期パスワードは {{jstTime .InitialPasswordExpiresAt}} まで</div>{{end}}{{else}}―{{end}}</td>
     <td>
       <a class="btn sub small" href="/admin/users/{{.ID}}/edit">編集</a>
       {{if .Locked}}<form class="inline-form" method="post" action="/admin/users/{{.ID}}/unlock">

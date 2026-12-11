@@ -1,5 +1,5 @@
 {{define "content"}}
-<h1>利用者CSV取り込み</h1>
+<h1{{if eq .Data.Stage "result"}} class="no-print"{{end}}>利用者CSV取り込み</h1>
 {{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
 
 {{if eq .Data.Stage "upload"}}
@@ -16,7 +16,7 @@
 <tr><td>active</td><td>1＝有効、0＝無効化。無効化は 0 の行を書いたときだけ起きます。</td></tr>
 </table>
 <p class="muted">・ファイルにない利用者は変更しません。異動した人だけのファイルでもかまいません。<br>
-・パスワードの列はありません。初期パスワードは利用者ごとにシステムが発行し、取り込み結果に一度だけ表示します（初回ログインで変更が必要です）。<br>
+・パスワードの列はありません。初期パスワードは新規アカウントだけに、利用者ごとにシステムが発行し、取り込み結果に一度だけ表示します（有効期間は発行から{{.Data.InitialPasswordDays}}日、初回ログインで変更が必要です）。異動・役割変更・再有効化の人のパスワードは変えません。<br>
 ・文字コードは UTF-8（BOM付きでも可）か Shift_JIS。2MB・5000行まで。見出しはこの5列ちょうどで、順番は問いません。<br>
 ・所属部署が変わる利用者が関係者として登録されている案件を持つときは、差分の画面で維持するか外すかを選んでもらいます。<br>
 ・組織全体で有効な管理者がいなくなるファイルは取り込めません。自分自身の役割変更・無効化もできません。</p>
@@ -29,8 +29,24 @@
 {{end}}
 
 {{if eq .Data.Stage "preview"}}
-<p>文字コード：{{.Data.Plan.Encoding}}／新規 {{.Data.Plan.Count "new"}}・変更 {{.Data.Plan.Count "update"}}・無効化 {{.Data.Plan.Count "deactivate"}}・変更なし {{.Data.Plan.Count "unchanged"}}・エラー {{.Data.Plan.Count "error"}}</p>
-<p class="muted">ファイルにない利用者は変更しません。関係者の案件は件数だけを表示します（件名は出しません）。</p>
+{{$s := .Data.Summary}}
+<p>文字コード：{{.Data.Plan.Encoding}}／新規 {{$s.New}}・変更 {{$s.Update}}・無効化 {{$s.Deactivate}}・変更なし {{$s.Unchanged}}・エラー {{$s.ErrorRows}}</p>
+<div class="card">
+<h2>取り込むとどうなるか</h2>
+<table>
+<thead><tr><th scope="col">内容</th><th scope="col">人数</th><th scope="col">説明</th></tr></thead>
+<tr><td>ファイルの行</td><td>{{$s.Rows}}</td><td>下の一覧の行数です。ファイルにない利用者は変更しません（無効化もされません）。</td></tr>
+<tr><td>新規アカウント</td><td>{{$s.New}}</td><td>初期パスワードを発行するのはこの人たちだけです（発行から{{.Data.InitialPasswordDays}}日有効、結果画面で一度だけ表示）。</td></tr>
+<tr><td>所属部署の変更</td><td>{{$s.UnitChanges}}</td><td>異動です。パスワードは変わりません。</td></tr>
+<tr><td>役割の変更</td><td>{{$s.RoleChanges}}</td><td>管理者／利用者／閲覧者の変更です。</td></tr>
+<tr><td>無効化</td><td>{{$s.Deactivate}}</td><td>active=0 と書いた行だけです。ログインできなくなり、記録は残ります。</td></tr>
+<tr><td>再有効化</td><td>{{$s.Reactivations}}</td><td>無効だった人が active=1 に戻ります。パスワードは以前のままなので、分からない・期限切れの場合は取り込み後に再発行してください。</td></tr>
+<tr><td>変更なし</td><td>{{$s.Unchanged}}</td><td>登録と一致しています。無効な人が active=0 のままの場合もここに入ります。</td></tr>
+<tr><td>エラー</td><td>{{$s.ErrorRows}} 行{{if $s.FileErrors}}＋ファイル全体 {{$s.FileErrors}} 件{{end}}</td><td>1件でもあると何も取り込みません。</td></tr>
+</table>
+<p class="muted">部署・役割・無効化の人数は重なります（1人が異動と役割変更の両方に数えられることがあります）。廃止した部署へは、新規登録も異動もできません。いまその部署にいる人が同じ部署のままの行だけは通りますが、その部署は新しい案件の担当先にはなりません。関係者の案件は件数だけを表示します（件名は出しません）。</p>
+{{if $s.WatcherChoices}}<p class="error" role="alert">関係者の登録について、{{$s.WatcherChoices}} 人分の選択が必要です。所属部署が変わる人が関係者として登録されている案件は、部署をまたいで読めます。下の一覧でその人ごとに「維持する」か「すべて外す」かを選んでください。選ばないと取り込めません。</p>{{end}}
+</div>
 {{range .Data.Plan.FileErrors}}<p class="error" role="alert">{{.}}</p>{{end}}
 <form method="post" action="/admin/users/import/apply">
 <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
@@ -45,9 +61,12 @@
 {{range .Changes}}<div>{{.}}</div>{{end}}
 {{range .Errors}}<div class="error">{{.}}</div>{{end}}
 {{if .NeedsWatcherChoice}}
-<div>関係者として登録されている案件が {{.WatcherCount}} 件あります。関係者は部署をまたいで案件を読めます。</div>
-<label style="font-weight:normal"><input type="radio" name="watcher_{{.Line}}" value="keep" {{if eq .WatcherAction "keep"}}checked{{end}}> 関係者の登録を維持する</label>
+<fieldset class="watcher-choice">
+<legend>選択が必要です：関係者の登録</legend>
+<div>関係者として登録されている案件が {{.WatcherCount}} 件あります。関係者は部署をまたいで案件を読めるため、異動後も読ませるかどうかを決めてください（件名はここには出しません）。</div>
+<label style="font-weight:normal"><input type="radio" name="watcher_{{.Line}}" value="keep" required {{if eq .WatcherAction "keep"}}checked{{end}}> 関係者の登録を維持する</label>
 <label style="font-weight:normal"><input type="radio" name="watcher_{{.Line}}" value="remove" {{if eq .WatcherAction "remove"}}checked{{end}}> 関係者の登録をすべて外す</label>
+</fieldset>
 {{end}}
 </td>
 </tr>
@@ -63,15 +82,46 @@
 {{end}}
 
 {{if eq .Data.Stage "result"}}
-<p>取り込みました。新規 {{.Data.Plan.Count "new"}}・変更 {{.Data.Plan.Count "update"}}・無効化 {{.Data.Plan.Count "deactivate"}}・変更なし {{.Data.Plan.Count "unchanged"}}。ファイルになかった利用者は変更していません。</p>
+<div class="no-print">
+<p>取り込みました。新規 {{.Data.Summary.New}}・変更 {{.Data.Summary.Update}}・無効化 {{.Data.Summary.Deactivate}}・変更なし {{.Data.Summary.Unchanged}}（所属部署の変更 {{.Data.Summary.UnitChanges}} 人、役割の変更 {{.Data.Summary.RoleChanges}} 人、再有効化 {{.Data.Summary.Reactivations}} 人。人数は重なります）。ファイルになかった利用者は変更していません。</p>
 {{if .Data.Issued}}
 <h2>初期パスワード（この画面で一度だけ）</h2>
-<p class="error" role="alert">初期パスワードはここにしか表示されません。保存も記録もしていません。本人へ安全な方法で渡してください。初回ログインで変更が必要になります。渡し損ねたら、ユーザー一覧から再発行してください。</p>
-<table>
-<thead><tr><th scope="col">氏名</th><th scope="col">ログインID</th><th scope="col">所属部署</th><th scope="col">役割</th><th scope="col">初期パスワード</th></tr></thead>
-{{range .Data.Issued}}<tr><td>{{.Name}}</td><td>{{.LoginID}}</td><td>{{.UnitName}}</td><td>{{.RoleLabel}}</td><td><code>{{.Password}}</code></td></tr>{{end}}
-</table>
+<p class="error" role="alert">初期パスワードはここにしか表示されません。サーバーには平文を保存も記録もしておらず、ダウンロードも再表示もできません。この画面を離れる前に印刷してください。メールや共有フォルダでは送らないでください。渡し損ねたら、ユーザー一覧から再発行してください。</p>
+<p>部署ごとに改ページし、1人1枚の配布票になっています。切り取り線で分けて、本人へ直接渡してください。渡したあとの控え・余りは廃棄してください。</p>
+<p><button class="btn" type="button" data-print-sheets>配布票を印刷する</button> <span class="muted">ボタンが動かない場合は、ブラウザの印刷（Ctrl+P／Cmd+P）を使ってください。</span></p>
 {{end}}
 <p><a class="btn" href="/admin/users">ユーザー一覧へ</a></p>
+</div>
+{{if .Data.Issued}}
+{{$url := .Data.PublicURL}}
+{{range .Data.Sheets}}
+<section class="password-sheet" aria-label="{{.UnitName}}の初期パスワード配布票">
+<h2 class="sheet-unit">{{.UnitName}}（{{len .Accounts}} 人）</h2>
+{{range .Accounts}}
+<article class="password-slip">
+<h3>Shokai（照会）初期パスワード</h3>
+<table>
+<tr><th scope="row">氏名</th><td>{{.Name}}</td></tr>
+<tr><th scope="row">所属部署</th><td>{{.UnitName}}</td></tr>
+<tr><th scope="row">ログインID</th><td>{{.LoginID}}</td></tr>
+<tr><th scope="row">役割</th><td>{{.RoleLabel}}</td></tr>
+<tr><th scope="row">初期パスワード</th><td><code>{{.Password}}</code></td></tr>
+<tr><th scope="row">有効期限</th><td>{{if .ExpiresAt.IsZero}}管理者に確認してください{{else}}{{jstTime .ExpiresAt}} まで{{end}}</td></tr>
+{{if $url}}<tr><th scope="row">ログイン先</th><td>{{$url}}</td></tr>{{end}}
+</table>
+<ol>
+<li>{{if $url}}上のログイン先{{else}}管理者から案内されたShokaiのURL{{end}}を開き、ログインIDと初期パスワードでログインしてください。</li>
+<li>初回ログインで、自分だけが知る新しいパスワードに変更してください。</li>
+<li>期限を過ぎると初期パスワードではログインできません。管理者に再発行を頼んでください。</li>
+</ol>
+<p class="muted">この票は本人以外に見せないでください。メールや共有フォルダで送らず、パスワードを変更したらこの票は廃棄してください。</p>
+</article>
+{{end}}
+</section>
+{{end}}
+<script>
+(function(){"use strict";var b=document.querySelector("[data-print-sheets]");if(b)b.addEventListener("click",function(){window.print();});})();
+</script>
+{{end}}
 {{end}}
 {{end}}

@@ -37,7 +37,8 @@
       <input type="password" id="password" name="password" autocomplete="current-password" required>
       <button class="btn" type="submit">ログイン</button>
     </form>
-    <p class="muted">パスワードを忘れたときは、管理者に再発行を依頼してください。メールでの再設定はありません。</p>
+    <p class="muted">初期パスワード（再発行されたものを含む）は、発行から{{.InitialPasswordDays}}日だけ使えます。初回ログインで自分のパスワードに変更してください。ハイフンも含めて、そのまま入力してください。</p>
+    <p class="muted">パスワードを忘れたときや初期パスワードの期限が切れたときは、管理者に再発行を依頼してください。メールでの再設定はありません。試行が続くと10分ほどロックされます。そのまま待つか、管理者にロックの解除を依頼してください。</p>
   </div>
 </div>
 </body>

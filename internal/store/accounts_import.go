@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -599,6 +600,11 @@ type IssuedAccount struct {
 	UnitName string
 	Role     string
 	Password string
+	// ExpiresAt is when the initial password stops working
+	// (InitialPasswordTTL from the import), exactly as stored, so
+	// the result page and any slip printed from it can say by when
+	// the person has to sign in.
+	ExpiresAt time.Time
 }
 
 func (a IssuedAccount) RoleLabel() string { return model.RoleLabel(a.Role) }
@@ -667,6 +673,11 @@ func (s *Store) ApplyUserImport(data []byte, actorID int64, expected string, wat
 	}
 	plan = fresh
 
+	// One expiry for the whole file, taken now that the accounts are
+	// actually being written rather than when the hashing started
+	// (a large file spends real time in Argon2id): everyone issued
+	// from this import has the same deadline to be told.
+	expiresAt := initialPasswordExpiry(time.Now())
 	result := UserImportResult{Plan: plan}
 	for _, r := range plan.Rows {
 		switch r.Action {
@@ -677,8 +688,9 @@ func (s *Store) ApplyUserImport(data []byte, actorID int64, expected string, wat
 			if !ok {
 				return UserImportResult{Plan: plan}, ErrImportStale
 			}
-			res, err := tx.Exec(`INSERT INTO users (org_id, name, email, role, password_hash, must_change_password, disabled)
-				VALUES (?, ?, ?, ?, ?, 1, 0)`, r.UnitID, r.Name, r.LoginID, r.Role, iss.hash)
+			res, err := tx.Exec(`INSERT INTO users (org_id, name, email, role, password_hash, must_change_password, disabled, initial_password_expires_at)
+				VALUES (?, ?, ?, ?, ?, 1, 0, ?)`, r.UnitID, r.Name, r.LoginID, r.Role, iss.hash,
+				expiresAt.Format(time.RFC3339))
 			if err != nil {
 				return UserImportResult{Plan: plan}, fmt.Errorf("%d行目: %w", r.Line, err)
 			}
@@ -687,6 +699,7 @@ func (s *Store) ApplyUserImport(data []byte, actorID int64, expected string, wat
 				fmt.Sprintf("利用者CSVでユーザーを作成（%s／%s／%s／%s）", r.Name, r.LoginID, r.UnitName, model.RoleLabel(r.Role))); err != nil {
 				return UserImportResult{Plan: plan}, err
 			}
+			iss.account.ExpiresAt = expiresAt
 			result.Issued = append(result.Issued, iss.account)
 		default:
 			disabled := 0

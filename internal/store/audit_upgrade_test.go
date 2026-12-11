@@ -176,7 +176,7 @@ func TestUpgradeFrom0011WithPreMigrationSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, err := st.MigrationState()
-	if err != nil || len(state.Pending) != 0 || state.LatestApplied() != "0027_concurrency_guards.sql" {
+	if err != nil || len(state.Pending) != 0 || state.LatestApplied() != "0028_initial_password_expiry.sql" {
 		t.Fatalf("migration state %+v %v", state, err)
 	}
 	c, err := st.GetCase(1)

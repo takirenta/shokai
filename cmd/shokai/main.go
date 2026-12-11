@@ -167,19 +167,27 @@ func runSeed(dbPath, demo string) error {
 	return nil
 }
 
-// generatePassword returns a random 20-character password.
-func generatePassword() (string, error) {
-	tok, err := store.RandomToken()
-	if err != nil {
-		return "", err
+// printInitialPasswordExpiry says by when a just-issued password has
+// to be used, reading the expiry back from the store so what is
+// printed is what is enforced. Japanese wall time, as the screens
+// show it, whatever timezone the server itself is set to. A failed
+// read-back prints nothing: the password above it is the thing that
+// cannot be shown again.
+func printInitialPasswordExpiry(st *store.Store, userID int64) {
+	u, err := st.GetUserAuth(userID)
+	if err != nil || u.InitialPasswordExpiresAt.IsZero() {
+		return
 	}
-	return tok[:20], nil
+	jst := time.FixedZone("JST", 9*60*60)
+	fmt.Printf("初期パスワードの有効期限: %s（日本時間）\n",
+		u.InitialPasswordExpiresAt.In(jst).Format("2006-01-02 15:04"))
 }
 
 // runCreateAdmin creates an administrator account. The password is
 // an initial password: the user must change it at first login
-// (architecture doc §3.1). If -password is omitted, one is generated
-// and printed once.
+// (architecture doc §3.1), and it expires store.InitialPasswordTTL
+// after issue whether it was generated or given with -password. If
+// -password is omitted, one is generated and printed once.
 func runCreateAdmin(args []string) error {
 	fs := flag.NewFlagSet("create-admin", flag.ExitOnError)
 	dbPath := fs.String("db", "shokai.db", "path to the SQLite database file")
@@ -199,7 +207,7 @@ func runCreateAdmin(args []string) error {
 	generated := false
 	if pw == "" {
 		var err error
-		pw, err = generatePassword()
+		pw, err = store.GenerateInitialPassword()
 		if err != nil {
 			return err
 		}
@@ -256,13 +264,18 @@ func runCreateAdmin(args []string) error {
 	if generated {
 		fmt.Printf("初期パスワード: %s\n", pw)
 	}
+	printInitialPasswordExpiry(st, id)
 	fmt.Println("初回ログイン時にパスワードの変更が求められます。")
 	return nil
 }
 
 // runResetPassword is the admin reissue path (architecture doc
 // §5.2: no self-service reset in phase 1). The new password must be
-// changed at next login, and existing sessions are invalidated.
+// changed at next login, expires store.InitialPasswordTTL after issue
+// whether it was generated or given with -password, and existing
+// sessions are invalidated. The login limiter is in-memory state of
+// the running server, so this command cannot clear a lock the way the
+// admin screen's reissue does; the output says so.
 func runResetPassword(args []string) error {
 	fs := flag.NewFlagSet("reset-password", flag.ExitOnError)
 	dbPath := fs.String("db", "shokai.db", "path to the SQLite database file")
@@ -279,7 +292,7 @@ func runResetPassword(args []string) error {
 	generated := false
 	if pw == "" {
 		var err error
-		pw, err = generatePassword()
+		pw, err = store.GenerateInitialPassword()
 		if err != nil {
 			return err
 		}
@@ -314,7 +327,9 @@ func runResetPassword(args []string) error {
 	if generated {
 		fmt.Printf("初期パスワード: %s\n", pw)
 	}
+	printInitialPasswordExpiry(st, user.ID)
 	fmt.Println("次回ログイン時にパスワードの変更が求められます。")
+	fmt.Println("試行が続いて一時的にロックされている場合は、最大10分待つか、管理画面でロックを解除してください。")
 	return nil
 }
 

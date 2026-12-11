@@ -1,38 +1,66 @@
 {{define "content"}}
 {{$d := .Data}}
 <h1>初期設定</h1>
-<p class="muted">使い始めるまでに決めることの一覧です。この画面自体は何も変更しません。各項目の通常の画面で登録してください。案件の中身や件数はここでは読んでいません（管理者でも、関係していない部署の案件は見えません）。</p>
+<p class="muted">使い始めるまでに決めることの一覧です。この画面自体は何も変更しません。各項目の通常の画面で登録してください。案件の中身や件数はここでは読んでいません（管理者でも、関係していない部署の案件は見えません）。判定に使うのは部署・外部組織・利用者の登録だけです。</p>
 
 <div class="card">
-<h2>1. 部署と外部組織</h2>
-<p>有効な組織内部署 {{$d.ActiveUnits}} 件{{if $d.InactiveUnits}}（廃止 {{$d.InactiveUnits}} 件）{{end}}、有効な外部組織 {{$d.ActiveExternal}} 件。</p>
-{{if $d.UnitsReady}}
-<p>案件を作れる登録があります。</p>
+<h2>1. 部署</h2>
+<p>有効な組織内部署 {{$d.ActiveUnits}} 件{{if $d.InactiveUnits}}（廃止 {{$d.InactiveUnits}} 件）{{end}}。</p>
+{{if $d.InternalOriginReady}}
+<p>組織内起点の案件を作れます（取りまとめ部署と、担当になる別の部署があります）。</p>
+{{else if eq $d.ActiveUnits 1}}
+<p class="error" role="alert">有効な部署が1件だけです。組織内起点の案件は自部署には出せないため、担当になるもう1つの部署が必要です。{{if $d.ExternalOriginReady}}外部起点の案件だけは、自部署を担当にして作れます。{{end}}</p>
 {{else}}
-<p class="error" role="alert">まだ案件を作れる相手がいません。担当先は組織内部署だけです。起点：組織内には自部署のほかの部署が、起点：外部には発出元の外部組織の登録が必要です。</p>
+<p class="error" role="alert">有効な組織内部署がありません。担当先は組織内部署だけなので、外部組織を登録しても案件は作れません。まず部署を登録してください。</p>
 {{end}}
-<p class="muted">部署は実際に照会を出し合う単位で登録してください（部門・課・チーム・支店・拠点など）。親部署は子部署の案件を自動では見られません。コードは表からの作成や一括記録で使う完全一致のキーなので、後から変えずに済むものにしてください。外部組織はログインしない、起点：外部の発出元の記録で、アカウントは作りません。</p>
-<p><a href="/admin/orgs">部署・外部組織管理</a>／<a href="/admin/orgs/import">部署CSV取り込み</a>／<a href="/admin/orgs/external/import">外部組織CSV取り込み</a></p>
+<p class="muted">部署は実際に照会を出し合う単位で登録してください（部門・課・チーム・支店・拠点など）。親部署は子部署の案件を自動では見られません。コードは表からの作成や一括記録で使う完全一致のキーなので、後から変えずに済むものにしてください。廃止した部署は新しい案件の担当先にはなりません。</p>
+<p><a href="/admin/orgs">部署・外部組織管理</a>／<a href="/admin/orgs/import">部署CSV取り込み</a></p>
 </div>
 
 <div class="card">
-<h2>2. 利用者</h2>
-<p>有効な利用者 {{$d.EnabledUsers}} 人（管理者 {{$d.EnabledAdmins}} 人、案件を扱える利用者・管理者 {{$d.EnabledWorkers}} 人）。有効な部署のうち、案件を扱える人がいるのは {{$d.UnitsWithWorker}} 件です。</p>
+<h2>2. 外部の発出元（必要な場合だけ）</h2>
+<p>有効な外部組織 {{$d.ActiveExternal}} 件{{if $d.InactiveExternal}}（無効 {{$d.InactiveExternal}} 件）{{end}}。</p>
+{{if $d.ExternalOriginReady}}
+<p>外部起点の案件を作れます（発出元の記録があり、担当は組織内部署です）。</p>
+{{else if $d.ActiveExternal}}
+<p class="error" role="alert">外部組織はありますが、担当になる有効な組織内部署がありません。外部組織そのものは担当先にはなりません。</p>
+{{else}}
+<p>外部から来る照会を扱わないなら、この項目は飛ばしてかまいません。扱う場合は、発出元を先に登録しておくと案件を作るときに選べます。</p>
+{{end}}
+<p class="muted">外部組織はログインしない、起点：外部の発出元の記録です。アカウントは作りませんし、Shokaiから連絡も送りません。文書の受け渡しは既存の経路のままで、Shokaiには参照を記録します。</p>
+<p><a href="/admin/orgs">部署・外部組織管理</a>／<a href="/admin/orgs/external/import">外部組織CSV取り込み</a></p>
+</div>
+
+<div class="card">
+<h2>3. 利用者</h2>
+<p>有効な利用者 {{$d.EnabledUsers}} 人（管理者 {{$d.EnabledAdmins}} 人、案件を扱える利用者・管理者 {{$d.EnabledWorkers}} 人、閲覧者 {{$d.EnabledViewers}} 人）{{if $d.DisabledUsers}}、無効なアカウント {{$d.DisabledUsers}} 件{{end}}。有効な部署のうち、案件を扱える人がいるのは {{$d.UnitsWithWorker}} 件です。</p>
 {{if le $d.EnabledAdmins 1}}<p class="error" role="alert">管理者が{{$d.EnabledAdmins}}人です。その人が休むと利用者・組織の管理が止まるため、もう1人決めておくことを勧めます。</p>{{end}}
-{{if lt $d.UnitsWithWorker $d.ActiveUnits}}<p>案件を扱える人がいない部署があります。その部署へ照会を出しても、Shokaiで回答できる人がいません（取りまとめ部署の代理記録はできます）。</p>{{end}}
-<p class="muted">初期パスワードは利用者ごとに発行され、初回ログインで変更が求められます。閲覧者は見るだけで、案件の作成・提出はできません。</p>
+{{if $d.UnitsWithoutWorker}}
+<p class="error" role="alert">案件を扱える人がいない部署があります。その部署へ照会を出しても、Shokaiで回答できる人がいません（取りまとめ部署の代理記録はできます）。閲覧者だけの部署もここに入ります。</p>
+<ul>{{range $d.UnitsWithoutWorker}}<li>{{.}}</li>{{end}}</ul>
+{{end}}
+{{if $d.EnabledOutsideActiveUnit}}<p class="error" role="alert">廃止した部署など、有効な組織内部署の外にいる有効なアカウントが {{$d.EnabledOutsideActiveUnit}} 件あります。ログインはできますが、その部署は新しい案件の担当先にはなりません。所属を移すか、無効化するか決めてください。</p>{{end}}
+<p class="muted">アカウントは組織内の人だけです。初期パスワードは利用者ごとに発行され、初回ログインで変更が求められます。閲覧者は見るだけで、案件の作成・提出はできません。人事異動は利用者CSV取り込みで、差分を確認してから反映できます（ファイルにない人は変更しません）。</p>
 <p><a href="/admin/users">ユーザー管理</a>／<a href="/admin/users/import">利用者CSV取り込み</a></p>
 </div>
 
 <div class="card">
-<h2>3. 試しの案件</h2>
+<h2>4. 初期パスワードの配布</h2>
+<p>初回ログインでのパスワード変更待ち {{$d.AwaitingPasswordChange}} 人{{if $d.ExpiredInitialPasswords}}、初期パスワードの期限切れ {{$d.ExpiredInitialPasswords}} 人{{end}}（有効なアカウントだけを数えています）。</p>
+{{if $d.ExpiredInitialPasswords}}<p class="error" role="alert">期限切れの初期パスワードではログインできません。<a href="/admin/users">ユーザー管理</a>でその人のパスワードを再発行し、新しいものを渡し直してください。</p>{{end}}
+<p class="muted">初期パスワードの有効期間は発行から{{$d.InitialPasswordDays}}日です。表示されるのは作成・取り込み・再発行の結果画面で一度だけで、保存も再表示もできません。CSV取り込みの結果は部署ごとの配布票として印刷できます。メールや共有フォルダでは送らず、印刷した票を本人へ直接渡し、渡したあとの控えは廃棄してください。配る前に、利用者が開くURL（項目6）も決めておいてください。</p>
+</div>
+
+<div class="card">
+<h2>5. 試しの案件</h2>
+{{if not $d.InternalOriginReady}}<p class="error" role="alert">組織内起点の試しには、有効な組織内部署が2件以上必要です（項目1）。</p>{{end}}
 <p>本番の照会の前に、自分の部署から身近な部署へ試しの案件を1件出して、一巡させてください。下書き作成、様式・原本の参照付け、発出、相手部署での提出参照の記録、確認、締切までです。関係していない部署から見えないことも、そこで確認できます。</p>
 <p class="muted">試し用のデータは自動では入れません（デモデータは別のデータベースで <code>shokai seed</code> を使うものです）。試しの案件が要らなくなったら、消すのではなく理由を書いて中止・無効にしてください。この画面では、試しが済んだかどうかは判定しません。</p>
 <p><a href="/cases/new">案件を作成</a></p>
 </div>
 
 <div class="card">
-<h2>4. バックアップと検査</h2>
+<h2>6. バックアップと、利用者が開くURL</h2>
 <p class="error" role="alert">バックアップが実行されているかどうかは、この画面では分かりません。</p>
 <p>バックアップはサーバー機のコマンドで、定期実行は cron やタスク スケジューラの仕事です。保存先をこのプロセスは知らないため、「済み」とは表示しません。運用者が次を確認してください。</p>
 <table>
@@ -43,14 +71,10 @@
 </table>
 <p class="muted">既存経路のファイル参照は記録だけです。実体は決裁・承認システムや共有フォルダなど元の保管先にあり、Shokaiのバックアップには入りません。元の保管先の保存・バックアップも合わせて確認してください。</p>
 <p><a href="/admin/system">システム（容量とファイルの簡易確認）</a></p>
-</div>
-
-<div class="card">
-<h2>5. 利用者が開くURL</h2>
 {{if $d.PublicURL}}
-<p><code>-public-url</code> は <span class="uid">{{$d.PublicURL}}</span> です。連絡文とカレンダーの案件URLはこのアドレスで作られます。</p>
+<p><code>-public-url</code> は <span class="uid">{{$d.PublicURL}}</span> です。連絡文とカレンダーの案件URL、初期パスワードの配布票のログイン先はこのアドレスで作られます。</p>
 {{else}}
-<p><code>-public-url</code> が未設定です。連絡文とカレンダーの案件URLは、そのリクエストが届いたアドレスで作られます。リバースプロキシの背後や、利用者が開く名前がサーバー機の名前と違う場合は、起動時に <code>-public-url https://…</code> を指定してください。</p>
+<p><code>-public-url</code> が未設定です。連絡文とカレンダーの案件URLは、そのリクエストが届いたアドレスで作られ、配布票にはログイン先を印字しません。リバースプロキシの背後や、利用者が開く名前がサーバー機の名前と違う場合は、起動時に <code>-public-url https://…</code> を指定してください。</p>
 {{end}}
 </div>
 {{end}}

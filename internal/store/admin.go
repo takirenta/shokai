@@ -1,6 +1,7 @@
 package store
 
 import (
+	"crypto/rand"
 	"strings"
 
 	"shokai/internal/model"
@@ -93,15 +94,47 @@ func (s *Store) UpdateUserProfile(userID, orgID int64, name, email, role string)
 	return err
 }
 
+// initialPasswordAlphabet is the 32 characters an issued password is
+// built from: the digits and the capital letters, minus I, L, O and
+// U. Those four are the ones a person copying from a printed slip or
+// a screen gets wrong — I and L against 1, O against 0 — and dropping
+// U as well keeps the count at 32, so one random byte masked to five
+// bits picks a character with no modulo bias. There is no lower case
+// and no punctuation to find on the keyboard, and the hyphens below
+// are the only other characters in the password.
+const initialPasswordAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+// initialPasswordChars is the number of random characters in an
+// issued password: 16 characters of five bits each is 80 bits, well
+// past guessing through an Argon2id hash behind the login limiter,
+// and still short enough to type once from paper. The hyphens that
+// group them carry no entropy and are not counted here.
+const initialPasswordChars = 16
+
 // GenerateInitialPassword returns a random initial password for an
 // admin-issued account (architecture doc §5.2: issued by the admin,
-// shown once, must be changed at first/next login). It mirrors the
-// generator used by the create-admin / reset-password CLI commands
-// in cmd/shokai.
+// shown once, must be changed at first/next login), in the form
+// XXXX-XXXX-XXXX-XXXX over initialPasswordAlphabet. Every issuance
+// path uses this one generator — the admin screens, the user CSV
+// import and the create-admin / reset-password CLI commands — so a
+// password a person has to transcribe always has the same shape.
+//
+// The plaintext is returned to the caller that shows it once and is
+// stored nowhere: callers keep only the Argon2id hash, and it must
+// never reach an audit detail, a log line or an export.
 func GenerateInitialPassword() (string, error) {
-	tok, err := RandomToken()
-	if err != nil {
+	b := make([]byte, initialPasswordChars)
+	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	return tok[:20], nil
+	var out strings.Builder
+	for i, c := range b {
+		if i > 0 && i%4 == 0 {
+			out.WriteByte('-')
+		}
+		// 32 characters divide 256 exactly, so the low five bits of
+		// a uniform byte are uniform — no rejection loop needed.
+		out.WriteByte(initialPasswordAlphabet[c&31])
+	}
+	return out.String(), nil
 }

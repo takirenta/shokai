@@ -163,8 +163,10 @@ func (srv *Server) authenticate(next http.Handler) http.Handler {
 }
 
 // sessionUser validates the session cookie: existence, the dual
-// lifetime limits (§3.3), and that the account is not disabled.
-// It touches last_seen_at (throttled) and returns the session+user.
+// lifetime limits (§3.3), that the account is not disabled, and that
+// an issued password still in force has not expired under the
+// session. It touches last_seen_at (throttled) and returns the
+// session+user.
 func (srv *Server) sessionUser(w http.ResponseWriter, r *http.Request) (model.Session, model.User, bool) {
 	c, err := r.Cookie(sessionCookieName)
 	if err != nil || c.Value == "" {
@@ -183,6 +185,17 @@ func (srv *Server) sessionUser(w http.ResponseWriter, r *http.Request) (model.Se
 	}
 	user, err := srv.store.GetUserAuth(sess.UserID)
 	if err != nil || user.Disabled {
+		_ = srv.store.DeleteSession(sess.ID)
+		srv.clearSessionCookie(w, r)
+		return model.Session{}, model.User{}, false
+	}
+	// An expired initial password cannot continue a session either:
+	// someone who signed in and then left the password-change screen
+	// open past the deadline is signed out, not carried along by the
+	// session. The next login attempt with that password is what
+	// tells them why and where to go (login below); nothing is said
+	// here, because a bare cookie has not proved who is holding it.
+	if user.InitialPasswordExpiredAt(now) {
 		_ = srv.store.DeleteSession(sess.ID)
 		srv.clearSessionCookie(w, r)
 		return model.Session{}, model.User{}, false
@@ -443,6 +456,26 @@ func (l *loginLimiter) unlockUser(loginID string) int {
 	return n
 }
 
+// passwordChangeKey is the limiter key of the change-password form.
+// It is not a login ID, so unlockUser alone would leave a person who
+// mistyped their current password five times locked out of the one
+// screen an issued password lets them reach.
+func passwordChangeKey(userID int64) string {
+	return fmt.Sprintf("pwchange-%d|local", userID)
+}
+
+// unlockPasswordChange clears that key; the administrator's unlock
+// and a password reissue both call it beside unlockUser.
+func (l *loginLimiter) unlockPasswordChange(userID int64) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, ok := l.attempts[passwordChangeKey(userID)]; !ok {
+		return 0
+	}
+	delete(l.attempts, passwordChangeKey(userID))
+	return 1
+}
+
 // --- Login / logout / password change ---------------------------------
 
 type loginData struct {
@@ -450,6 +483,10 @@ type loginData struct {
 	LoginID   string // kept on a failed try; the password never is
 	CSRFToken string
 	Next      string // validated return-to (return_to.go), may be ""
+	// InitialPasswordDays is store.InitialPasswordTTL in days, filled
+	// by renderLogin so the page can state the deadline without a
+	// second copy of the number.
+	InitialPasswordDays int
 }
 
 // loginForm serves GET /login.
@@ -463,6 +500,7 @@ func (srv *Server) loginForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (srv *Server) renderLogin(w http.ResponseWriter, r *http.Request, data loginData) {
+	data.InitialPasswordDays = int(store.InitialPasswordTTL.Hours() / 24)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if data.Error != "" {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -500,7 +538,13 @@ func (srv *Server) login(w http.ResponseWriter, r *http.Request) {
 	defer releaseArgon()
 	if !srv.limiter.reserve(key) {
 		w.Header().Set("Retry-After", "600")
-		failLogin("ログイン試行が続いたため、一時的にロックされています。しばらく待ってから再度お試しください")
+		// The limiter keys on the typed login ID and the source
+		// address, account or no account, so saying this much
+		// confirms nothing about whether the account exists — and
+		// the person it is usually happening to needs the way out:
+		// the lock lifts by itself, or an administrator can lift it
+		// from the user list (adminUnlockUser).
+		failLogin("ログインの試行が続いたため、一時的にロックされています。10分ほど待ってから再度お試しください。急ぐときは管理者にロックの解除を依頼してください。")
 		return
 	}
 
@@ -526,6 +570,23 @@ func (srv *Server) login(w http.ResponseWriter, r *http.Request) {
 		_ = srv.store.Audit(actor, "auth.login_failed", "user", actor,
 			fmt.Sprintf("ログイン失敗（ID: %s）", truncateRunes(loginID, 64)))
 		failLogin("ログインIDまたはパスワードが正しくありません")
+		return
+	}
+	// The password is right but the issued password has expired.
+	// This is checked only after the Argon2id verify above — same
+	// hashing slot, same limiter reservation, same time as any other
+	// attempt — so the plainer message below is reachable only by
+	// someone who already holds the password: a wrong password, an
+	// unknown ID and a disabled account all keep the generic refusal,
+	// and nothing here enumerates accounts. The reservation is
+	// neither refunded nor reset, so repeated tries with an expired
+	// password lock like any other repeated failure; a reissue by an
+	// administrator clears the lock with the password. No session is
+	// created and the login is not recorded as one.
+	if user.InitialPasswordExpiredAt(time.Now()) {
+		_ = srv.store.Audit(user.ID, "auth.login_failed", "user", user.ID,
+			fmt.Sprintf("ログイン失敗（初期パスワードの有効期限切れ、ID: %s）", truncateRunes(loginID, 64)))
+		failLogin("初期パスワードの有効期限が切れています。管理者にパスワードの再発行を依頼してください。")
 		return
 	}
 
@@ -586,7 +647,7 @@ func (srv *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		renderErr("パスワードが長すぎます")
 		return
 	}
-	pwKey := fmt.Sprintf("pwchange-%d|local", user.ID)
+	pwKey := passwordChangeKey(user.ID)
 	releaseArgon, ok := acquireArgon2(r.Context())
 	if !ok {
 		fail(w, http.StatusTooManyRequests, "処理が混み合っています")
@@ -594,13 +655,26 @@ func (srv *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	defer releaseArgon()
 	if !srv.limiter.reserve(pwKey) {
-		fail(w, http.StatusTooManyRequests, "試行が続いたため一時的にロックされています")
+		fail(w, http.StatusTooManyRequests, "試行が続いたため一時的にロックされています。10分ほど待ってから再度お試しください。急ぐときは管理者にロックの解除を依頼してください。")
 		return
 	}
 	fresh, err := srv.store.GetUserAuth(user.ID)
 	if err != nil {
 		srv.limiter.refund(pwKey)
 		fail(w, http.StatusInternalServerError, "ユーザー情報の取得に失敗しました")
+		return
+	}
+	// The session was validated at the start of the request, but the
+	// deadline can pass between then and here, and an expired issued
+	// password must not be changeable into a working one. End the
+	// sessions rather than leaving one the next request would drop
+	// anyway. This is an authenticated account, so the plain message
+	// discloses nothing.
+	if fresh.InitialPasswordExpiredAt(time.Now()) {
+		srv.limiter.refund(pwKey)
+		_ = srv.store.DeleteSessionsForUser(user.ID, "")
+		srv.clearSessionCookie(w, r)
+		fail(w, http.StatusUnauthorized, "初期パスワードの有効期限が切れています。管理者にパスワードの再発行を依頼してください。")
 		return
 	}
 	if ok, _ := auth.VerifyPassword(current, fresh.PasswordHash); !ok {

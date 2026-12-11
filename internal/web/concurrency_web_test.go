@@ -34,9 +34,10 @@ func TestArgon2CongestionDoesNotLock(t *testing.T) {
 	cl := &http.Client{Jar: jar}
 	_, body := get(t, cl, f.base+"/login")
 	tok := csrfFieldRe.FindStringSubmatch(body)[1]
+	password := testPassword
 	login := func() int {
 		resp, err := cl.PostForm(f.base+"/login", url.Values{"login_id": {"a@x.jp"},
-			"password": {testPassword}, "csrf_token": {tok}})
+			"password": {password}, "csrf_token": {tok}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -58,14 +59,19 @@ func TestArgon2CongestionDoesNotLock(t *testing.T) {
 		}
 	}
 	release()
-	if code := login(); code != http.StatusOK {
-		t.Fatalf("correct password locked out by congestion: %d", code)
-	}
-	// And the password change still works (not locked either).
+	// The password change first, on the fixture's own session: a
+	// successful login reissues the account's session and would cut
+	// that client off, so doing it the other way round only ever
+	// proved the login page renders. Then the login, with the new
+	// password. Neither was locked by the congestion.
 	code, body := f.post(t, "a", "/password", url.Values{"current_password": {testPassword},
 		"new_password": {"another-password-456"}, "new_password_confirm": {"another-password-456"}})
-	if code != http.StatusOK || strings.Contains(body, "ロック") {
+	if code != http.StatusOK || strings.Contains(body, "一時的にロックされています") {
 		t.Fatalf("password change after congestion %d", code)
+	}
+	password = "another-password-456"
+	if code := login(); code != http.StatusOK {
+		t.Fatalf("correct password locked out by congestion: %d", code)
 	}
 }
 

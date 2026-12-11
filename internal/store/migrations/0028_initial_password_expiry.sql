@@ -1,0 +1,17 @@
+-- Initial / reissued passwords expire (store.InitialPasswordTTL,
+-- 30 days from issue). The column is nullable on purpose:
+--
+--   * NULL (or '') on an ordinary account means there is no initial
+--     password in force — the person has chosen their own.
+--   * NULL on a must_change_password account is a legacy account,
+--     issued before this column existed. It is deliberately NOT
+--     backfilled: inventing an expiry at upgrade time would lock
+--     people out of a password that was issued without one, possibly
+--     on the morning of the upgrade. A legacy initial password keeps
+--     working until it is changed; an administrator who wants a
+--     deadline on one reissues it, and the reissue carries one.
+--
+-- Only the expiry is stored, never the password: the plaintext of an
+-- issued password exists once, on the result screen or in the CLI
+-- output that issued it.
+ALTER TABLE users ADD COLUMN initial_password_expires_at TEXT;

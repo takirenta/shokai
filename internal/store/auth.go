@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"time"
 
 	"shokai/internal/model"
 )
@@ -17,12 +18,14 @@ import (
 // scanAuthUser scans a user row including the auth columns.
 func scanAuthUser(row interface{ Scan(...any) error }) (model.User, error) {
 	var u model.User
-	var created, hash, lastLogin string
+	var created, hash, lastLogin, initialExpires string
 	var mustChange, disabled int
 	err := row.Scan(&u.ID, &u.OrgID, &u.Name, &u.Email, &u.Role, &created,
-		&hash, &mustChange, &disabled, &lastLogin)
+		&hash, &mustChange, &disabled, &lastLogin, &initialExpires)
 	u.CreatedAt = ParseTime(created)
 	u.LastLoginAt = ParseTime(lastLogin)
+	// NULL and '' both parse to the zero time: no expiry recorded.
+	u.InitialPasswordExpiresAt = ParseTime(initialExpires)
 	u.PasswordHash = hash
 	u.MustChangePassword = mustChange != 0
 	u.Disabled = disabled != 0
@@ -31,7 +34,8 @@ func scanAuthUser(row interface{ Scan(...any) error }) (model.User, error) {
 
 const authUserSelect = `
 SELECT id, org_id, name, email, role, created_at,
-       password_hash, must_change_password, disabled, COALESCE(last_login_at, '')
+       password_hash, must_change_password, disabled, COALESCE(last_login_at, ''),
+       COALESCE(initial_password_expires_at, '')
 FROM users`
 
 // GetUserByLoginID returns the user with the given login ID (the
@@ -45,15 +49,46 @@ func (s *Store) GetUserAuth(id int64) (model.User, error) {
 	return scanAuthUser(s.db.QueryRow(authUserSelect+` WHERE id = ?`, id))
 }
 
+// InitialPasswordTTL is how long an issued (initial or reissued)
+// password stays usable. Thirty days covers a new hire whose account
+// is made ahead of their start date and a reissue handed over across a
+// long leave, while still bounding how long a password written on a
+// slip of paper is worth anything. It is the one definition: every
+// issuance path goes through CreateUser, SetPasswordHash or the user
+// CSV import, and all of them take the expiry from here.
+const InitialPasswordTTL = 30 * 24 * time.Hour
+
+// initialPasswordExpiry is the expiry of a password issued at now.
+// Stored timestamps carry second precision, so now is truncated to
+// the second first and the returned time is exactly what the database
+// will read back.
+func initialPasswordExpiry(now time.Time) time.Time {
+	return now.UTC().Truncate(time.Second).Add(InitialPasswordTTL)
+}
+
+// initialPasswordExpiryValue is the column value for a password being
+// written now: the expiry when the password is an issued one
+// (mustChange), NULL when it is the person's own — so choosing a
+// password always clears any expiry the issued one carried.
+func initialPasswordExpiryValue(mustChange bool) any {
+	if !mustChange {
+		return nil
+	}
+	return initialPasswordExpiry(time.Now()).Format(time.RFC3339)
+}
+
 // CreateUser inserts a user with a password hash and returns its ID.
-// Used by the create-admin CLI (and, later, the admin UI).
+// Used by the create-admin CLI and the admin screens. A
+// must-change account is an issued password, so it is stamped with
+// the InitialPasswordTTL expiry here rather than by each caller.
 func (s *Store) CreateUser(orgID int64, name, loginID, role, passwordHash string, mustChange bool) (int64, error) {
 	mc := 0
 	if mustChange {
 		mc = 1
 	}
-	res, err := s.db.Exec(`INSERT INTO users (org_id, name, email, role, password_hash, must_change_password)
-		VALUES (?, ?, ?, ?, ?, ?)`, orgID, name, loginID, role, passwordHash, mc)
+	res, err := s.db.Exec(`INSERT INTO users (org_id, name, email, role, password_hash, must_change_password, initial_password_expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, orgID, name, loginID, role, passwordHash, mc,
+		initialPasswordExpiryValue(mustChange))
 	if err != nil {
 		return 0, fmt.Errorf("create user: %w", err)
 	}
@@ -72,14 +107,21 @@ func (s *Store) CreateOrganization(name, code string) (int64, error) {
 
 // SetPasswordHash replaces a user's password hash. When mustChange
 // is true the user is forced to change it at next login (the flow
-// for admin-issued initial/reset passwords, architecture §3.1/§5.2).
+// for admin-issued initial/reset passwords, architecture §3.1/§5.2)
+// and the password gets a fresh InitialPasswordTTL expiry — a reissue
+// is also how a legacy account with no expiry, or one whose initial
+// password already expired, gets a working password again. When
+// mustChange is false the password is the person's own and the expiry
+// is cleared in the same statement, so no path can change a password
+// and leave the old deadline standing.
 func (s *Store) SetPasswordHash(userID int64, hash string, mustChange bool) error {
 	mc := 0
 	if mustChange {
 		mc = 1
 	}
-	_, err := s.db.Exec(`UPDATE users SET password_hash = ?, must_change_password = ? WHERE id = ?`,
-		hash, mc, userID)
+	_, err := s.db.Exec(`UPDATE users SET password_hash = ?, must_change_password = ?,
+		initial_password_expires_at = ? WHERE id = ?`,
+		hash, mc, initialPasswordExpiryValue(mustChange), userID)
 	return err
 }
 

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"shokai/internal/auth"
 	"shokai/internal/model"
@@ -51,9 +52,16 @@ func (srv *Server) adminUsersSearch(orgFilter int64, query, errMsg string) (admi
 	}
 	data := adminUsersData{Orgs: orgs, OrgFilter: orgFilter, Query: query, Error: errMsg}
 	for _, u := range users {
+		// The row carries the whole auth user, so the list can show
+		// the initial password's expiry (InitialPasswordExpiresAt,
+		// zero for a chosen or legacy password) and whether it has
+		// passed. Locked covers the change-password form as well as
+		// the login form: both are the same "mistyped it five times"
+		// lock to the person, and the one unlock button clears both.
 		data.Users = append(data.Users, adminUserRow{
 			User: u, OrgName: orgName[u.OrgID],
-			Locked: srv.limiter != nil && srv.limiter.lockedUser(u.Email)})
+			Locked: srv.limiter != nil && (srv.limiter.lockedUser(u.Email) ||
+				srv.limiter.locked(passwordChangeKey(u.ID)))})
 	}
 	return data, nil
 }
@@ -61,7 +69,7 @@ func (srv *Server) adminUsersSearch(orgFilter int64, query, errMsg string) (admi
 type adminUserRow struct {
 	model.User
 	OrgName string
-	Locked  bool // login limiter currently locks this login ID somewhere
+	Locked  bool // login limiter locks this login ID, or its password-change form
 }
 
 type adminUsersData struct {
@@ -202,12 +210,13 @@ func (srv *Server) adminCreateUser(w http.ResponseWriter, r *http.Request) {
 	_ = srv.store.Audit(actor.ID, "auth.user_create", "user", id,
 		fmt.Sprintf("ユーザーを作成（%s／%s／%s）", form.Name, form.Email, model.RoleLabel(form.Role)))
 	srv.render(w, r, "admin_user_created.html", "ユーザーを作成しました", adminUserCreatedData{
-		Heading:  "ユーザーを作成しました",
-		UserName: form.Name,
-		Email:    form.Email,
-		OrgName:  orgName,
-		Role:     form.Role,
-		Password: pw,
+		Heading:   "ユーザーを作成しました",
+		UserName:  form.Name,
+		Email:     form.Email,
+		OrgName:   orgName,
+		Role:      form.Role,
+		Password:  pw,
+		ExpiresAt: srv.issuedPasswordExpiry(id),
 	})
 }
 
@@ -228,6 +237,23 @@ type adminUserCreatedData struct {
 	OrgName  string
 	Role     string
 	Password string
+	// ExpiresAt is when the issued password stops working, as stored
+	// (store.InitialPasswordTTL from issue), so the result screen can
+	// tell the administrator by when the person has to sign in. Zero
+	// only if reading it back failed; the password is shown either
+	// way, because it cannot be shown again.
+	ExpiresAt time.Time
+}
+
+// issuedPasswordExpiry reads back the expiry the store stamped on a
+// just-issued password. Best effort: a failure here must never cost
+// the administrator the one display of the password itself.
+func (srv *Server) issuedPasswordExpiry(userID int64) time.Time {
+	u, err := srv.store.GetUserAuth(userID)
+	if err != nil {
+		return time.Time{}
+	}
+	return u.InitialPasswordExpiresAt
 }
 
 // adminTargetUser loads the {id} path parameter's user (with auth
@@ -320,7 +346,8 @@ func (srv *Server) adminEnableUser(w http.ResponseWriter, r *http.Request) {
 }
 
 // adminUnlockUser handles POST /admin/users/{id}/unlock: clear the
-// in-memory login limiter for this login ID, every source address.
+// in-memory login limiter for this login ID, every source address,
+// and for the account's change-password form.
 // The limiter is process state (a restart clears it too), so this
 // is the "I mistyped it five times" exit, not a stored flag.
 func (srv *Server) adminUnlockUser(w http.ResponseWriter, r *http.Request) {
@@ -334,7 +361,7 @@ func (srv *Server) adminUnlockUser(w http.ResponseWriter, r *http.Request) {
 	}
 	n := 0
 	if srv.limiter != nil {
-		n = srv.limiter.unlockUser(target.Email)
+		n = srv.limiter.unlockUser(target.Email) + srv.limiter.unlockPasswordChange(target.ID)
 	}
 	_ = srv.store.Audit(actor.ID, "auth.login_unlock", "user", target.ID,
 		fmt.Sprintf("ログインロックを解除（%s／%s、%d件）", target.Name, target.Email, n))
@@ -608,7 +635,20 @@ func (srv *Server) adminResetUserPassword(w http.ResponseWriter, r *http.Request
 		fail(w, http.StatusInternalServerError, "セッションを無効化できませんでした。管理者に連絡してください")
 		return
 	}
-	if err := srv.store.Audit(actor.ID, "auth.password_reset", "user", target.ID, fmt.Sprintf("パスワードを再発行（%s）", target.Email)); err != nil {
+	// A reissue is the recovery for a forgotten, expired or locked-out
+	// account, so it clears the limiter with the password: handing
+	// someone a new password that the old lock refuses for ten minutes
+	// is not a recovery. The new password is system-generated, so the
+	// cleared attempts buy a guesser nothing.
+	unlocked := 0
+	if srv.limiter != nil {
+		unlocked = srv.limiter.unlockUser(target.Email) + srv.limiter.unlockPasswordChange(target.ID)
+	}
+	detail := fmt.Sprintf("パスワードを再発行（%s）", target.Email)
+	if unlocked > 0 {
+		detail = fmt.Sprintf("パスワードを再発行し、ログインロックを解除（%s、%d件）", target.Email, unlocked)
+	}
+	if err := srv.store.Audit(actor.ID, "auth.password_reset", "user", target.ID, detail); err != nil {
 		fail(w, http.StatusInternalServerError, "監査ログを記録できませんでした")
 		return
 	}
@@ -621,12 +661,13 @@ func (srv *Server) adminResetUserPassword(w http.ResponseWriter, r *http.Request
 		}
 	}
 	srv.render(w, r, "admin_user_created.html", "パスワードを再発行しました", adminUserCreatedData{
-		Heading:  "パスワードを再発行しました",
-		UserName: target.Name,
-		Email:    target.Email,
-		OrgName:  orgName,
-		Role:     model.EffectiveRole(target.Role),
-		Password: pw,
+		Heading:   "パスワードを再発行しました",
+		UserName:  target.Name,
+		Email:     target.Email,
+		OrgName:   orgName,
+		Role:      model.EffectiveRole(target.Role),
+		Password:  pw,
+		ExpiresAt: srv.issuedPasswordExpiry(target.ID),
 	})
 }
 

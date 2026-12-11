@@ -105,8 +105,21 @@
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
   }
+  /* Personnel-transfer preview and initial-password slips. The
+     slips are the one plaintext copy, in the one result response:
+     per unit, one person per slip, cut along the dashed line. */
+  .watcher-choice { border: 2px solid #b85c00; background: #fff7e8; }
+  .password-sheet { margin: 24px 0; }
+  .password-slip { background: #fff; border: 1px dashed #666; padding: 14px 18px; margin: 0 0 18px; }
+  .password-slip h3 { margin: 0 0 10px; font-size: 15px; }
+  .password-slip th { width: 140px; }
+  .password-slip code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 18px; font-weight: bold; letter-spacing: .04em; }
   @media print {
-    header, .skip, dialog, form, .btn, details > summary { display: none !important; }
+    header, .skip, dialog, form, .btn, details > summary, .no-print { display: none !important; }
+    .password-sheet { margin: 0; }
+    .password-sheet + .password-sheet { break-before: page; }
+    .password-slip { break-inside: avoid; border-color: #000; }
     body { background: #fff; }
     main { max-width: none; margin: 0; padding: 0; }
     .card { border: none; padding: 0 0 12px; }
