@@ -173,8 +173,8 @@ func TestSubmitLinkThroughLogin(t *testing.T) {
 
 func TestHandoffTextsCarrySubmitLink(t *testing.T) {
 	recipients := []model.Recipient{
-		{ID: 31, OrgName: "営業課", Status: model.RecipientSent, AssignedUserName: "SECRET-ASSIGNEE"},
-		{ID: 32, OrgName: "経理課", Status: model.RecipientDrafting},
+		{ID: 31, OrgName: "営業課", OrgKind: model.OrgKindInternal, Status: model.RecipientSent, AssignedUserName: "SECRET-ASSIGNEE"},
+		{ID: 32, OrgName: "経理課", OrgKind: model.OrgKindInternal, Status: model.RecipientDrafting},
 	}
 	file := model.Case{ID: 7, Kind: model.CaseKindInternal, Direction: model.DirectionOutgoing,
 		Title: "実績の照会", Status: model.CaseSent, Deadline: "2027-01-31",

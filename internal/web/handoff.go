@@ -31,6 +31,11 @@ type handoffTexts struct {
 	Reminder string
 	Missing  int
 	CaseURL  string
+	// SuppressedMixedLegacy is set when a current-origin case
+	// still has an external assignee row from migrated mixed
+	// legacy data. No copy-ready text (and therefore no internal
+	// case or submission URL) is generated for such a case.
+	SuppressedMixedLegacy bool
 }
 
 // caseURL is the URL copied into announcement and reminder texts:
@@ -161,16 +166,39 @@ func handoffSubject(c model.Case, marker string) []string {
 	}
 }
 
+// hasExternalAssignee reports whether any assignee row belongs
+// to an external organization. New current cases cannot have
+// one, but migration can preserve such rows on a mixed legacy
+// case whose stored kind became an internal or external origin.
+// Contact-text safety therefore follows the rows actually on
+// the case, not the kind alone. An unknown kind is treated as
+// unsafe too: generated text is a convenience, not worth
+// risking an internal URL on data we cannot classify.
+func hasExternalAssignee(recipients []model.Recipient) bool {
+	for _, rec := range recipients {
+		if rec.OrgKind != model.OrgKindInternal {
+			return true
+		}
+	}
+	return false
+}
+
 // buildHandoffTexts renders the announcement and reminder for one
-// current case. Both origins are worked by internal units only, so
-// both texts are addressed to internal staff and may carry the case
-// URL. A legacy external-outgoing record gets no text at all: its
-// counterparties are outside, never log in, and no generated text
-// may put the internal URL in an external-facing message. Finishing
-// such a case uses the existing mail/document routes, unassisted.
+// current case whose assignees are all internal units, so both
+// texts are addressed to internal staff and may carry the case
+// URL. A legacy external-outgoing record gets no text at all. A
+// migrated mixed legacy case also gets none whenever any external
+// assignee row remains, whatever its stored origin or that row's
+// status: one shared text could otherwise be pasted to an outside
+// counterparty with the internal case/submission URL in it. The
+// data and in-app finishing paths stay; contact uses the existing
+// mail/document routes, unassisted.
 func buildHandoffTexts(c model.Case, recipients []model.Recipient, caseURL string) handoffTexts {
 	if c.Kind == model.CaseKindExternalOutgoing {
 		return handoffTexts{}
+	}
+	if hasExternalAssignee(recipients) {
+		return handoffTexts{SuppressedMixedLegacy: true}
 	}
 	out := handoffTexts{CaseURL: caseURL}
 	var missing []model.Recipient

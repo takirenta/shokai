@@ -174,7 +174,7 @@ func TestCaseURLPublicAndForwardedDistrust(t *testing.T) {
 		t.Errorf("public caseURL = %q", got)
 	}
 	texts := buildHandoffTexts(model.Case{ID: 7, Title: "照会", Kind: model.CaseKindInternal, Status: model.CaseSent},
-		[]model.Recipient{{OrgName: "支社", Status: model.RecipientSent}}, f.srv.caseURL(r, 7))
+		[]model.Recipient{{OrgName: "支社", OrgKind: model.OrgKindInternal, Status: model.RecipientSent}}, f.srv.caseURL(r, 7))
 	if !strings.Contains(texts.Announcement, "案件ページ：https://shokai.example.jp/cases/7") ||
 		!strings.Contains(texts.Reminder, "https://shokai.example.jp/cases/7") ||
 		strings.Contains(texts.Announcement+texts.Reminder, "evil") {

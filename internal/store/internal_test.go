@@ -144,3 +144,42 @@ func TestHierarchyPartiesIssuePeriodicVisibility(t *testing.T) {
 		t.Fatalf("csv import %d %v", n, err)
 	}
 }
+
+func TestMixedLegacyMigrationPreservesExternalRows(t *testing.T) {
+	path := legacyDB(t, "0012_periodic_cases.sql")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO cases(id,direction,title,sender_org_id,owner_user_id,status) VALUES(4,'outgoing','mixed outgoing',1,1,'sent'),(5,'incoming','mixed incoming',3,1,'in_progress')`,
+		`INSERT INTO case_recipients(case_id,org_id,status) VALUES(4,2,'sent'),(4,4,'sent'),(5,1,'sent'),(5,4,'done')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for id, kind := range map[int64]string{4: model.CaseKindInternal, 5: model.CaseKindExternalIncoming} {
+		c, err := st.GetCase(id)
+		if err != nil || c.Kind != kind {
+			t.Fatalf("case %d = %+v %v", id, c, err)
+		}
+		recs, err := st.ListRecipients(id)
+		if err != nil || len(recs) != 2 {
+			t.Fatalf("case %d recipients %+v %v", id, recs, err)
+		}
+		kinds := map[string]bool{}
+		for _, r := range recs {
+			kinds[r.OrgKind] = true
+		}
+		if !kinds[model.OrgKindInternal] || !kinds[model.OrgKindExternal] {
+			t.Errorf("case %d recipient kinds %+v", id, recs)
+		}
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -72,7 +73,19 @@ func sqliteDSN(path, params string) string {
 	escaped := strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
 	return "file:" + escaped + "?" + params
 }
+
+// syncDirPath fsyncs a directory so a new or renamed entry in it
+// survives a crash, not just the file's bytes (callers Sync the file
+// itself first). On Windows it is a no-op: os.Open gives a read-only
+// handle and File.Sync (FlushFileBuffers) rejects one, so the call
+// would fail every copy and backup there. That leaves directory-
+// entry durability on Windows to NTFS metadata journaling rather
+// than an explicit flush; the file-data Sync before it still runs
+// on every platform.
 func syncDirPath(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	f, err := os.Open(dir)
 	if err != nil {
 		return err

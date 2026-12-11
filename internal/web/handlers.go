@@ -853,10 +853,10 @@ func (srv *Server) caseDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if data.CanManageCase {
-		// No copy-ready text for a legacy external-outgoing record:
-		// an announcement would be addressed outside and must never
-		// carry the internal case URL (buildHandoffTexts also
-		// returns nothing for it).
+		// No copy-ready text for a legacy external-outgoing record.
+		// buildHandoffTexts also suppresses a current-origin case
+		// whenever a migrated external assignee row remains, so no
+		// generated text can carry the internal URL outside.
 		if c.Kind != model.CaseKindExternalOutgoing {
 			handoff := buildHandoffTexts(c, recipients, srv.caseURL(r, c.ID))
 			data.Handoff = &handoff
@@ -1419,13 +1419,14 @@ func (srv *Server) loadAnswerContext(w http.ResponseWriter, r *http.Request) (an
 	// organization. Any other organization's row is a 404, as if it
 	// did not exist.
 	//
-	// The two proxy paths are explicit, never inferred from who is
+	// The proxy paths are explicit, never inferred from who is
 	// looking: an external outgoing case (the counterparty never
-	// logs in), and ?proxy=1 on a file case, where the
-	// consolidating unit registers material another internal unit
-	// sent by mail or storage instead. Internal form input has no
-	// proxy — typing another unit's numbers into a form is the
-	// unit's own work — and a unit never proxy-registers itself.
+	// logs in), ?proxy=1 on a file case, where the consolidating
+	// unit registers material sent by mail or storage instead,
+	// and ?proxy=1 for an external assignee row preserved on a
+	// migrated mixed legacy form case. Internal form input still
+	// has no proxy — typing another unit's numbers into a form is
+	// the unit's own work — and a unit never proxy-registers itself.
 	owner := caseOwnedByOrg(c, nil, user.OrgID)
 	proxy := false
 	switch {
@@ -1436,7 +1437,7 @@ func (srv *Server) loadAnswerContext(w http.ResponseWriter, r *http.Request) (an
 		}
 		proxy = true
 	case r.URL.Query().Get("proxy") != "":
-		if !owner || rec.OrgID == user.OrgID || c.IsForm() {
+		if !owner || rec.OrgID == user.OrgID || (c.IsForm() && rec.OrgKind != model.OrgKindExternal) {
 			fail(w, http.StatusNotFound, "宛先が見つかりません")
 			return data, false
 		}

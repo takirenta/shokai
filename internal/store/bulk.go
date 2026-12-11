@@ -167,10 +167,14 @@ func (s *Store) ApplyBulkRecipientStatus(caseID int64, status string, actorID in
 const remindableInSQL = `r.status IN ('sent','drafting','returned')`
 
 // RecordReminders records one reminder per selected recipient — or,
-// when ids is nil, per recipient who is missing right now, recomputed
-// inside the transaction (the copy-ready reminder text may be minutes
-// old, and a unit that submitted meanwhile must not be recorded as
-// chased). Selected rows that are not remindable, not on the case, or
+// when ids is nil, per internal recipient who is missing right now,
+// recomputed inside the transaction (the copy-ready reminder text may
+// be minutes old, and a unit that submitted meanwhile must not be
+// recorded as chased). The nil form belongs only to that internal
+// generated text, so it never sweeps in an external legacy row —
+// even from a stale screen or direct POST. Explicitly selected rows
+// may still include such a row when contact really happened by an
+// existing route. Selected rows that are not remindable, not on the case, or
 // duplicated refuse the whole action. One reminder row and one audit
 // row per recipient; nothing is sent, here or anywhere.
 func (s *Store) RecordReminders(caseID int64, ids []int64, actorID int64, method, note string) ([]model.Recipient, error) {
@@ -187,7 +191,7 @@ func (s *Store) RecordReminders(caseID int64, ids []int64, actorID int64, method
 	}
 	var targets []model.Recipient
 	if ids == nil {
-		rows, err := tx.Query(recipientSelect+` WHERE r.case_id = ? AND `+remindableInSQL+` ORDER BY r.id`, caseID)
+		rows, err := tx.Query(recipientSelect+` WHERE r.case_id = ? AND o.kind = 'internal' AND `+remindableInSQL+` ORDER BY r.id`, caseID)
 		if err != nil {
 			return nil, err
 		}

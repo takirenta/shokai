@@ -72,9 +72,10 @@ func parseQuickInput(raw string) (caseID, recipientID int64, uid string, ok bool
 
 // quickAction is the recording screen this user may actually use
 // for one recipient row, under the same rules as loadAnswerContext:
-// the unit itself, the consolidating unit's explicit file proxy, or
-// the external-outgoing proxy (the counterparty never logs in).
-// Internal form input has no proxy. "" when the window is closed
+// the unit itself, the consolidating unit's explicit file proxy,
+// an external legacy row's form proxy, or the external-outgoing
+// proxy (the counterparty never logs in). Internal form input
+// has no proxy. "" when the window is closed
 // (draft, terminal, 確認中, 完了・該当なし・対象外) or the row is
 // somebody else's.
 func quickAction(c model.Case, rec model.Recipient, user model.User) string {
@@ -89,7 +90,7 @@ func quickAction(c model.Case, rec model.Recipient, user model.User) string {
 		if submissionEditable(c, rec, false) {
 			return path
 		}
-	case owner && !c.IsForm() && submissionEditable(c, rec, true):
+	case owner && (!c.IsForm() || rec.OrgKind == model.OrgKindExternal) && submissionEditable(c, rec, true):
 		return path + "?proxy=1"
 	}
 	return ""

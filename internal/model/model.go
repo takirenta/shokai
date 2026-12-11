@@ -2,7 +2,7 @@
 //
 // Shokai models inquiry work （照会） as "cases". Phase 1 has one
 // case concept, internal consolidation: only our own staff log in,
-// assignees are always internal units, and cases differ only by
+// new assignees are always internal units, and cases differ only by
 // origin — internal, or external (registered by the consolidating
 // unit, worked by internal units, with the final submission over
 // an existing route recorded here). Every internal unit a case is
@@ -10,6 +10,8 @@
 // answer status independently. The stored external_outgoing kind
 // survives only so cases created before this correction stay
 // readable and finishable; no new such case can be created.
+// Migration may also preserve an external row on a current-origin
+// case, so contact-text safety must inspect rows, not kind alone.
 package model
 
 import (

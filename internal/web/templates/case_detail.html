@@ -18,6 +18,9 @@
     {{end}}
 
     {{if .Data.Handoff}}{{$h := .Data.Handoff}}
+    {{if $h.SuppressedMixedLegacy}}
+    <div class="card" data-handoff-suppressed-mixed-legacy><p><strong>外部担当先が残っているため、連絡文は生成しません。</strong>この案件には組織外の担当先が含まれています。組織内の案件ページや提出記録のURLを外部向けの文面に入れないため、案内文・催促文は出しません。記録はそのまま残り、代理記録・完了・締切・中止・アーカイブ・書き出しはできます。連絡は既存のメール・文書など、相手に合った経路で行ってください。</p>{{if not $c.IsForm}}<p><a href="/bulk-references?case={{$c.UID}}">既存経路の提出参照を一括記録</a></p>{{end}}</div>
+    {{else}}
     <div class="card" data-handoff data-no-shortcuts>
       <details>
         <summary>連絡文をコピー（メール・Teams・Slack・LoGoチャット用）{{if $h.Reminder}} <span class="badge returned">催促対象 {{$h.Missing}}件</span>{{end}}</summary>
@@ -80,7 +83,7 @@
       });
     })();
     </script>
-    {{end}}
+    {{end}}{{end}}
 
     {{if $c.IsForm}}<h2>調査項目</h2>
     <div class="card">
@@ -204,7 +207,7 @@
       <thead><tr><th scope="col">担当部署・外部組織</th><th scope="col">担当者</th><th scope="col">ステータス</th><th scope="col">回答日時</th><th scope="col">催促</th>{{if not $c.IsForm}}<th scope="col">最新の提出</th>{{end}}<th scope="col" class="no-print">操作</th></tr></thead>
       {{range $recRow := .Data.Recipients}}
       <tr id="recipient-{{.ID}}" tabindex="-1">
-        <td>{{.OrgName}}{{if not .OrgActive}} <span class="badge returned">廃止</span>{{end}}{{with index $.Data.FormerNames .OrgID}}<br><span class="muted">旧名：{{range $i, $h := .}}{{if $i}}、{{end}}{{$h.OldPath}}{{end}}</span>{{end}}</td>
+        <td>{{.OrgName}}{{if eq .OrgKind "external"}} <span class="badge returned">外部組織（旧担当先）</span>{{end}}{{if not .OrgActive}} <span class="badge returned">廃止</span>{{end}}{{with index $.Data.FormerNames .OrgID}}<br><span class="muted">旧名：{{range $i, $h := .}}{{if $i}}、{{end}}{{$h.OldPath}}{{end}}</span>{{end}}</td>
         <td>{{.AssignedUserName}}</td>
         <td><span class="badge {{.Status}}">{{recipientLabel .Status}}</span>{{if .StatusReason}}<br>理由：{{.StatusReason}}<br><span class="muted">{{.StatusSetByName}}／{{jstTime .StatusSetAt}}</span>{{end}}
           {{if .DeadlineOverride}}<br><span class="badge reviewing">例外期限 {{withWeekday ($c.RecipientDeadline .)}}</span><br><span class="muted">理由：{{.DeadlineOverrideReason}}（{{.DeadlineOverrideByName}}）</span>{{end}}
@@ -222,6 +225,7 @@
         <td class="no-print">
           {{if and (eq $c.Kind "external_outgoing") $.Data.CanManageCase}}<a class="btn small" href="/cases/{{$c.ID}}/recipients/{{.ID}}/answer">{{if $c.IsForm}}回答を代理入力{{else}}提出を代理記録{{end}}</a>{{end}}
           {{if and $.Data.CanManageCase (not $c.IsForm) (ne $c.Kind "external_outgoing") (ne .OrgID $.CurrentUser.OrgID) $c.IsOpenForWork (or (eq .Status "sent") (eq .Status "drafting") (eq .Status "returned") (eq .Status "answered"))}}<a class="btn small sub" href="/cases/{{$c.ID}}/recipients/{{.ID}}/answer?proxy=1">メール等で受け取った提出を代理記録</a>{{end}}
+          {{if and $.Data.CanManageCase $c.IsForm (eq .OrgKind "external") (ne $c.Kind "external_outgoing") $c.IsOpenForWork (or (eq .Status "sent") (eq .Status "drafting") (eq .Status "returned") (eq .Status "answered"))}}<a class="btn small sub" href="/cases/{{$c.ID}}/recipients/{{.ID}}/answer?proxy=1">メール等で受け取った回答を代理入力</a>{{end}}
           {{if and $.Data.CanWork (eq .OrgID $.CurrentUser.OrgID) $c.IsOpenForWork (or (eq .Status "sent") (eq .Status "drafting") (eq .Status "returned"))}}
           <form method="post" action="/cases/{{$c.ID}}/recipients/{{.ID}}/status" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">

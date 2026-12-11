@@ -20,7 +20,7 @@ func TestHandoffSubjectLines(t *testing.T) {
 	c := model.Case{ID: 7, Kind: model.CaseKindInternal, Direction: model.DirectionOutgoing,
 		Title: "売上\n実績の照会", Status: model.CaseSent, ResponseMethod: model.ResponseFile}
 	h := buildHandoffTexts(c, []model.Recipient{
-		{OrgName: "営業課", Status: model.RecipientSent, AssignedUserName: "SECRET-ASSIGNEE"},
+		{OrgName: "営業課", OrgKind: model.OrgKindInternal, Status: model.RecipientSent, AssignedUserName: "SECRET-ASSIGNEE"},
 	}, "http://intranet/cases/7")
 	if !strings.HasPrefix(h.Announcement, "件名：[SHK-000007] 売上 実績の照会\n") ||
 		!strings.HasPrefix(h.Reminder, "件名：[SHK-000007]【催促】 売上 実績の照会\n") {

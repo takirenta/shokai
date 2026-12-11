@@ -198,10 +198,10 @@ func TestExternalReferenceWebLedger(t *testing.T) {
 	}
 	refText := buildHandoffTexts(model.Case{ID: 1, Kind: model.CaseKindInternal, Title: "x",
 		Status: model.CaseSent, ResponseMethod: model.ResponseFile, FileHandoff: model.FileHandoffReference},
-		[]model.Recipient{{OrgName: "B", Status: model.RecipientSent}}, "/cases/1")
+		[]model.Recipient{{OrgName: "B", OrgKind: model.OrgKindInternal, Status: model.RecipientSent}}, "/cases/1")
 	upText := buildHandoffTexts(model.Case{ID: 1, Kind: model.CaseKindInternal, Title: "x",
 		Status: model.CaseSent, ResponseMethod: model.ResponseFile, FileHandoff: model.FileHandoffUpload},
-		[]model.Recipient{{OrgName: "B", Status: model.RecipientSent}}, "/cases/1")
+		[]model.Recipient{{OrgName: "B", OrgKind: model.OrgKindInternal, Status: model.RecipientSent}}, "/cases/1")
 	if !strings.Contains(refText.Announcement+refText.Reminder, "実際の既存経路で提出") ||
 		!strings.Contains(upText.Announcement, "アップロード例外") {
 		t.Fatal("handoff policy text")

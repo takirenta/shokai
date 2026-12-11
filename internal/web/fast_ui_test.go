@@ -77,7 +77,7 @@ func TestBuildHandoffTexts(t *testing.T) {
 	in := model.Case{ID: 6, Kind: model.CaseKindExternalIncoming, Direction: model.DirectionIncoming,
 		Title: "監査対応", Status: model.CaseInProgress, Deadline: "2027-02-15", InternalDeadline: "2027-02-05",
 		SenderOrgName: "監査法人", Description: "証憑をそろえてください", ResponseMethod: model.ResponseFile}
-	h = buildHandoffTexts(in, []model.Recipient{{OrgName: "経理課", Status: model.RecipientAnswered}}, "/cases/6")
+	h = buildHandoffTexts(in, []model.Recipient{{OrgName: "経理課", OrgKind: model.OrgKindInternal, Status: model.RecipientAnswered}}, "/cases/6")
 	for _, want := range []string{"監査法人", "内部期限：2027-02-05", "外部への提出期限：2027-02-15", "証憑をそろえてください"} {
 		if !strings.Contains(h.Announcement, want) {
 			t.Errorf("incoming announcement missing %q:\n%s", want, h.Announcement)
@@ -90,7 +90,7 @@ func TestBuildHandoffTexts(t *testing.T) {
 	// A draft says so before anyone pastes it.
 	draft := model.Case{ID: 7, Kind: model.CaseKindInternal, Direction: model.DirectionOutgoing,
 		Title: "下書き案件", Status: model.CaseDraft, ResponseMethod: model.ResponseForm}
-	h = buildHandoffTexts(draft, []model.Recipient{{OrgName: "営業チーム", Status: model.RecipientNotSent}}, "/cases/7")
+	h = buildHandoffTexts(draft, []model.Recipient{{OrgName: "営業チーム", OrgKind: model.OrgKindInternal, Status: model.RecipientNotSent}}, "/cases/7")
 	if !strings.Contains(h.Announcement, "まだ下書き") || !strings.Contains(h.Announcement, "画面入力") || h.Reminder != "" {
 		t.Errorf("draft handoff:\n%s / %q", h.Announcement, h.Reminder)
 	}

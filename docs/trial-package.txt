@@ -10,44 +10,39 @@ Shokai 試用パッケージ @VERSION@ (@PLATFORM@)
   終了・アーカイブだけができます。
 - 実行ファイル自体は平文HTTPです。試用は自分のPCの 127.0.0.1 だけで行い、
   デモの既知パスワードを実務やLAN公開に使わないでください。
-- Windows・macOS版はクロスビルドです。コード署名・公証はなく、実機検証も
-  主張しません。組織の審査手順がある場合はそれに従ってください。
-- 同梱: @BINARY@、manual.txt、install.md、README.md、CHANGELOG.md、
-  LICENSE、THIRD_PARTY_LICENSES.txt、DEPENDENCIES.txt、sbom.spdx.json
+@SIGNING_NOTE@
+- このアーカイブ（@ARCHIVE@）の同梱:
+@CONTENTS@
+- SHA256SUMS.txt（各アーカイブとBUILDINFO.txtのSHA-256）と
+  BUILDINFO.txt（版・コミット・ビルド条件）はアーカイブの中には
+  ありません。配布場所で、アーカイブと並べて置かれているものを
+  使ってください。
 
-デモ（Linux / macOS）
---------------------
-展開したフォルダで:
-
-  ./@BINARY@ seed -demo company -db shokai-company-demo.db
-  ./@BINARY@ serve -addr 127.0.0.1:8080 -db shokai-company-demo.db
-
-ブラウザで http://127.0.0.1:8080 を開きます。会社デモ管理者は
-planning@example.com、試用専用パスワードは shokai-demo-1234 です。
-自治体デモは -demo company を外し、別のDBファイルを使ってください。
-デモは空のDBにだけ入り、既存データがあれば何もしません。
-
-デモ（Windows、PowerShell）
+ハッシュの確認（実行前に）
 --------------------------
-  .\@BINARY@ seed -demo company -db shokai-company-demo.db
-  .\@BINARY@ serve -addr 127.0.0.1:8080 -db shokai-company-demo.db
+@HASH_SECTION@
+一致しなければ実行せず、入手し直すか配布元へ確認してください。
+ハッシュが合うことは、配布されたファイルと同一だという確認で、
+安全性の保証ではありません。
 
+@DEMO_SECTION@
 実務の入口
 ----------
-デモDBとは別の、権限を絞ったデータフォルダを用意し、install.md に従って
-ください。最初の管理者は、サーバ停止中に例えば:
+@PRACTICAL_NOTE@
+デモとは別の、権限を絞った実務データフォルダを用意し、install.md に
+従ってください。下の <...> は実際の場所に置き換えます（< > 自体は
+入力しません）。最初の管理者は、サーバ停止中に例えば:
 
-  ./@BINARY@ create-admin -db data/shokai.db -email admin@example.jp -name 管理者 -org-name 最初の部署名 -org-code 部署コード
+@CREATE_ADMIN_CMD@
 
 -password を省略すると初期パスワードが一度だけ表示されます。正式なLAN運用
 では組織の許可、HTTPS用リバースプロキシ、バックアップ定期実行が必要です。
 
 バックアップ・検査・復旧
 ------------------------
-  ./@BINARY@ backup -db data/shokai.db -to /別の場所/shokai-backups
-  ./@BINARY@ check -db data/shokai.db
+@OPS_COMMANDS@
 
-backup は日時付きスナップショット（shokai.db、attachments/、
+backup は日時付きスナップショット（shokai.db、@ATTACHMENTS@、
 manifest.json）を追加します。外部参照の実体は含まれません。復旧は、
 サービスを止め、スナップショットを check し、現在のデータを退避してから、
 スナップショットを新しいデータフォルダへコピーし、コピー先の
@@ -59,11 +54,11 @@ backup コマンドがないため、停止してDBと添付フォルダを丸�
 データの場所と削除（アンインストール）
 --------------------------------------
 インストーラや常駐登録はこのパッケージ自体では行いません。データは -db で
-指定したSQLiteファイル、その隣の attachments/、-wal/-shm、移行前複写
+指定したSQLiteファイル、その隣の @ATTACHMENTS@、-wal/-shm、移行前複写
 (.pre-migration-*.bak)、指定した場合のログファイルにあります。バックアップは
 -to で指定した別の場所です。やめるときは、サービス／タスク／定期実行を
 自分で登録した場合は先に外し、プロセスを止め、必要なバックアップを残すか
 決めてから、展開フォルダ・データ・ログ・バックアップを組織の手続きで
 削除してください。外部システムにある提出実体は消えません。
 
-版の確認: ./@BINARY@ version
+版の確認: @VERSION_CMD@

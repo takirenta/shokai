@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -165,7 +166,19 @@ func validUploadFileName(name string) error {
 	}
 	return nil
 }
+
+// syncDir fsyncs a directory so a new entry in it survives a crash,
+// not just the file's bytes (the caller Syncs the file itself
+// first). On Windows it is a no-op: os.Open gives a read-only handle
+// and File.Sync (FlushFileBuffers) rejects one, so the call would
+// fail every upload there. That leaves directory-entry durability
+// on Windows to NTFS metadata journaling rather than an explicit
+// flush; the file-data Sync before it still runs on every platform.
+// (store.syncDirPath is the same.)
 func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	f, err := os.Open(dir)
 	if err != nil {
 		return err
