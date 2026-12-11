@@ -10,7 +10,8 @@
   header { background: #1f4e5f; color: #fff; padding: 10px 20px;
            display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
   header .brand { font-weight: bold; font-size: 18px; color: #fff; text-decoration: none; }
-  header nav a { color: #e6f0f2; margin-right: 14px; text-decoration: none; }
+  header nav a { color: #e6f0f2; margin-right: 14px; text-decoration: none; white-space: nowrap; }
+  header nav button { white-space: nowrap; }
   header nav a:hover { text-decoration: underline; }
   header .userbox { margin-left: auto; font-size: 13px; }
   header .userbox select { font-size: 13px; }
@@ -45,7 +46,7 @@
   .error { background: #f6cfcf; padding: 10px 14px; border-radius: 4px; }
   .muted { color: #4f4f4f; font-size: 13px; }
   .uid { color: #4f4f4f; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; white-space: nowrap; }
-  .inline-form { display: inline-flex; gap: 6px; align-items: center; }
+  .inline-form { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; max-width: 100%; }
   .inline-form select { width: auto; }
   .question-row { border: 1px solid #ddd; border-radius: 6px; padding: 10px 14px; margin-bottom: 10px; background: #fbfbf9; }
   /* Board (Kanban) */
@@ -69,7 +70,7 @@
   header :focus-visible { outline-color: #ffd28a; }
   [data-kbd-item]:focus-visible { background:#fff3d6; }
   .skip { position:absolute; left:-9999px; } .skip:focus { left:8px; top:8px; z-index:10; background:#fff; padding:8px; }
-  dialog { max-width:560px; width:90%; } kbd { background:#eee; border:1px solid #bbb; padding:0 5px; border-radius:3px; }
+  dialog { max-width:560px; width:90%; max-height:90vh; overflow:auto; box-sizing:border-box; } kbd { background:#eee; border:1px solid #bbb; padding:0 5px; border-radius:3px; }
   .prev-answer { background:#eef3f4; padding:8px 12px; white-space:pre-wrap; }
   /* Fast creation / submission / handoff */
   details { margin: 16px 0; }
@@ -90,7 +91,16 @@
   input[type=time] { width: auto; }
   button[disabled] { opacity: .55; cursor: wait; }
   .pre-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
-  td, .card { overflow-wrap: anywhere; }
+  /* break-word, not anywhere: anywhere also shrinks a cell's
+     min-content size, which crushed ledger columns until dates
+     and department names ran one character per line. */
+  td, .card { overflow-wrap: break-word; }
+  /* Wide ledgers scroll inside their own frame (the script below
+     wraps tables of five or more columns) instead of crushing
+     every column or stretching the page sideways. */
+  .table-scroll { overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; }
+  .table-scroll table { display: table; }
+  .issue-main { max-width: 100%; }
   thead th { position: sticky; top: 0; z-index: 1; }
   .next-action { border-left: 5px solid #1f4e5f; }
   .danger { border: 1px solid #c99; border-radius: 6px; padding: 10px 14px; margin: 14px 0; }
@@ -126,7 +136,10 @@
     table { display: table; font-size: 12px; }
     thead { display: table-header-group; }
     thead th { position: static; }
-    tr, .card { break-inside: avoid; }
+    tr { break-inside: avoid; }
+    h1, h2, h3 { break-after: avoid; }
+    .table-scroll { overflow: visible; }
+    .table-scroll table { min-width: 0 !important; }
     a { color: #000; text-decoration: none; }
   }
 </style>
@@ -173,7 +186,7 @@
 {{template "content" .}}
 </main>
 
-<dialog id="shortcut-help" aria-labelledby="shortcut-help-title">
+<dialog id="shortcut-help" aria-labelledby="shortcut-help-title" tabindex="-1">
 <h2 id="shortcut-help-title">キーボード操作</h2>
 <table>
 <thead><tr><th scope="col">キー</th><th scope="col">操作</th></tr></thead>
@@ -195,8 +208,21 @@
 <script>
 (function(){
 "use strict";
+/* Five or more columns is a ledger, not a detail list: give it a
+   readable minimum width and let it scroll in its own frame. The
+   shortcut dialog and the password slips keep their own layout,
+   and print CSS removes the minimum again. */
+document.querySelectorAll("table").forEach(function(t){
+  if(t.closest("dialog,.password-slip"))return;
+  var cols=0; Array.prototype.forEach.call(t.rows,function(r){cols=Math.max(cols,r.cells.length);});
+  if(cols<5)return;
+  var d=document.createElement("div"); d.className="table-scroll";
+  t.parentNode.insertBefore(d,t); d.appendChild(t);
+  t.style.minWidth=(cols*120)+"px";
+  if(d.scrollWidth>d.clientWidth){d.tabIndex=0; d.setAttribute("aria-label","表（横にスクロールできます）");}
+});
 var dlg=document.getElementById("shortcut-help"), last=null;
-function openHelp(){last=document.activeElement; if(dlg.showModal)dlg.showModal(); else dlg.setAttribute("open","");}
+function openHelp(){last=document.activeElement; if(dlg.showModal)dlg.showModal(); else dlg.setAttribute("open",""); dlg.scrollTop=0; dlg.focus();}
 dlg.addEventListener("close",function(){if(last&&last.focus)last.focus();});
 document.getElementById("shortcut-help-open").addEventListener("click",openHelp);
 function typing(e){var t=e.target; return t&&(t.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));}

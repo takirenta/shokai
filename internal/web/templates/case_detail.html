@@ -8,7 +8,7 @@
 <p>{{.Text}}</p>
 {{if .URL}}<p><a class="btn" href="{{.URL}}">{{.Label}}</a></p>{{end}}
 </div>{{end}}
-{{if $many}}<nav aria-label="このページ" data-case-nav><p class="muted">担当先 {{len .Data.Recipients}}件{{with $c.ProgressBreakdown}}（{{.}}）{{end}}：<a href="#recipient-summary">担当先の早見</a>　<a href="#recipients">担当先ごとの状況</a>{{if and .Data.CanManageCase $c.IsOpenForWork}}　<a href="#bulk">まとめて処理する</a>{{end}}{{if .Data.Threads}}　<a href="#threads">担当先ごとの質疑</a>{{end}}　<a href="#activity">履歴とコメント</a></p></nav>{{end}}
+{{if $many}}<nav aria-label="このページ" data-case-nav class="no-print"><p class="muted">担当先 {{len .Data.Recipients}}件{{with $c.ProgressBreakdown}}（{{.}}）{{end}}：<a href="#recipient-summary">担当先の早見</a>　<a href="#recipients">担当先ごとの状況</a>{{if and .Data.CanManageCase $c.IsOpenForWork}}　<a href="#bulk">まとめて処理する</a>{{end}}{{if .Data.Threads}}　<a href="#threads">担当先ごとの質疑</a>{{end}}　<a href="#activity">履歴とコメント</a></p></nav>{{end}}
 
 <div class="issue">
   <div class="issue-main">
@@ -190,7 +190,7 @@
     </div>
 
     <h2 id="recipients">担当先ごとの状況</h2>{{if eq $c.Kind "external_outgoing"}}<p class="muted">外部組織はログインしません。電話・メールの質疑は下の担当者コメントに記録し、返ってきた回答は代理入力します。</p>{{end}}
-    {{if $many}}<nav class="card" id="recipient-summary" aria-label="担当先の早見" tabindex="-1">
+    {{if $many}}<nav class="card no-print" id="recipient-summary" aria-label="担当先の早見" tabindex="-1">
       <h3 style="margin-top:0">担当先の早見</h3>
       <p class="muted">全{{len .Data.Recipients}}件{{with $c.ProgressBreakdown}}（{{.}}）{{end}}。名前を選ぶと下の表のその行へ移ります。表の並びと表示は変えていません。</p>
       {{if or $c.ProgressUnsubmitted $c.ProgressReturned}}<p><strong>まだ提出が要る</strong><br>
@@ -201,7 +201,7 @@
       {{range .Data.Recipients}}{{if or (eq .Status "done") (eq .Status "not_applicable") (eq .Status "excluded")}}<a href="#recipient-{{.ID}}">{{.OrgName}}</a> <span class="badge {{.Status}}">{{recipientLabel .Status}}</span>　{{end}}{{end}}</p>{{end}}
     </nav>{{end}}
     <table>
-      <thead><tr><th scope="col">担当部署・外部組織</th><th scope="col">担当者</th><th scope="col">ステータス</th><th scope="col">回答日時</th><th scope="col">催促</th>{{if not $c.IsForm}}<th scope="col">最新の提出</th>{{end}}<th scope="col">操作</th></tr></thead>
+      <thead><tr><th scope="col">担当部署・外部組織</th><th scope="col">担当者</th><th scope="col">ステータス</th><th scope="col">回答日時</th><th scope="col">催促</th>{{if not $c.IsForm}}<th scope="col">最新の提出</th>{{end}}<th scope="col" class="no-print">操作</th></tr></thead>
       {{range $recRow := .Data.Recipients}}
       <tr id="recipient-{{.ID}}" tabindex="-1">
         <td>{{.OrgName}}{{if not .OrgActive}} <span class="badge returned">廃止</span>{{end}}{{with index $.Data.FormerNames .OrgID}}<br><span class="muted">旧名：{{range $i, $h := .}}{{if $i}}、{{end}}{{$h.OldPath}}{{end}}</span>{{end}}</td>
@@ -219,7 +219,7 @@
           {{range .Files}}<br>{{if .IsHidden}}<span class="muted">{{hiddenText .AccidentHiding}}（提出ファイルID {{.ID}}／案件ID {{$c.ID}}）</span>{{else}}<a href="/cases/{{$c.ID}}/recipients/{{$recRow.ID}}/submission-files/{{.ID}}/download">{{.FileName}}</a> <span class="muted">{{fileSize .Size}}{{if .Carried}}／前版から引き継ぎ{{end}}／提出ファイルID {{.ID}}／案件ID {{$c.ID}}</span>{{end}}{{end}}
           {{range .Links}}<br>{{if .IsHidden}}<span class="muted">{{hiddenText .AccidentHiding}}（提出外部参照ID {{.ID}}／案件ID {{$c.ID}}）</span>{{else}}{{template "externalReference" .ExternalFileReference}} <span class="muted">{{if .Carried}}前版から引き継ぎ／{{end}}提出外部参照ID {{.ID}}／案件ID {{$c.ID}}</span>{{end}}{{end}}
           {{else}}<span class="muted">－</span>{{end}}</td>{{end}}
-        <td>
+        <td class="no-print">
           {{if and (eq $c.Kind "external_outgoing") $.Data.CanManageCase}}<a class="btn small" href="/cases/{{$c.ID}}/recipients/{{.ID}}/answer">{{if $c.IsForm}}回答を代理入力{{else}}提出を代理記録{{end}}</a>{{end}}
           {{if and $.Data.CanManageCase (not $c.IsForm) (ne $c.Kind "external_outgoing") (ne .OrgID $.CurrentUser.OrgID) $c.IsOpenForWork (or (eq .Status "sent") (eq .Status "drafting") (eq .Status "returned") (eq .Status "answered"))}}<a class="btn small sub" href="/cases/{{$c.ID}}/recipients/{{.ID}}/answer?proxy=1">メール等で受け取った提出を代理記録</a>{{end}}
           {{if and $.Data.CanWork (eq .OrgID $.CurrentUser.OrgID) $c.IsOpenForWork (or (eq .Status "sent") (eq .Status "drafting") (eq .Status "returned"))}}

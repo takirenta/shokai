@@ -32,7 +32,8 @@
 <textarea id="next-description" name="description">{{.Data.Description}}</textarea>
 
 <h2>案件担当者</h2>
-<select name="owner_user_id">
+<label for="next-owner">次回分の案件担当者</label>
+<select id="next-owner" name="owner_user_id">
 <option value="0" {{if not $p.DefaultOwnerID}}selected{{end}}>未指定</option>
 {{range $p.OwnerCandidates}}<option value="{{.ID}}" {{if eq .ID $p.DefaultOwnerID}}selected{{end}}>{{.Name}}</option>{{end}}
 </select>

@@ -109,3 +109,37 @@ func TestUIErrorPageAndPreservedInput(t *testing.T) {
 		t.Error("hidden condition / filtered CSV")
 	}
 }
+
+// Found in a real Chromium pass (2026-12-11): the recipient ledger
+// crushed its columns and stretched the narrow page sideways, nav
+// labels broke mid-word, and print carried the navigation summary
+// and a blank operation column. The hooks below are what keep the
+// wide tables scrolling in their own frame and the print clean.
+func TestWideTableAndPrintHooks(t *testing.T) {
+	f := newExcFixture(t)
+	id, _ := f.caseTo(t, "表の照会", "b")
+	_, body := get(t, f.cl["a"], fmt.Sprintf("%s/cases/%d", f.base, id))
+	for _, want := range []string{
+		`.table-scroll { overflow-x: auto;`,
+		`td, .card { overflow-wrap: break-word; }`,
+		`white-space: nowrap`,
+		`flex-wrap: wrap; max-width: 100%`,
+		`.table-scroll table { min-width: 0 !important; }`,
+		`h1, h2, h3 { break-after: avoid; }`,
+		`<th scope="col" class="no-print">操作</th>`,
+		`<td class="no-print">`,
+		`cols<5`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("layout/detail missing %q", want)
+		}
+	}
+	if strings.Contains(body, "td, .card { overflow-wrap: anywhere; }") {
+		t.Error("anywhere is back: it crushes ledger columns")
+	}
+	_, body = get(t, f.cl["a"], fmt.Sprintf("%s/cases/%d/next-edition", f.base, id))
+	if !strings.Contains(body, `<label for="next-owner">`) ||
+		!strings.Contains(body, `id="next-owner" name="owner_user_id"`) {
+		t.Error("next-edition owner select has no label")
+	}
+}
